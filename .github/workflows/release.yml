@@ -105,7 +105,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git build-essential debhelper \
-            clang clang-tools libclang-rt-dev cmake ninja-build \
+            clang libclang-rt-dev cmake ninja-build \
             libc++-dev libc++abi-dev libsqlite3-dev pkg-config golang-go
           git config --global --add safe.directory /work
           cd /work
