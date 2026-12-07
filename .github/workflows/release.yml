@@ -49,9 +49,11 @@ jobs:
             changed=false
           fi
 
-          echo "changed=${changed}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          {
+            echo "changed=${changed}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
 
   tag:
     name: tag release
@@ -109,7 +111,7 @@ jobs:
             libc++-dev libc++abi-dev libsqlite3-dev pkg-config golang-go
           git config --global --add safe.directory /work
           cd /work
-          ln -s /work/packaging/debian
+          ln -s /work/packaging/debian .
           printf 'yca (%s-1~trixie) unstable; urgency=medium\n\n  * Release %s.\n\n -- p7cq <707c71@gmail.com>  %s\n' \
             "$VERSION" "$VERSION" "$(date -R)" > debian/changelog
           dpkg-buildpackage -b -us -uc
@@ -213,7 +215,7 @@ jobs:
       - name: Build package
         run: |
           useradd -m builder
-          ln -s "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD"
+          ln -s "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD" .
           chown -R builder:builder "$GITHUB_WORKSPACE"
           su builder -c "cd '$GITHUB_WORKSPACE' && makepkg -f --noconfirm"
 
