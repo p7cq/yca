@@ -114,6 +114,14 @@ bad() {
   echo "  FAIL: $1"
 }
 w() { "$BIN" --config "$CFG" --store "$PKI" "$@"; }
+# Token-held CA keys must reach the certificate as an uncompressed SEC1
+# point (some verifiers, e.g. mbedTLS, reject 0x02/0x03): for P-384 the
+# SPKI ends with BIT STRING 03 62 00 04 || X || Y (100 bytes).
+spki_uncompressed() {
+  [ "$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null |
+    openssl pkey -pubin -outform DER 2>/dev/null |
+    tail -c 100 | od -An -tx1 -N4 | tr -d ' \n')" = "03620004" ]
+}
 
 export CA_HSM_PIN="$PIN"
 
@@ -137,6 +145,11 @@ if command -v pkcs11-tool >/dev/null 2>&1; then
   printf '%s' "$LISTING" | grep -q "ca-e1" &&
     ok "token holds signing privkey" || bad "signing privkey missing on token"
 fi
+spki_uncompressed "$PKI/ca/ets-root-e1.pem" &&
+  ok "root SPKI point uncompressed" || bad "root SPKI point not uncompressed"
+spki_uncompressed "$PKI/ca/ca-e1.pem" &&
+  ok "signing CA SPKI point uncompressed" ||
+  bad "signing CA SPKI point not uncompressed"
 
 # --- issuance + chain (signature made by the token) ---
 w create server --cn server.ca >/dev/null 2>&1 && ok "create server" || bad "create server"
@@ -199,6 +212,12 @@ export CA_HSM_ROOT_PIN="$RPIN"
 w2 init >/dev/null 2>&1 && ok "split init exits 0" || bad "split init"
 grep -q "generating keypair 'sr-root-e1' on the token" "$LOG" &&
   ok "split root key generated" || bad "split root key not generated"
+spki_uncompressed "$SPKI/ca/sr-root-e1.pem" &&
+  ok "split root SPKI point uncompressed" ||
+  bad "split root SPKI point not uncompressed"
+spki_uncompressed "$SPKI/ca/sr-ca-e1.pem" &&
+  ok "split signing CA SPKI point uncompressed" ||
+  bad "split signing CA SPKI point not uncompressed"
 if command -v pkcs11-tool >/dev/null 2>&1; then
   ROOT_LST="$(pkcs11-tool --module "$MODULE" --token-label yca-split-root \
     --login --pin "$RPIN" --list-objects --type privkey 2>/dev/null)"
@@ -295,6 +314,9 @@ export CA_STORE_PASSPHRASE="$HPASS"
   ok "hybrid init exits 0 (no signing PIN needed)" || bad "hybrid init"
 grep -q "generating keypair 'hy-root-e1' on the token" "$LOG" &&
   ok "hybrid root key generated on token" || bad "hybrid root key not on token"
+spki_uncompressed "$HPKI/ca/hy-root-e1.pem" &&
+  ok "hybrid root SPKI point uncompressed" ||
+  bad "hybrid root SPKI point not uncompressed"
 [ "$(sqlite3 "$HPKI/ca-store.db" 'SELECT COUNT(*) FROM keys')" = "1" ] &&
   ok "store holds exactly the signing key" || bad "unexpected store keys count"
 if command -v pkcs11-tool >/dev/null 2>&1; then
