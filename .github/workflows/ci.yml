@@ -53,8 +53,16 @@ jobs:
 
       # e2e-acme drives the daemon with a real ACME client.
       - name: Install acme.sh
+        env:
+          ACMESH_COMMIT: 5567d7fe7298fd37aca53194885ba444c6678669
         run: |
-          git clone --depth 1 https://github.com/acmesh-official/acme.sh /opt/acme.sh
+          git clone --depth 1 --branch 3.1.7 \
+            https://github.com/acmesh-official/acme.sh /opt/acme.sh
+          head="$(git -C /opt/acme.sh rev-parse HEAD)"
+          if [ "$head" != "$ACMESH_COMMIT" ]; then
+            echo "tag 3.1.7 is $head, expected $ACMESH_COMMIT" >&2
+            exit 1
+          fi
           ln -s /opt/acme.sh/acme.sh /usr/local/bin/acme.sh
 
       # Botan signs X.509 through the hash-on-token mechanisms
