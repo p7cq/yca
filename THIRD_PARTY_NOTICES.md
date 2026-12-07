@@ -19,7 +19,7 @@ retain their full copyright and license notices in the file headers.
 | [PKCS #11 header](https://github.com/latchset/pkcs11-headers) (`botan/pkcs11.h`) | v3.2 draft | Public domain | Simo Sorce |
 | [CLI11](https://github.com/CLIUtils/CLI11) | 2.7.2 | BSD-3-Clause | (c) 2017-2026 University of Cincinnati / Henry Schreiner |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | (c) 2016-2023 Viktor Kirilov |
-| [toml++](https://github.com/marzer/tomlplusplus) | 3.4.0 | MIT | (c) Mark Gillard |
+| [toml++](https://github.com/marzer/tomlplusplus) | 3.5.1 | MIT | (c) Mark Gillard |
 
 ## Go modules (`acme/go.mod`)
 
