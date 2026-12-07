@@ -94,6 +94,18 @@ func TestKeyChangeRejectsInnerNonce(t *testing.T) {
 	}
 }
 
+func TestKeyChangeRejectsCompactInner(t *testing.T) {
+	e := newTestEnv(t)
+	e.register()
+	newKey, _ := generateKey()
+
+	inner := toCompact(t, string(e.innerKeyChange(newKey, e.key.Public(), false)))
+	resp, v := e.post("/acme/key-change", []byte(inner), e.kid, "")
+	if resp.StatusCode != http.StatusBadRequest || problemType(v) != "malformed" {
+		t.Fatalf("compact inner JWS: %d %v", resp.StatusCode, v)
+	}
+}
+
 func TestKeyChangeConflictOnBoundKey(t *testing.T) {
 	e := newTestEnv(t)
 	e.register()

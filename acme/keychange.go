@@ -28,7 +28,7 @@ func (s *server) handleKeyChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inner, err := jose.ParseSigned(string(req.payload), accountAlgs)
+	inner, err := jose.ParseSignedJSON(string(req.payload), accountAlgs)
 	if err != nil || len(inner.Signatures) != 1 {
 		s.writeProblem(w, problem(http.StatusBadRequest, "malformed",
 			"keyChange payload is not a single-signature JWS"))

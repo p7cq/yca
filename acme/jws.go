@@ -82,7 +82,7 @@ func (s *server) verifyJWS(r *http.Request, allowJWK bool) (*request, *problemEr
 	if err != nil {
 		return nil, problem(http.StatusBadRequest, "malformed", "unreadable body")
 	}
-	jws, err := jose.ParseSigned(string(body), accountAlgs)
+	jws, err := jose.ParseSignedJSON(string(body), accountAlgs)
 	if err != nil {
 		return nil, problem(http.StatusBadRequest, "malformed",
 			"body is not a JWS: "+err.Error())
@@ -177,7 +177,7 @@ func (s *server) verifyEAB(raw json.RawMessage, outerURL string,
 		return nil, problem(http.StatusBadRequest, "externalAccountRequired",
 			"this CA requires External Account Binding credentials")
 	}
-	eab, err := jose.ParseSigned(string(raw),
+	eab, err := jose.ParseSignedJSON(string(raw),
 		[]jose.SignatureAlgorithm{jose.HS256})
 	if err != nil || len(eab.Signatures) != 1 {
 		return nil, problem(http.StatusBadRequest, "malformed",

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
 )
 
 func TestNonceSingleUse(t *testing.T) {
@@ -132,5 +134,41 @@ func TestNonceTableBounded(t *testing.T) {
 	}
 	if ok, _ := e.s.db.ConsumeNonce("flood-0"); ok {
 		t.Fatal("oldest nonce survived the trim")
+	}
+}
+
+// toCompact re-serializes a flattened JSON JWS in compact form.
+func toCompact(t *testing.T, full string) string {
+	t.Helper()
+	jws, err := jose.ParseSignedJSON(full, accountAlgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact, err := jws.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return compact
+}
+
+// RFC 8555 6.2: requests are flattened JSON JWS; compact is malformed.
+func TestCompactJWSRejected(t *testing.T) {
+	e := newTestEnv(t)
+	e.register()
+	payload, _ := json.Marshal(map[string]any{"identifiers": []map[string]string{
+		{"type": "dns", "value": "localhost"}}})
+	body := toCompact(t, e.sign("/acme/new-order", payload, e.kid, ""))
+	resp, err := http.Post(e.ts.URL+"/acme/new-order", "application/jose+json",
+		strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var v map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&v)
+	detail, _ := v["detail"].(string)
+	if resp.StatusCode != http.StatusBadRequest || problemType(v) != "malformed" ||
+		!strings.Contains(detail, "not a JWS") {
+		t.Fatalf("compact JWS: %d %v", resp.StatusCode, v)
 	}
 }
