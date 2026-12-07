@@ -169,7 +169,7 @@ a --register-account --eab-kid "$EAB_KID" --eab-hmac-key "$EAB_HMAC" \
   ok "acme.sh --register-account (EAB)" ||
   { bad "register: $(tail -3 "$WORK/register.log")"; }
 
-a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 \
+a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
   >"$WORK/issue.log" 2>&1 &&
   ok "acme.sh --issue localhost (http-01)" ||
   bad "issue: $(tail -5 "$WORK/issue.log")"
@@ -228,9 +228,12 @@ acme.sh --home "$WORK/acmesh2" --config-home "$WORK/acmesh2" \
 
 # --- name outside the EAB allow-list rejected ---
 a --issue -d forbidden.example.org --webroot "$WORK/webroot" \
-  --keylength ec-256 >"$WORK/issue2.log" 2>&1 &&
+  --keylength ec-256 --force >"$WORK/issue2.log" 2>&1 &&
   bad "identifier outside --allow accepted" ||
   ok "identifier outside --allow rejected"
+grep -q rejectedIdentifier "$WORK/issue2.log" &&
+  ok "allow-list refusal is rejectedIdentifier" ||
+  bad "wrong allow-list refusal: $(tail -2 "$WORK/issue2.log")"
 
 # --- eab delete: bound accounts can no longer order ---
 "$WORK/yca-acme" eab new --state "$WORK/acme.db" --allow "localhost" \
@@ -251,7 +254,7 @@ grep -q "can no longer order" "$WORK/eabdel.txt" &&
 "$WORK/yca-acme" eab delete --state "$WORK/acme.db" "$EAB3_KID" \
   >/dev/null 2>&1 &&
   bad "double eab delete accepted" || ok "double eab delete rejected"
-a3 --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 \
+a3 --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
   >"$WORK/issue3.log" 2>&1 &&
   bad "order accepted after eab delete" ||
   ok "order refused after eab delete"
@@ -266,6 +269,9 @@ a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
   >"$WORK/issue4.log" 2>&1 &&
   bad "deactivated account still issues" ||
   ok "deactivated account refused"
+grep -q "account is deactivated" "$WORK/issue4.log" &&
+  ok "deactivation refusal comes from the server" ||
+  bad "wrong deactivation refusal: $(tail -2 "$WORK/issue4.log")"
 
 echo "e2e-acme: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
