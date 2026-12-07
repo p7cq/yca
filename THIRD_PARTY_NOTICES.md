@@ -26,4 +26,4 @@ retain their full copyright and license notices in the file headers.
 | Component | Version | License | Copyright |
 |-----------|---------|---------|-----------|
 | [go-sqlite3](https://github.com/mattn/go-sqlite3) | 1.14.52 | MIT | (c) Yasuhiro Matsumoto |
-| [go-jose](https://github.com/go-jose/go-jose) | 4.1.5 | Apache-2.0 License | (c) go-jose |
+| [go-jose](https://github.com/go-jose/go-jose) | 4.1.9 | Apache-2.0 License | (c) go-jose |
