@@ -1,5 +1,5 @@
 /*
-* Botan 3.13.0 Amalgamation
+* Botan 3.14.1 Amalgamation
 * (C) 1999-2023 The Botan Authors
 *
 * Botan is released under the Simplified BSD License (see license.txt)
@@ -18,6 +18,7 @@
 #include <initializer_list>
 #include <iosfwd>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <map>
 #include <memory>
@@ -34,6 +35,9 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#ifndef BOTAN_AES_H_
+#define BOTAN_AES_H_
 
 
 namespace Botan {
@@ -67,11 +71,8 @@ class AES_128 final : public Block_Cipher_Fixed_Params<16, 16> {
       void vperm_key_schedule(const uint8_t key[], size_t length);
 #endif
 
-#if defined(BOTAN_HAS_AES_NI)
-      void aesni_key_schedule(const uint8_t key[], size_t length);
-#endif
-
-#if defined(BOTAN_HAS_AES_POWER8) || defined(BOTAN_HAS_AES_ARMV8) || defined(BOTAN_HAS_AES_NI)
+#if defined(BOTAN_HAS_AES_HWAES)
+      void hw_aes_key_schedule(std::span<const uint8_t> key);
       void hw_aes_encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
       void hw_aes_decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
 #endif
@@ -110,11 +111,8 @@ class AES_192 final : public Block_Cipher_Fixed_Params<16, 24> {
       void vperm_key_schedule(const uint8_t key[], size_t length);
 #endif
 
-#if defined(BOTAN_HAS_AES_NI)
-      void aesni_key_schedule(const uint8_t key[], size_t length);
-#endif
-
-#if defined(BOTAN_HAS_AES_POWER8) || defined(BOTAN_HAS_AES_ARMV8) || defined(BOTAN_HAS_AES_NI)
+#if defined(BOTAN_HAS_AES_HWAES)
+      void hw_aes_key_schedule(std::span<const uint8_t> key);
       void hw_aes_encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
       void hw_aes_decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
 #endif
@@ -155,11 +153,8 @@ class AES_256 final : public Block_Cipher_Fixed_Params<16, 32> {
       void vperm_key_schedule(const uint8_t key[], size_t length);
 #endif
 
-#if defined(BOTAN_HAS_AES_NI)
-      void aesni_key_schedule(const uint8_t key[], size_t length);
-#endif
-
-#if defined(BOTAN_HAS_AES_POWER8) || defined(BOTAN_HAS_AES_ARMV8) || defined(BOTAN_HAS_AES_NI)
+#if defined(BOTAN_HAS_AES_HWAES)
+      void hw_aes_key_schedule(std::span<const uint8_t> key);
       void hw_aes_encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
       void hw_aes_decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const;
 #endif
@@ -175,6 +170,519 @@ class AES_256 final : public Block_Cipher_Fixed_Params<16, 32> {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_ALGORITHM_SPEC_H_
+#define BOTAN_ALGORITHM_SPEC_H_
+
+
+namespace Botan {
+
+class AlgorithmSpec;
+class AlgorithmMatch;
+
+/**
+* A compile-time validated pattern describing the accepted form of an algorithm
+* specification. See AlgorithmSpec::match for how patterns are used.
+*
+* Pattern grammar:
+*
+*   pattern     := head [ '(' element (',' element)* ')' ]
+*   head        := token ('|' token)*                    alternatives (aliases)
+*                | '*'                                   any head
+*   element     := placeholder [ '...' ]                 '...' = one or more, must be last
+*                | literal                              a token which must appear
+*                | '[' literal ']'                      an optional literal, skipped if absent
+*                | token '(' element (',' element)* ')' a literal with nested elements
+*   placeholder := '{' ident [':' type] ['=' default | '?'] '}'
+*   type        := name | int | str                     default is name
+*
+* A placeholder with a default ('=') or marked '?' is optional. Once an optional
+* element appears, every following element must also be optional. Defaults are
+* only permitted for int and str placeholders. An int must be a canonical
+* decimal integer with no arguments; a str binds the text of the argument
+* verbatim, including any nested arguments; a name binds the argument as a
+* specification for passing on to another factory.
+*
+* A '*' head matches any name, with AlgorithmMatch::head reporting which one.
+* This is for provider wrappers which immediately look the head up in a table
+* of supported algorithms; a factory pattern should always name its heads.
+*
+* Patterns are only constructible from string literals, so a pattern and any
+* match made from it may reference the pattern text indefinitely.
+*/
+class BOTAN_TEST_API AlgorithmPattern final {
+   public:
+      static constexpr size_t MaxElements = 4;
+      // TODO(Botan4) reduce this when deprecated aliases are dropped
+      static constexpr size_t MaxHeadAlternatives = 4;
+
+      // This is actually only "thrown" at compile time which is why it
+      // does not derive from a standard Botan exception base
+      class InvalidAlgorithmPattern final : public std::exception {
+         public:
+            explicit InvalidAlgorithmPattern(const char* msg) : m_msg(msg) {}
+
+            const char* what() const noexcept final { return m_msg; }
+
+         private:
+            const char* m_msg;
+      };
+
+      enum class Type : uint8_t {
+         Name,
+         Int,
+         Str,
+      };
+
+      struct Element {
+            std::string_view text;  // literal token, or placeholder variable name
+            std::string_view default_value;
+            Type type = Type::Name;
+            uint8_t depth = 0;
+            bool placeholder = false;
+            bool optional = false;
+            bool has_default = false;
+            bool variadic = false;
+      };
+
+      /**
+      * Construct a pattern from a string literal. The pattern is parsed and
+      * validated at compile time; a malformed pattern is a compile error.
+      */
+      template <size_t N>
+      consteval AlgorithmPattern(const char (&pattern)[N]) :  // NOLINT(*-explicit-conversions,*-explicit-constructor)
+            AlgorithmPattern(std::string_view(pattern, N - 1)) {}
+
+      std::string_view to_string() const { return m_text; }
+
+      /**
+      * @return true if the pattern accepts any head
+      */
+      bool any_head() const { return m_head_count == 0; }
+
+      std::span<const std::string_view> head_alternatives() const { return std::span(m_heads).first(m_head_count); }
+
+      std::span<const Element> elements() const { return std::span(m_elements).first(m_element_count); }
+
+   private:
+      explicit constexpr AlgorithmPattern(std::string_view pattern);
+
+      constexpr void parse_pattern(std::string_view p);
+      constexpr void parse_elements(std::string_view p, size_t& pos, uint8_t depth);
+      constexpr void parse_placeholder(std::string_view p, size_t& pos, Element& e) const;
+
+      static constexpr bool is_token_char(char c) {
+         return c != '(' && c != ')' && c != '{' && c != '}' && c != '[' && c != ']' && c != ',' && c != '|' &&
+                c != '*';
+      }
+
+      template <typename Pred>
+      static constexpr std::string_view read_while(std::string_view p, size_t& pos, Pred pred) {
+         const size_t start = pos;
+         while(pos < p.size() && pred(p[pos])) {
+            ++pos;
+         }
+         return p.substr(start, pos - start);
+      }
+
+      std::string_view m_text;
+      std::array<std::string_view, MaxHeadAlternatives> m_heads{};
+      // A '*' head is encoded as an empty list (boolean hits a Clang 14 codegen bug)
+      size_t m_head_count = 0;
+      std::array<Element, MaxElements> m_elements{};
+      size_t m_element_count = 0;
+};
+
+/**
+* A parsed algorithm specification such as "HMAC(SHA-256)" or "AES-128/GCM(12)"
+*
+* Specifications have the form Head(arg,arg,...) where each argument is itself
+* a specification. With Syntax::CipherMode the form "Cipher/Mode(args)/Pad" is
+* also accepted at the top level and canonicalized to "Mode(Cipher,args,Pad)";
+* otherwise a slash is an ordinary character.
+*
+* Factories should match against an AlgorithmPattern, which expresses the
+* entire accepted form including defaults, rather than inspecting arguments
+* positionally.
+*/
+class BOTAN_TEST_API AlgorithmSpec final {
+   public:
+      enum class Syntax : uint8_t {
+         Standard,
+         CipherMode,
+      };
+
+      /**
+      * Parse a specification
+      * @throws Invalid_Algorithm_Name if the string is malformed
+      */
+      explicit AlgorithmSpec(std::string_view spec, Syntax syntax = Syntax::Standard);
+
+      /**
+      * @return the original text of the specification
+      */
+      std::string_view to_string() const { return m_text; }
+
+      /**
+      * @return the outermost algorithm name, eg "GCM" for "AES-128/GCM"
+      */
+      std::string_view head() const { return m_head; }
+
+      size_t arg_count() const { return m_args.size(); }
+
+      std::span<const AlgorithmSpec> args() const { return m_args; }
+
+      /**
+      * @return the ith argument
+      * @throws Invalid_Argument if i is out of range
+      */
+      const AlgorithmSpec& arg(size_t i) const;
+
+      /**
+      * @return the specification written as Head(arg,arg,...), which differs
+      * from to_string only for the cipher mode syntax
+      */
+      std::string canonical_form() const { return text_with_head(m_head); }
+
+      /**
+      * @return a copy of this specification with the head replaced, for
+      * folding deprecated aliases before matching
+      */
+      AlgorithmSpec with_head(std::string_view head) const { return AlgorithmSpec(text_with_head(head)); }
+
+      /**
+      * Match this specification against a pattern
+      *
+      * @return the bound variables, or nullopt if the pattern does not match.
+      * The result references this object and must not outlive it.
+      */
+      std::optional<AlgorithmMatch> match(const AlgorithmPattern& pattern) const&;
+
+      // The match refers into this spec, so it cannot outlive a temporary
+      std::optional<AlgorithmMatch> match(const AlgorithmPattern& pattern) const&& = delete;
+
+      /**
+      * @return true if this specification matches the pattern
+      */
+      bool matches(const AlgorithmPattern& pattern) const;
+
+   private:
+      AlgorithmSpec() = default;
+
+      static AlgorithmSpec parse_name(std::string_view text, size_t& pos, size_t depth, bool mode_syntax);
+
+      std::string text_with_head(std::string_view head) const;
+
+      bool match_args(std::span<const AlgorithmPattern::Element> elems,
+                      size_t& idx,
+                      uint8_t depth,
+                      AlgorithmMatch& m) const;
+
+      std::string m_text;
+      std::string m_head;
+      std::vector<AlgorithmSpec> m_args;
+};
+
+/**
+* The variables bound by a successful AlgorithmSpec::match
+*
+* Requesting a variable which the pattern does not declare, or with an accessor
+* that does not fit its type, is a programmer error and throws Internal_Error.
+*/
+class BOTAN_TEST_API AlgorithmMatch final {
+   public:
+      /**
+      * @return the head of the matched specification, which is useful when the
+      * pattern lists several alternatives
+      */
+      std::string_view head() const { return m_head; }
+
+      /**
+      * @return true if the variable was bound, either from the input or a default
+      */
+      bool has(std::string_view var) const;
+
+      /**
+      * @return the text bound to a variable of any type
+      */
+      std::string_view str(std::string_view var) const;
+
+      /**
+      * @return the value bound to an int variable
+      */
+      size_t integer(std::string_view var) const;
+
+      /**
+      * @return the specification bound to a name variable
+      */
+      const AlgorithmSpec& name(std::string_view var) const;
+
+      /**
+      * @return the specifications bound to a variadic variable
+      */
+      std::span<const AlgorithmSpec> rest(std::string_view var) const;
+
+   private:
+      friend class AlgorithmSpec;
+
+      struct Binding {
+            std::string_view var;
+            AlgorithmPattern::Type type = AlgorithmPattern::Type::Name;
+            bool variadic = false;
+            bool bound = false;
+            std::string_view text;
+            size_t integer = 0;
+            const AlgorithmSpec* node = nullptr;
+            std::span<const AlgorithmSpec> rest;
+      };
+
+      AlgorithmMatch(const AlgorithmPattern& pattern, const AlgorithmSpec& spec);
+
+      Binding& declared(std::string_view var);
+      const Binding& bound(std::string_view var, const char* accessor) const;
+
+      std::string_view m_pattern;
+      std::string_view m_head;
+      std::array<Binding, AlgorithmPattern::MaxElements> m_bindings{};
+      size_t m_binding_count = 0;
+};
+
+inline bool AlgorithmSpec::matches(const AlgorithmPattern& pattern) const {
+   return match(pattern).has_value();
+}
+
+// Implementation of the compile time pattern parser follows
+
+constexpr AlgorithmPattern::AlgorithmPattern(std::string_view pattern) : m_text(pattern) {
+   parse_pattern(pattern);
+}
+
+constexpr void AlgorithmPattern::parse_placeholder(std::string_view p, size_t& pos, Element& e) const {
+   const auto is_ident_char = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+   };
+
+   const auto is_canonical_decimal = [](std::string_view s) {
+      // Upper bound is arbitrary but sufficient
+      if(s.empty() || s.size() > 10) {
+         return false;
+      }
+      // Don't accept leading 0s except for literal "0"
+      if(s.size() > 1 && s[0] == '0') {
+         return false;
+      }
+      for(const char c : s) {
+         if(c < '0' || c > '9') {
+            return false;
+         }
+      }
+      return true;
+   };
+
+   BOTAN_ASSERT_NOMSG(pos < p.size() && p[pos] == '{');
+   ++pos;
+
+   e.placeholder = true;
+   e.text = read_while(p, pos, is_ident_char);
+   if(e.text.empty()) {
+      throw InvalidAlgorithmPattern("AlgorithmPattern: placeholder without a name");
+   }
+
+   if(pos < p.size() && p[pos] == ':') {
+      ++pos;
+      const auto type = read_while(p, pos, is_ident_char);
+      if(type == "name") {
+         e.type = Type::Name;
+      } else if(type == "int") {
+         e.type = Type::Int;
+      } else if(type == "str") {
+         e.type = Type::Str;
+      } else {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: unknown placeholder type");
+      }
+   }
+
+   if(pos < p.size() && p[pos] == '=') {
+      ++pos;
+      const size_t start = pos;
+      while(pos < p.size() && p[pos] != '}') {
+         ++pos;
+      }
+      e.default_value = p.substr(start, pos - start);
+      e.optional = true;
+      e.has_default = true;
+
+      if(e.type == Type::Name) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: only int and str placeholders can have a default");
+      }
+      if(e.type == Type::Int && !is_canonical_decimal(e.default_value)) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: int default is not a canonical decimal integer");
+      }
+   } else if(pos < p.size() && p[pos] == '?') {
+      ++pos;
+      e.optional = true;
+   }
+
+   if(pos >= p.size() || p[pos] != '}') {
+      throw InvalidAlgorithmPattern("AlgorithmPattern: expected '}'");
+   }
+   ++pos;
+}
+
+constexpr void AlgorithmPattern::parse_elements(std::string_view p, size_t& pos, uint8_t depth) {
+   // pos is just past the '('
+   bool seen_optional = false;
+   bool seen_variadic = false;
+
+   for(;;) {
+      if(pos >= p.size()) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: unterminated element list");
+      }
+      if(seen_variadic) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: variadic placeholder must be the last element");
+      }
+      if(m_element_count == MaxElements) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: too many elements");
+      }
+
+      Element e;
+      e.depth = depth;
+      bool pushed = false;
+
+      if(p[pos] == '{') {
+         parse_placeholder(p, pos, e);
+         if(p.substr(pos, 3) == "...") {
+            pos += 3;
+            if(e.optional) {
+               throw InvalidAlgorithmPattern("AlgorithmPattern: variadic placeholder cannot be optional");
+            }
+            if(e.type != Type::Name) {
+               throw InvalidAlgorithmPattern("AlgorithmPattern: variadic placeholder must have type name");
+            }
+            e.variadic = true;
+            seen_variadic = true;
+         }
+      } else if(p[pos] == '[') {
+         ++pos;
+         e.text = read_while(p, pos, is_token_char);
+         if(e.text.empty()) {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: empty optional literal");
+         }
+         if(pos >= p.size() || p[pos] != ']') {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: expected ']'");
+         }
+         ++pos;
+         e.optional = true;
+      } else {
+         e.text = read_while(p, pos, is_token_char);
+         if(e.text.empty()) {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: empty element");
+         }
+         if(pos < p.size() && p[pos] == '(') {
+            if(seen_optional) {
+               throw InvalidAlgorithmPattern("AlgorithmPattern: required element after optional element");
+            }
+            if(static_cast<size_t>(depth) + 1 >= MaxElements) {
+               throw InvalidAlgorithmPattern("AlgorithmPattern: nesting too deep");
+            }
+            m_elements[m_element_count++] = e;
+            pushed = true;
+            ++pos;
+            parse_elements(p, pos, static_cast<uint8_t>(depth + 1));
+         }
+      }
+
+      if(e.optional) {
+         seen_optional = true;
+      } else if(seen_optional) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: required element after optional element");
+      }
+
+      if(!pushed) {
+         m_elements[m_element_count++] = e;
+      }
+
+      if(pos >= p.size()) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: unterminated element list");
+      }
+      if(p[pos] == ',') {
+         ++pos;
+         continue;
+      }
+      if(p[pos] == ')') {
+         ++pos;
+         return;  // done
+      }
+      throw InvalidAlgorithmPattern("AlgorithmPattern: unexpected character in element list");
+   }
+}
+
+constexpr void AlgorithmPattern::parse_pattern(std::string_view p) {
+   size_t pos = 0;
+
+   if(p.empty()) {
+      throw InvalidAlgorithmPattern("AlgorithmPattern: empty pattern");
+   }
+
+   if(p[pos] == '*') {
+      ++pos;
+      if(pos < p.size() && p[pos] == '|') {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: wildcard head cannot have alternatives");
+      }
+   } else {
+      for(;;) {
+         if(m_head_count == MaxHeadAlternatives) {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: too many head alternatives");
+         }
+         const auto tok = read_while(p, pos, is_token_char);
+         if(tok.empty()) {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: empty head");
+         }
+         m_heads[m_head_count++] = tok;
+         if(pos < p.size() && p[pos] == '|') {
+            ++pos;
+            continue;
+         }
+         break;
+      }
+   }
+
+   if(pos < p.size()) {
+      if(p[pos] != '(') {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: unexpected character after head");
+      }
+      ++pos;
+      parse_elements(p, pos, 0);
+      if(pos != p.size()) {
+         throw InvalidAlgorithmPattern("AlgorithmPattern: trailing characters");
+      }
+   }
+
+   // Variable names must be unique
+   for(size_t i = 0; i != m_element_count; ++i) {
+      if(!m_elements[i].placeholder) {
+         continue;
+      }
+      for(size_t j = 0; j != i; ++j) {
+         if(m_elements[j].placeholder && m_elements[j].text == m_elements[i].text) {
+            throw InvalidAlgorithmPattern("AlgorithmPattern: duplicate variable name");
+         }
+      }
+   }
+
+   // accept
+}
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_ALIGNMENT_BUFFER_H_
+#define BOTAN_ALIGNMENT_BUFFER_H_
+
+#ifndef BOTAN_BUFFER_SLICER_H_
+#define BOTAN_BUFFER_SLICER_H_
+
 
 namespace Botan {
 
@@ -197,7 +705,7 @@ class BufferSlicer final {
 
       std::span<const uint8_t> take(const size_t count) {
          BOTAN_STATE_CHECK(remaining() >= count);
-         auto result = m_remaining.first(count);
+         const auto result = m_remaining.first(count);
          m_remaining = m_remaining.subspan(count);
          return result;
       }
@@ -205,7 +713,7 @@ class BufferSlicer final {
       template <size_t count>
       std::span<const uint8_t, count> take() {
          BOTAN_STATE_CHECK(remaining() >= count);
-         auto result = m_remaining.first<count>();
+         const auto result = m_remaining.first<count>();
          m_remaining = m_remaining.subspan(count);
          return result;
       }
@@ -216,6 +724,13 @@ class BufferSlicer final {
       }
 
       uint8_t take_byte() { return take(1)[0]; }
+
+      std::span<const uint8_t> peek(const size_t count) const {
+         BOTAN_STATE_CHECK(remaining() >= count);
+         return m_remaining.first(count);
+      }
+
+      uint8_t peek_byte() const { return peek(1)[0]; }
 
       void copy_into(std::span<uint8_t> sink) {
          const auto data = take(sink.size());
@@ -233,6 +748,11 @@ class BufferSlicer final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MEM_UTILS_H_
+#define BOTAN_MEM_UTILS_H_
+
 
 namespace Botan {
 
@@ -297,6 +817,8 @@ inline std::string bytes_to_string(std::span<const uint8_t> bytes) {
 }
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -523,6 +1045,11 @@ class AlignmentBuffer final {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_ASN1_UTILS_H_
+#define BOTAN_ASN1_UTILS_H_
+
+
 namespace Botan {
 
 class BigInt;
@@ -562,6 +1089,11 @@ bool is_der_sequence_header(std::span<const uint8_t> bytes);
 
 }  // namespace Botan::ASN1
 
+#endif
+#ifndef BOTAN_BARRETT_REDUCTION_H_
+#define BOTAN_BARRETT_REDUCTION_H_
+
+
 namespace Botan {
 
 /**
@@ -572,15 +1104,15 @@ class BOTAN_TEST_API Barrett_Reduction final {
       /**
       * Setup for reduction where the modulus itself is public
       *
+      * Currently implemented identically to for_secret_modulus; the
+      * distinction documents the caller's intent
+      *
       * Requires that m > 0
       */
       static Barrett_Reduction for_public_modulus(const BigInt& m);
 
       /**
       * Setup for reduction where the modulus itself is secret.
-      *
-      * This is slower than for_public_modulus since it must avoid using
-      * variable time division.
       *
       * Requires that m > 0
       */
@@ -623,6 +1155,12 @@ class BOTAN_TEST_API Barrett_Reduction final {
       */
       size_t modulus_bits() const { return m_modulus_bits; }
 
+      /**
+      * Return mu = floor(2^(2*WB*k) / m), where WB is the word size in bits
+      * and k is the number of words in the modulus m
+      */
+      const BigInt& mu() const { return m_mu; }
+
    private:
       Barrett_Reduction(const BigInt& m, BigInt mu, size_t mw);
 
@@ -634,6 +1172,13 @@ class BOTAN_TEST_API Barrett_Reduction final {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_BIT_OPS_H_
+#define BOTAN_BIT_OPS_H_
+
+
+#ifndef BOTAN_BYTE_SWAP_H_
+#define BOTAN_BYTE_SWAP_H_
 
 
 namespace Botan {
@@ -676,6 +1221,14 @@ inline constexpr T reverse_bytes(T x) {
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_VALUE_BARRIER_H_
+#define BOTAN_VALUE_BARRIER_H_
+
+#ifndef BOTAN_TARGET_INFO_H_
+#define BOTAN_TARGET_INFO_H_
+
 
 /**
 * @file  target_info.h
@@ -751,7 +1304,6 @@ inline constexpr T reverse_bytes(T x) {
 
 #define BOTAN_TARGET_OS_HAS_ARC4RANDOM
 #define BOTAN_TARGET_OS_HAS_ATOMICS
-#define BOTAN_TARGET_OS_HAS_CAP_ENTER
 #define BOTAN_TARGET_OS_HAS_CLOCK_GETTIME
 #define BOTAN_TARGET_OS_HAS_DEV_RANDOM
 #define BOTAN_TARGET_OS_HAS_ELF_AUX_INFO
@@ -777,6 +1329,8 @@ inline constexpr T reverse_bytes(T x) {
 #define BOTAN_SYSTEM_CERT_BUNDLE "/etc/ssl/certs/ca-certificates.crt"
 
 /* NOLINTEND(*-macro-usage,*-macro-to-enum) */
+
+#endif
 
 namespace Botan::CT {
 
@@ -831,6 +1385,8 @@ constexpr inline T value_barrier(T x) {
 }
 
 }  // namespace Botan::CT
+
+#endif
 
 namespace Botan {
 
@@ -893,7 +1449,7 @@ BOTAN_FORCE_INLINE constexpr size_t high_bit(T n) {
       n >>= z;
    }
 
-   hb += n;
+   hb += static_cast<size_t>(n);
 
    return hb;
 }
@@ -978,7 +1534,8 @@ constexpr uint8_t ceil_log2(T x)
  */
 template <std::unsigned_integral T>
 BOTAN_FORCE_INLINE constexpr T ceil_division(T a, T b) {
-   return (a + b - 1) / b;
+   // Same as `(a + b - 1) / b` but avoids possible overflow
+   return a / b + ((a % b != 0) ? 1 : 0);
 }
 
 /**
@@ -1050,7 +1607,7 @@ BOTAN_FORCE_INLINE constexpr T majority(T a, T b, T c) {
  */
 template <std::unsigned_integral T>
 inline constexpr T ct_reverse_bits(T b) {
-   auto extend = [](uint8_t m) -> T {
+   const auto extend = [](uint8_t m) -> T {
       T mask = 0;
       for(size_t i = 0; i < sizeof(T); ++i) {
          mask |= T(m) << i * 8;
@@ -1139,6 +1696,11 @@ constexpr T poly_mul(T x, uint8_t y) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_BUFFER_STUFFER_H_
+#define BOTAN_BUFFER_STUFFER_H_
+
+
 namespace Botan {
 
 /**
@@ -1159,7 +1721,7 @@ class BufferStuffer final {
       constexpr std::span<uint8_t> next(size_t bytes) {
          BOTAN_STATE_CHECK(m_buffer.size() >= bytes);
 
-         auto result = m_buffer.first(bytes);
+         const auto result = m_buffer.first(bytes);
          m_buffer = m_buffer.subspan(bytes);
          return result;
       }
@@ -1168,7 +1730,7 @@ class BufferStuffer final {
       constexpr std::span<uint8_t, bytes> next() {
          BOTAN_STATE_CHECK(m_buffer.size() >= bytes);
 
-         auto result = m_buffer.first<bytes>();
+         const auto result = m_buffer.first<bytes>();
          m_buffer = m_buffer.subspan(bytes);
          return result;
       }
@@ -1184,13 +1746,17 @@ class BufferStuffer final {
       constexpr uint8_t& next_byte() { return next(1)[0]; }
 
       constexpr void append(std::span<const uint8_t> buffer) {
-         auto sink = next(buffer.size());
-         std::copy(buffer.begin(), buffer.end(), sink.begin());
+         const size_t len = buffer.size();
+         const auto sink = next(len);
+         for(size_t i = 0; i != len; ++i) {
+            sink[i] = buffer[i];
+         }
       }
 
-      constexpr void append(uint8_t b, size_t repeat = 1) {
-         auto sink = next(repeat);
-         std::fill(sink.begin(), sink.end(), b);
+      constexpr void append(uint8_t val, size_t repeat = 1) {
+         for(auto& b : next(repeat)) {
+            b = val;
+         }
       }
 
       constexpr bool full() const { return m_buffer.empty(); }
@@ -1202,6 +1768,11 @@ class BufferStuffer final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_CALENDAR_H_
+#define BOTAN_CALENDAR_H_
+
 
 namespace Botan {
 
@@ -1270,6 +1841,14 @@ class BOTAN_TEST_API calendar_point final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MODE_CBC_H_
+#define BOTAN_MODE_CBC_H_
+
+#ifndef BOTAN_MODE_PADDING_H_
+#define BOTAN_MODE_PADDING_H_
+
 
 namespace Botan {
 
@@ -1438,6 +2017,8 @@ class Null_Padding final : public BlockCipherModePaddingMethod {
 
 }  // namespace Botan
 
+#endif
+
 namespace Botan {
 
 /**
@@ -1576,6 +2157,11 @@ class CTS_Decryption final : public CBC_Decryption {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_CHARSET_H_
+#define BOTAN_CHARSET_H_
+
+
 namespace Botan {
 
 /**
@@ -1712,6 +2298,11 @@ class CharacterValidityTable final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_BASE_CODEC_H_
+#define BOTAN_BASE_CODEC_H_
+
 
 namespace Botan {
 
@@ -1923,6 +2514,11 @@ Vector base_decode_to_vec(const Base& base, const char input[], size_t input_len
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_CONCAT_UTIL_H_
+#define BOTAN_CONCAT_UTIL_H_
+
+
 namespace Botan {
 
 namespace detail {
@@ -1942,16 +2538,18 @@ constexpr OutR concatenate(Rs&&... ranges)
    // Prepare and validate the output range and construct a lambda that does the
    // actual filling of the result buffer.
    // (if no input ranges are given, GCC claims that fill_fn is unused)
+   // NOLINTNEXTLINE(*-const-correctness) the fixed-size branch returns a mutable lambda
    [[maybe_unused]] auto fill_fn = [&] {
       if constexpr(concepts::reservable_container<OutR>) {
          // dynamically allocate the correct result byte length
          const size_t total_size = (ranges.size() + ... + 0);
          result.reserve(total_size);
 
-         // fill the result buffer using a back-inserter
+         // append each input as a whole range, so contiguous byte
+         // buffers are copied with memcpy rather than element by element
          return [&result](auto&& range) {
-            std::copy(
-               std::ranges::begin(range), std::ranges::end(range), std::back_inserter(unwrap_strong_type(result)));
+            auto& out = unwrap_strong_type(result);
+            out.insert(out.end(), std::ranges::begin(range), std::ranges::end(range));
          };
       } else {
          if constexpr((ranges::statically_spanable_range<Rs> && ... && true)) {
@@ -2022,7 +2620,29 @@ constexpr auto concat(Rs&&... ranges)
    }
 }
 
+/**
+ * Append @p in to the end of @p out
+ *
+ * For a vector with a non-standard allocator (eg secure_vector), insert()
+ * falls back to an element-wise copy loop in libstdc++; this uses memcpy.
+ */
+template <typename T, typename Alloc>
+   requires std::is_trivially_copyable_v<T>
+void append(std::vector<T, Alloc>& out, std::type_identity_t<std::span<const T>> in) {
+   const size_t offset = out.size();
+   out.resize(offset + in.size());
+   copy_mem(std::span{out}.subspan(offset), in);
+}
+
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_CT_UTILS_H_
+#define BOTAN_CT_UTILS_H_
+
+#ifndef BOTAN_SCOPED_CLEANUP_H_
+#define BOTAN_SCOPED_CLEANUP_H_
+
 
 namespace Botan {
 
@@ -2060,6 +2680,8 @@ class scoped_cleanup final {
 };
 
 }  // namespace Botan
+
+#endif
 
 
 #if defined(BOTAN_HAS_VALGRIND)
@@ -2265,7 +2887,7 @@ template <typename... Ts>
  * Poisons an r-value @p v and forwards it as the return value.
  */
 template <poisonable T>
-[[nodiscard]] decltype(auto) driveby_poison(T&& v)
+[[nodiscard]] constexpr decltype(auto) driveby_poison(T&& v)
    requires(std::is_rvalue_reference_v<decltype(v)>)
 {
    poison(v);
@@ -2276,7 +2898,7 @@ template <poisonable T>
  * Unpoisons an r-value @p v and forwards it as the return value.
  */
 template <unpoisonable T>
-[[nodiscard]] decltype(auto) driveby_unpoison(T&& v)
+[[nodiscard]] constexpr decltype(auto) driveby_unpoison(T&& v)
    requires(std::is_rvalue_reference_v<decltype(v)>)
 {
    unpoison(v);
@@ -2362,7 +2984,12 @@ class Choice final {
       * obviously branchy way (`if(choice.as_bool()) ...`) a smart compiler
       * may introduce branches depending on the value.
       */
-      constexpr bool as_bool() const { return m_value != 0; }
+      constexpr bool as_bool() const {
+         // If r were const the compiler could ignore the unpoisoning
+         underlying_type r = value();  // NOLINT(misc-const-correctness)
+         CT::unpoison(r);
+         return r != 0;
+      }
 
       /// Return the masked value
       constexpr underlying_type value() const { return value_barrier(m_value); }
@@ -2515,7 +3142,7 @@ class Mask final {
       static constexpr Mask<T> is_any_of(T v, std::initializer_list<T> accepted) {
          T accept = 0;
 
-         for(auto a : accepted) {
+         for(const auto a : accepted) {
             const T diff = a ^ v;
             const T eq_zero = value_barrier<T>(~diff & (diff - 1));
             accept |= eq_zero;
@@ -2551,17 +3178,17 @@ class Mask final {
       /**
       * AND-combine two masks
       */
-      friend Mask<T> operator&(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() & y.value()); }
+      friend constexpr Mask<T> operator&(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() & y.value()); }
 
       /**
       * XOR-combine two masks
       */
-      friend Mask<T> operator^(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() ^ y.value()); }
+      friend constexpr Mask<T> operator^(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() ^ y.value()); }
 
       /**
       * OR-combine two masks
       */
-      friend Mask<T> operator|(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() | y.value()); }
+      friend constexpr Mask<T> operator|(Mask<T> x, Mask<T> y) { return Mask<T>(x.value() | y.value()); }
 
       /**
       * Negate this mask
@@ -2621,7 +3248,7 @@ class Mask final {
       void conditional_swap(U& x, U& y) const
          requires(sizeof(U) <= sizeof(T))
       {
-         auto cnd = Mask<U>(*this);
+         const auto cnd = Mask<U>(*this);
          U t0 = cnd.select(y, x);
          U t1 = cnd.select(x, y);
          x = t0;
@@ -2654,9 +3281,9 @@ class Mask final {
       */
       constexpr CT::Choice as_choice() const {
          if constexpr(sizeof(T) >= sizeof(Choice::underlying_type)) {
-            return CT::Choice::from_mask(static_cast<Choice::underlying_type>(unpoisoned_value()));
+            return CT::Choice::from_mask(static_cast<Choice::underlying_type>(value()));
          } else {
-            return CT::Choice::from_int(unpoisoned_value());
+            return CT::Choice::from_int(value());
          }
       }
 
@@ -2735,7 +3362,7 @@ class Option final {
       constexpr T value_or(T other) const
          requires std::unsigned_integral<T>
       {
-         auto mask = CT::Mask<T>::from_choice(m_has_value);
+         const auto mask = CT::Mask<T>::from_choice(m_has_value);
          return mask.select(m_value, other);
       }
 
@@ -2902,27 +3529,21 @@ CT::Option<size_t> copy_output(CT::Choice accept,
 
 size_t count_leading_zero_bytes(std::span<const uint8_t> input);
 
-secure_vector<uint8_t> strip_leading_zeros(std::span<const uint8_t> input);
-
 }  // namespace Botan::CT
+
+#endif
+#ifndef BOTAN_BIGINT_DIVIDE_H_
+#define BOTAN_BIGINT_DIVIDE_H_
+
 
 namespace Botan {
 
 /**
-* BigInt Division
-* @param x an integer
-* @param y a non-zero integer
-* @param q will be set to x / y
-* @param r will be set to x % y
-*/
-BOTAN_TEST_API
-void vartime_divide(const BigInt& x, const BigInt& y, BigInt& q, BigInt& r);
-
-/**
-* BigInt division, const time variant
+* BigInt division
 *
 * This runs with control flow independent of the values of x/y.
-* Warning: the loop bounds still leak the sizes of x and y.
+*
+* Warning: the sizes and signs of x and y still leak.
 *
 * @param x an integer
 * @param y a non-zero integer
@@ -2933,7 +3554,7 @@ BOTAN_TEST_API
 void ct_divide(const BigInt& x, const BigInt& y, BigInt& q, BigInt& r);
 
 /**
-* BigInt division, const time variant, 2^k variant
+* BigInt division, 2^k variant
 *
 * This runs with control flow independent of the value of y.
 * This function leaks the value of k and the length of y.
@@ -2947,21 +3568,7 @@ BOTAN_TEST_API
 BigInt ct_divide_pow2k(size_t k, const BigInt& y);
 
 /**
-* BigInt division, variable time, 2^k variant
-*
-* This is identical to ct_divide_pow2k in functionality,
-* but leaks both k and y to side channels, so it should only
-* be used with public inputs.
-*
-* @param k an integer
-* @param y a positive integer
-* @return q equal to 2**k / y
-*/
-BOTAN_TEST_API
-BigInt vartime_divide_pow2k(size_t k, const BigInt& y);
-
-/**
-* BigInt division, const time variant
+* BigInt division
 *
 * This runs with control flow independent of the values of x/y.
 * Warning: the loop bounds still leak the sizes of x and y.
@@ -2980,8 +3587,9 @@ inline BigInt ct_divide(const BigInt& x, const BigInt& y) {
 /**
 * Constant time division
 *
-* This runs with control flow independent of the values of x/y.
-* Warning: the loop bounds still leaks the size of x.
+* This runs with control flow independent of the value of x.
+* The divisor y is treated as a public value.
+* Warning: the loop bounds still leak the size of x.
 *
 * @param x an integer
 * @param y a non-zero integer
@@ -2994,8 +3602,9 @@ void ct_divide_word(const BigInt& x, word y, BigInt& q, word& r);
 /**
 * Constant time division
 *
-* This runs with control flow independent of the values of x/y.
-* Warning: the loop bounds still leaks the size of x.
+* This runs with control flow independent of the value of x.
+* The divisor y is treated as a public value.
+* Warning: the loop bounds still leak the size of x.
 *
 * @param x an integer
 * @param y a non-zero word
@@ -3006,8 +3615,9 @@ BigInt ct_divide_word(const BigInt& x, word y);
 /**
 * BigInt word modulo, const time variant
 *
-* This runs with control flow independent of the values of x/y.
-* Warning: the loop bounds still leaks the size of x.
+* This runs with control flow independent of the value of x.
+* The divisor y is treated as a public value.
+* Warning: the loop bounds still leak the size of x.
 *
 * @param x a positive integer
 * @param y a non-zero word
@@ -3030,6 +3640,14 @@ BOTAN_TEST_API
 BigInt ct_modulo(const BigInt& x, const BigInt& modulo);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_DONNA128_H_
+#define BOTAN_DONNA128_H_
+
+#ifndef BOTAN_UTIL_MUL128_H_
+#define BOTAN_UTIL_MUL128_H_
+
 
 #if defined(BOTAN_BUILD_COMPILER_IS_MSVC)
    #include <intrin.h>
@@ -3086,6 +3704,8 @@ constexpr inline void mul64x64_128(uint64_t a, uint64_t b, uint64_t* lo, uint64_
 }
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -3222,6 +3842,11 @@ inline uint64_t combine_lower(const uint128_t a, size_t s1, const uint128_t b, s
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_DYNAMIC_LOADER_H_
+#define BOTAN_DYNAMIC_LOADER_H_
+
+
 namespace Botan {
 
 /**
@@ -3283,19 +3908,44 @@ class BOTAN_TEST_API Dynamically_Loaded_Library final {
       }
 
       Dynamically_Loaded_Library(const Dynamically_Loaded_Library&) = delete;
-      Dynamically_Loaded_Library(Dynamically_Loaded_Library&&) = default;
       Dynamically_Loaded_Library& operator=(const Dynamically_Loaded_Library&) = delete;
-      Dynamically_Loaded_Library& operator=(Dynamically_Loaded_Library&&) = default;
+
+      /**
+      * Take ownership of the library handle held by @p other
+      *
+      * Any use of the moved-from object, other than destroying it or
+      * assigning to it, throws Invalid_State.
+      */
+      Dynamically_Loaded_Library(Dynamically_Loaded_Library&& other) noexcept;
+
+      /**
+      * Unload the currently held library (if any) and take ownership of the
+      * library handle held by @p other
+      *
+      * Any use of the moved-from object, other than destroying it or
+      * assigning to it, throws Invalid_State.
+      */
+      Dynamically_Loaded_Library& operator=(Dynamically_Loaded_Library&& other) noexcept;
 
    private:
+      void close();
+
       /// Returns a pointer to the symbol or nullptr if the symbol is not found.
       void* resolve_symbol_internal(const std::string& symbol) const;
 
       std::string m_lib_name;
-      void* m_lib;
+      void* m_lib = nullptr;
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_EC_INNER_DATA_H_
+#define BOTAN_EC_INNER_DATA_H_
+
+
+#ifndef BOTAN_MONTY_INT_H_
+#define BOTAN_MONTY_INT_H_
 
 
 
@@ -3334,7 +3984,18 @@ class BOTAN_TEST_API Montgomery_Params final {
 
       word p_dash() const { return m_data->p_dash(); }
 
+      /**
+      * Return floor(2^(bits(p) - 1 + WB) / p) where WB is the word size in bits
+      */
+      word p_top_mu() const { return m_data->p_top_mu(); }
+
+      size_t p_bits() const { return m_data->p_bits(); }
+
       size_t p_words() const { return m_data->p_size(); }
+
+      void _const_time_poison() const { m_data->_const_time_poison(); }
+
+      void _const_time_unpoison() const { m_data->_const_time_unpoison(); }
 
       BigInt redc(const BigInt& x, secure_vector<word>& ws) const;
 
@@ -3369,7 +4030,15 @@ class BOTAN_TEST_API Montgomery_Params final {
 
             word p_dash() const { return m_p_dash; }
 
+            word p_top_mu() const { return m_p_top_mu; }
+
+            size_t p_bits() const { return m_p_bits; }
+
             size_t p_size() const { return m_p_words; }
+
+            void _const_time_poison() const { CT::poison_all(m_p, m_r1, m_r2, m_r3, m_p_dash, m_p_top_mu); }
+
+            void _const_time_unpoison() const { CT::unpoison_all(m_p, m_r1, m_r2, m_r3, m_p_dash, m_p_top_mu); }
 
          private:
             BigInt m_p;
@@ -3377,6 +4046,8 @@ class BOTAN_TEST_API Montgomery_Params final {
             BigInt m_r2;
             BigInt m_r3;
             word m_p_dash;
+            word m_p_top_mu;
+            size_t m_p_bits;
             size_t m_p_words;
       };
 
@@ -3442,6 +4113,38 @@ class BOTAN_TEST_API Montgomery_Int final {
 
       Montgomery_Int& square_this_n_times(secure_vector<word>& ws, size_t n);
 
+      Montgomery_Int& operator+=(const Montgomery_Int& other);
+
+      Montgomery_Int& operator-=(const Montgomery_Int& other);
+
+      /**
+      * Multiply by an integer d (which is not in Montgomery form)
+      *
+      * Requires 0 <= d < 2^(WB-2), where WB is the word size in bits (so
+      * d < 2^62 with 64-bit words, or d < 2^30 with 32-bit words). Larger
+      * values throw Invalid_Argument.
+      *
+      * This is constant time with respect to the values of this, d, and p
+      */
+      Montgomery_Int& mul_by_word(word d);
+
+      /**
+      * Divide by 2 modulo p
+      */
+      Montgomery_Int& div2();
+
+      /**
+      * If predicate is true assign other to this, in constant time
+      */
+      void ct_cond_assign(bool predicate, const Montgomery_Int& other);
+
+      /**
+      * If predicate is true negate this modulo p, in constant time
+      */
+      void ct_cond_negate(bool predicate);
+
+      bool is_zero() const;
+
       void _const_time_poison() const { CT::poison(m_v); }
 
       void _const_time_unpoison() const { CT::unpoison(m_v); }
@@ -3451,11 +4154,16 @@ class BOTAN_TEST_API Montgomery_Int final {
    private:
       Montgomery_Int(const Montgomery_Params& params, secure_vector<word> words);
 
+      // this = this + other mod p; other may alias this
+      void add_mod_p(std::span<const word> other);
+
       Montgomery_Params m_params;
       secure_vector<word> m_v;
 };
 
 }  // namespace Botan
+
+#endif
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
 #endif
@@ -3507,6 +4215,10 @@ class EC_Scalar_Data /* NOLINT(*-special-member-functions) */ {
       virtual std::unique_ptr<EC_Scalar_Data> mul(const EC_Scalar_Data& other) const = 0;
 
       virtual void serialize_to(std::span<uint8_t> bytes) const = 0;
+
+      virtual void _const_time_poison() const = 0;
+
+      virtual void _const_time_unpoison() const = 0;
 };
 
 class EC_AffinePoint_Data /* NOLINT(*-special-member-functions) */ {
@@ -3542,6 +4254,10 @@ class EC_AffinePoint_Data /* NOLINT(*-special-member-functions) */ {
                                                        RandomNumberGenerator& rng) const = 0;
 
       virtual secure_vector<uint8_t> mul_x_only(const EC_Scalar_Data& scalar, RandomNumberGenerator& rng) const = 0;
+
+      virtual void _const_time_poison() const = 0;
+
+      virtual void _const_time_unpoison() const = 0;
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
       virtual EC_Point to_legacy_point() const = 0;
@@ -3813,6 +4529,14 @@ std::function<void(std::span<uint8_t>)> h2c_expand_message(std::string_view hash
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_EC_INNER_DATA_PC_H_
+#define BOTAN_EC_INNER_DATA_PC_H_
+
+
+#ifndef BOTAN_PCURVES_H_
+#define BOTAN_PCURVES_H_
+
 
 namespace Botan {
 
@@ -3878,6 +4602,10 @@ class PrimeOrderCurve /* NOLINT(*-special-member-functions) */ {
 
             static Scalar _create(CurvePtr curve, StorageUnit v) { return Scalar(std::move(curve), v); }
 
+            void _const_time_poison() const { CT::poison(m_value); }
+
+            void _const_time_unpoison() const { CT::unpoison(m_value); }
+
          private:
             Scalar(CurvePtr curve, StorageUnit v) : m_curve(std::move(curve)), m_value(v) {}
 
@@ -3909,6 +4637,10 @@ class PrimeOrderCurve /* NOLINT(*-special-member-functions) */ {
             static AffinePoint _create(CurvePtr curve, StorageUnit x, StorageUnit y) {
                return AffinePoint(std::move(curve), x, y);
             }
+
+            void _const_time_poison() const { CT::poison_all(m_x, m_y); }
+
+            void _const_time_unpoison() const { CT::unpoison_all(m_x, m_y); }
 
          private:
             AffinePoint(CurvePtr curve, StorageUnit x, StorageUnit y) : m_curve(std::move(curve)), m_x(x), m_y(y) {}
@@ -4150,6 +4882,8 @@ class PrimeOrderCurve /* NOLINT(*-special-member-functions) */ {
 
 }  // namespace Botan::PCurve
 
+#endif
+
 namespace Botan {
 
 class EC_Scalar_Data_PC final : public EC_Scalar_Data {
@@ -4189,6 +4923,10 @@ class EC_Scalar_Data_PC final : public EC_Scalar_Data {
 
       void serialize_to(std::span<uint8_t> bytes) const override;
 
+      void _const_time_poison() const override { m_v._const_time_poison(); }
+
+      void _const_time_unpoison() const override { m_v._const_time_unpoison(); }
+
       const auto& value() const { return m_v; }
 
    private:
@@ -4224,6 +4962,10 @@ class EC_AffinePoint_Data_PC final : public EC_AffinePoint_Data {
 
       secure_vector<uint8_t> mul_x_only(const EC_Scalar_Data& scalar, RandomNumberGenerator& rng) const override;
 
+      void _const_time_poison() const override { CT::poison_all(m_pt, m_xy); }
+
+      void _const_time_unpoison() const override { CT::unpoison_all(m_pt, m_xy); }
+
       const PCurve::PrimeOrderCurve::AffinePoint& value() const { return m_pt; }
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
@@ -4253,6 +4995,11 @@ class EC_Mul2Table_Data_PC final : public EC_Mul2Table_Data {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_EC_KEY_DATA_H_
+#define BOTAN_EC_KEY_DATA_H_
+
 
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
@@ -4324,57 +5071,10 @@ class EC_PrivateKey_Data final {
 
 }  // namespace Botan
 
-namespace Botan {
+#endif
+#ifndef BOTAN_UTIL_FILESYSTEM_H_
+#define BOTAN_UTIL_FILESYSTEM_H_
 
-class RandomNumberGenerator;
-
-/**
-* Encoding Method for Encryption
-*/
-class BOTAN_TEST_API EncryptionPaddingScheme /* NOLINT(*-special-member-functions) */ {
-   public:
-      virtual ~EncryptionPaddingScheme();
-
-      /**
-      * Factory method for encryption padding schemes
-      *
-      * @param algo_spec the name of the EncryptionPaddingScheme to create
-      * @return pointer to newly allocated object of that type
-      */
-      static std::unique_ptr<EncryptionPaddingScheme> create(std::string_view algo_spec);
-
-      /**
-      * Return the maximum input size in bytes we can support
-      * @param keybits the size of the key in bits
-      * @return upper bound of input in bytes
-      */
-      virtual size_t maximum_input_size(size_t keybits) const = 0;
-
-      /**
-      * Encode an input
-      * @param output buffer that is written to
-      * @param input the plaintext
-      * @param key_length length of the key in bits
-      * @param rng a random number generator
-      * @return number of bytes written to output
-      */
-      virtual size_t pad(std::span<uint8_t> output,
-                         std::span<const uint8_t> input,
-                         size_t key_length,
-                         RandomNumberGenerator& rng) const = 0;
-
-      /**
-      * Decode an input
-      * @param output buffer where output is placed
-      * @param input the encoded plaintext
-      * @return number of bytes written to output if valid,
-      *  or an empty option if invalid. If an empty option is
-      *  returned the contents of output are undefined
-      */
-      virtual CT::Option<size_t> unpad(std::span<uint8_t> output, std::span<const uint8_t> input) const = 0;
-};
-
-}  // namespace Botan
 
 namespace Botan {
 
@@ -4391,6 +5091,11 @@ BOTAN_TEST_API bool has_filesystem_impl();
 BOTAN_TEST_API std::vector<std::string> get_files_recursive(std::string_view dir);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_UTIL_FMT_H_
+#define BOTAN_UTIL_FMT_H_
+
 
 namespace Botan {
 
@@ -4438,6 +5143,11 @@ std::string fmt(std::string_view format, const T&... args) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_SIMD_GFNI_UTILS_H_
+#define BOTAN_SIMD_GFNI_UTILS_H_
+
+
 namespace Botan {
 
 // Helper for defining GFNI constants
@@ -4475,6 +5185,11 @@ consteval uint64_t gfni_matrix(std::string_view s) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_HMAC_H_
+#define BOTAN_HMAC_H_
+
+
 namespace Botan {
 
 /**
@@ -4510,6 +5225,11 @@ class HMAC final : public MessageAuthenticationCode {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_INT_UTILS_H_
+#define BOTAN_INT_UTILS_H_
+
 
 namespace Botan {
 
@@ -4668,6 +5388,11 @@ constexpr size_t index_of_first_set_byte(T v) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_UTIL_ISA_EXTN_H_
+#define BOTAN_UTIL_ISA_EXTN_H_
+
+
 /*
 * GCC and Clang use string identifiers to tag ISA extensions (eg using the
 * `target` function attribute).
@@ -4679,6 +5404,7 @@ constexpr size_t index_of_first_set_byte(T v) {
 
    #define BOTAN_FN_ISA_SIMD_4X32 BOTAN_FUNC_ISA("ssse3")
    #define BOTAN_FN_ISA_SIMD_2X64 BOTAN_FUNC_ISA("ssse3")
+   #define BOTAN_FN_ISA_SIMD_8X32 BOTAN_FUNC_ISA("avx2")
    #define BOTAN_FN_ISA_SIMD_4X64 BOTAN_FUNC_ISA("avx2")
    #define BOTAN_FN_ISA_SIMD_8X64 BOTAN_FN_ISA_AVX512
    #define BOTAN_FN_ISA_CLMUL BOTAN_FUNC_ISA("pclmul,ssse3")
@@ -4702,6 +5428,8 @@ constexpr size_t index_of_first_set_byte(T v) {
       BOTAN_FUNC_ISA("avx512f,avx512dq,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512bitalg,avx512ifma,bmi,bmi2")
    #define BOTAN_FN_ISA_AVX512_GFNI \
       BOTAN_FUNC_ISA("avx512f,avx512dq,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512bitalg,avx512ifma,gfni")
+   #define BOTAN_FN_ISA_AVX512_POPCNT \
+      BOTAN_FUNC_ISA("avx512f,avx512dq,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512bitalg,avx512ifma,popcnt")
 
    #define BOTAN_FN_ISA_HWAES BOTAN_FN_ISA_AESNI
 #endif
@@ -4709,12 +5437,14 @@ constexpr size_t index_of_first_set_byte(T v) {
 #if defined(BOTAN_TARGET_ARCH_IS_ARM64)
 
    #define BOTAN_FN_ISA_SIMD_4X32 BOTAN_FUNC_ISA("+simd")
+   #define BOTAN_FN_ISA_SIMD_2X64 BOTAN_FUNC_ISA("+simd")
    #define BOTAN_FN_ISA_CLMUL BOTAN_FUNC_ISA("+crypto+aes")
    #define BOTAN_FN_ISA_AES BOTAN_FUNC_ISA("+crypto+aes")
    #define BOTAN_FN_ISA_SHA2 BOTAN_FUNC_ISA("+crypto+sha2")
    #define BOTAN_FN_ISA_SM3 BOTAN_FUNC_ISA("arch=armv8.2-a+sm4")
    #define BOTAN_FN_ISA_SM4 BOTAN_FUNC_ISA("arch=armv8.2-a+sm4")
    #define BOTAN_FN_ISA_SHA512 BOTAN_FUNC_ISA("arch=armv8.2-a+sha3")
+   #define BOTAN_FN_ISA_RNG BOTAN_FUNC_ISA("arch=armv8.5-a+rng")
 
    #define BOTAN_FN_ISA_HWAES BOTAN_FN_ISA_AES
 #endif
@@ -4725,7 +5455,8 @@ constexpr size_t index_of_first_set_byte(T v) {
 
 #if defined(BOTAN_TARGET_ARCH_IS_PPC_FAMILY)
 
-   #define BOTAN_FN_ISA_SIMD_4X32 BOTAN_FUNC_ISA("altivec")
+   #define BOTAN_FN_ISA_SIMD_4X32 BOTAN_FUNC_ISA("power8-vector")
+   #define BOTAN_FN_ISA_SIMD_2X64 BOTAN_FUNC_ISA("power8-vector")
    #define BOTAN_FN_ISA_CLMUL BOTAN_FUNC_ISA("vsx,crypto")
    #define BOTAN_FN_ISA_AES BOTAN_FUNC_ISA("vsx,crypto")
    #define BOTAN_FN_ISA_RNG BOTAN_FUNC_ISA("cpu=power9")
@@ -4745,6 +5476,11 @@ constexpr size_t index_of_first_set_byte(T v) {
    #define BOTAN_FN_ISA_SIMD_2X64 BOTAN_FUNC_ISA("simd128")
 
 #endif
+
+#endif
+#ifndef BOTAN_KEYPAIR_CHECKS_H_
+#define BOTAN_KEYPAIR_CHECKS_H_
+
 
 namespace Botan::KeyPair {
 
@@ -4785,7 +5521,7 @@ bool signature_consistency_check(RandomNumberGenerator& rng,
 * @return true if consistent otherwise false
 */
 inline bool encryption_consistency_check(RandomNumberGenerator& rng, const Private_Key& sk, std::string_view padding) {
-   auto pk = sk.public_key();
+   const auto pk = sk.public_key();
    return encryption_consistency_check(rng, sk, *pk, padding);
 }
 
@@ -4798,11 +5534,16 @@ inline bool encryption_consistency_check(RandomNumberGenerator& rng, const Priva
 * @return true if consistent otherwise false
 */
 inline bool signature_consistency_check(RandomNumberGenerator& rng, const Private_Key& sk, std::string_view padding) {
-   auto pk = sk.public_key();
+   const auto pk = sk.public_key();
    return signature_consistency_check(rng, sk, *pk, padding);
 }
 
 }  // namespace Botan::KeyPair
+
+#endif
+#ifndef BOTAN_LOAD_STORE_H_
+#define BOTAN_LOAD_STORE_H_
+
 
 /**
  * @file loadstor.h
@@ -5143,7 +5884,7 @@ inline constexpr void load_any(OutR&& out /* NOLINT(*-std-forward) */, const InR
    ranges::assert_equal_byte_lengths(out, in);
    using element_type = std::ranges::range_value_t<OutR>;
 
-   auto load_elementwise = [&] {
+   const auto load_elementwise = [&] {
       constexpr size_t bytes_per_element = sizeof(element_type);
       std::span<const uint8_t> in_s(in);
       for(auto& out_elem : out) {
@@ -5391,10 +6132,10 @@ inline constexpr void store_any(OutR&& out /* NOLINT(*-std-forward) */, const In
    ranges::assert_equal_byte_lengths(out, in);
    using element_type = std::ranges::range_value_t<InR>;
 
-   auto store_elementwise = [&] {
+   const auto store_elementwise = [&] {
       constexpr size_t bytes_per_element = sizeof(element_type);
       std::span<uint8_t> out_s(out);
-      for(auto in_elem : in) {
+      for(const auto in_elem : in) {
          store_any<endianness, element_type>(out_s.template first<bytes_per_element>(), in_elem);
          out_s = out_s.subspan(bytes_per_element);
       }
@@ -5586,6 +6327,11 @@ inline void copy_out_le(std::span<uint8_t> out, const InR& in) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_MDX_BASE_H_
+#define BOTAN_MDX_BASE_H_
+
+
 
 namespace Botan {
 
@@ -5671,7 +6417,7 @@ class MerkleDamgard_Hash final {
 
          // Replace a bunch of the right-most zero-padding with the counter bytes.
          const uint64_t bit_count = m_count * 8;
-         auto last_bytes = m_buffer.directly_modify_last(sizeof(bit_count));
+         const auto last_bytes = m_buffer.directly_modify_last(sizeof(bit_count));
          if constexpr(MD::byte_endianness == MD_Endian::Big) {
             store_be(bit_count, last_bytes.data());
          } else {
@@ -5700,6 +6446,11 @@ class MerkleDamgard_Hash final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MOD_INV_H_
+#define BOTAN_MOD_INV_H_
+
 
 namespace Botan {
 
@@ -5795,58 +6546,89 @@ BigInt inverse_mod_rsa_public_modulus(const BigInt& x, const BigInt& n);
 * @param phi_n is lcm(p-1, q-1)
 * @param p is the first secret prime
 * @param q is the second secret prime
-* @return d inverse of e modulo phi_n
+* @return d inverse of e modulo phi_n, or nullopt if gcd(e, phi_n) != 1
+*
+* Throws Invalid_Argument if e or phi_n are not positive
 */
-BigInt BOTAN_TEST_API compute_rsa_secret_exponent(const BigInt& e,
-                                                  const BigInt& phi_n,
-                                                  const BigInt& p,
-                                                  const BigInt& q);
+std::optional<BigInt> BOTAN_TEST_API compute_rsa_secret_exponent(const BigInt& e,
+                                                                 const BigInt& phi_n,
+                                                                 const BigInt& p,
+                                                                 const BigInt& q);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MONTY_EXP_H_
+#define BOTAN_MONTY_EXP_H_
+
 
 namespace Botan {
 
 class BigInt;
-class Montgomery_Exponentiation_State;
+
+/**
+* Precomputed state for computing g^x mod p
+*/
+class Montgomery_Exponentiation_State {
+   public:
+      virtual ~Montgomery_Exponentiation_State() = default;
+
+      Montgomery_Exponentiation_State(const Montgomery_Exponentiation_State& other) = delete;
+      Montgomery_Exponentiation_State(Montgomery_Exponentiation_State&& other) = delete;
+
+      Montgomery_Exponentiation_State& operator=(const Montgomery_Exponentiation_State& other) = delete;
+      Montgomery_Exponentiation_State& operator=(Montgomery_Exponentiation_State&& other) = delete;
+
+      /**
+      * Return g^k mod p, in time independent of k (assuming k is at most max_k_bits long)
+      */
+      virtual Montgomery_Int exponentiation(const BigInt& k, size_t max_k_bits) const = 0;
+
+      /**
+      * Return g^k mod p in variable time
+      */
+      virtual Montgomery_Int exponentiation_vartime(const BigInt& k) const = 0;
+
+   protected:
+      Montgomery_Exponentiation_State() = default;
+};
 
 /*
 * Precompute for calculating values g^x mod p
 */
-std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Params& params_p,
-                                                                        const BigInt& g,
-                                                                        size_t window_bits,
-                                                                        bool const_time = true);
+BOTAN_TEST_API std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(
+   const Montgomery_Params& params_p, const BigInt& g, size_t window_bits);
 
 /*
 * Precompute for calculating values g^x mod p
 */
-std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Int& g,
-                                                                        size_t window_bits,
-                                                                        bool const_time = true);
+BOTAN_TEST_API std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Int& g,
+                                                                                       size_t window_bits);
 
 /*
 * Return g^k mod p
 */
-Montgomery_Int monty_execute(const Montgomery_Exponentiation_State& precomputed_state,
-                             const BigInt& k,
-                             size_t max_k_bits);
+BOTAN_TEST_API Montgomery_Int monty_execute(const Montgomery_Exponentiation_State& precomputed_state,
+                                            const BigInt& k,
+                                            size_t max_k_bits);
 
 /*
 * Return g^k mod p taking variable time depending on k
 * @warning only use this if k is public
 */
-Montgomery_Int monty_execute_vartime(const Montgomery_Exponentiation_State& precomputed_state, const BigInt& k);
+BOTAN_TEST_API Montgomery_Int monty_execute_vartime(const Montgomery_Exponentiation_State& precomputed_state,
+                                                    const BigInt& k);
 
 inline Montgomery_Int monty_exp(const Montgomery_Params& params_p,
                                 const BigInt& g,
                                 const BigInt& k,
                                 size_t max_k_bits) {
-   auto precomputed = monty_precompute(params_p, g, 4, true);
+   const auto precomputed = monty_precompute(params_p, g, 4);
    return monty_execute(*precomputed, k, max_k_bits);
 }
 
 inline Montgomery_Int monty_exp_vartime(const Montgomery_Params& params_p, const BigInt& g, const BigInt& k) {
-   auto precomputed = monty_precompute(params_p, g, 4, false);
+   const auto precomputed = monty_precompute(params_p, g, 4);
    return monty_execute_vartime(*precomputed, k);
 }
 
@@ -5857,6 +6639,18 @@ Montgomery_Int monty_multi_exp(
    const Montgomery_Params& params_p, const BigInt& x, const BigInt& z1, const BigInt& y, const BigInt& z2);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MP_ASM_INTERNAL_H_
+#define BOTAN_MP_ASM_INTERNAL_H_
+
+
+#if defined(__has_feature)
+   #if __has_feature(memory_sanitizer)
+      #define BOTAN_MP_ASM_HAS_MSAN
+      #include <sanitizer/msan_interface.h>
+   #endif
+#endif
 
 #if !defined(BOTAN_TARGET_HAS_NATIVE_UINT128)
 #endif
@@ -5926,40 +6720,58 @@ struct WordInfo<uint64_t> {
 #endif
 };
 
+/**
+* Inform MemorySanitizer that inline asm has written the K words at ptr
+*
+* MSan does not see the stores an asm block makes through a pointer operand,
+* so memory that was uninitialized before the asm would otherwise still be
+* considered uninitialized afterwards.
+*/
+template <size_t K, WordType W>
+inline void unpoison_asm_output([[maybe_unused]] const W* ptr) {
+#if defined(BOTAN_MP_ASM_HAS_MSAN)
+   __msan_unpoison(ptr, K * sizeof(W));
+#endif
+}
+
 /*
 * Word Multiply/Add
 */
 template <WordType W>
 inline constexpr auto word_madd2(W a, W b, W* c) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm(R"(
-         mulq %[b]
-         addq %[c],%[a]
-         adcq $0,%[carry]
-         )"
-          : [a] "=a"(a), [b] "=rm"(b), [carry] "=&d"(*c)
-          : "0"(a), "1"(b), [c] "g"(*c)
-          : "cc");
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm(R"(
+            mulq %[b]
+            addq %[c],%[a]
+            adcq $0,%[carry]
+            )"
+             : [a] "=a"(a), [b] "=rm"(b), [carry] "=&d"(*c)
+             : "0"(a), "1"(b), [c] "g"(*c)
+             : "cc");
 
-      return a;
+         return a;
+      }
    }
 #elif defined(BOTAN_MP_USE_AARCH64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      W lo = 0;
-      W hi = 0;
-      asm(R"(
-         mul  %[lo], %[a], %[b]
-         umulh %[hi], %[a], %[b]
-         adds %[lo], %[lo], %[c]
-         adc  %[hi], %[hi], xzr
-         )"
-          : [lo] "=&r"(lo), [hi] "=&r"(hi)
-          : [a] "r"(a), [b] "r"(b), [c] "r"(*c)
-          : "cc");
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         W lo = 0;
+         W hi = 0;
+         asm(R"(
+            mul  %[lo], %[a], %[b]
+            umulh %[hi], %[a], %[b]
+            adds %[lo], %[lo], %[c]
+            adc  %[hi], %[hi], xzr
+            )"
+             : [lo] "=&r"(lo), [hi] "=&r"(hi)
+             : [a] "r"(a), [b] "r"(b), [c] "r"(*c)
+             : "cc");
 
-      *c = hi;
-      return lo;
+         *c = hi;
+         return lo;
+      }
    }
 #endif
 
@@ -5975,40 +6787,44 @@ inline constexpr auto word_madd2(W a, W b, W* c) -> W {
 template <WordType W>
 inline constexpr auto word_madd3(W a, W b, W c, W* d) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm(R"(
-         mulq %[b]
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm(R"(
+            mulq %[b]
 
-         addq %[c],%[a]
-         adcq $0,%[carry]
+            addq %[c],%[a]
+            adcq $0,%[carry]
 
-         addq %[d],%[a]
-         adcq $0,%[carry]
-         )"
-          : [a] "=a"(a), [b] "=rm"(b), [carry] "=&d"(*d)
-          : "0"(a), "1"(b), [c] "g"(c), [d] "g"(*d)
-          : "cc");
+            addq %[d],%[a]
+            adcq $0,%[carry]
+            )"
+             : [a] "=a"(a), [b] "=rm"(b), [carry] "=&d"(*d)
+             : "0"(a), "1"(b), [c] "g"(c), [d] "g"(*d)
+             : "cc");
 
-      return a;
+         return a;
+      }
    }
 #elif defined(BOTAN_MP_USE_AARCH64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      W lo = 0;
-      W hi = 0;
-      asm(R"(
-         mul  %[lo], %[a], %[b]
-         umulh %[hi], %[a], %[b]
-         adds %[lo], %[lo], %[c]
-         adc  %[hi], %[hi], xzr
-         adds %[lo], %[lo], %[d]
-         adc  %[hi], %[hi], xzr
-         )"
-          : [lo] "=&r"(lo), [hi] "=&r"(hi)
-          : [a] "r"(a), [b] "r"(b), [c] "r"(c), [d] "r"(*d)
-          : "cc");
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         W lo = 0;
+         W hi = 0;
+         asm(R"(
+            mul  %[lo], %[a], %[b]
+            umulh %[hi], %[a], %[b]
+            adds %[lo], %[lo], %[c]
+            adc  %[hi], %[hi], xzr
+            adds %[lo], %[lo], %[d]
+            adc  %[hi], %[hi], xzr
+            )"
+             : [lo] "=&r"(lo), [hi] "=&r"(hi)
+             : [a] "r"(a), [b] "r"(b), [c] "r"(c), [d] "r"(*d)
+             : "cc");
 
-      *d = hi;
-      return lo;
+         *d = hi;
+         return lo;
+      }
    }
 #endif
 
@@ -6110,12 +6926,15 @@ inline constexpr auto word_add(W x, W y, W* carry) -> W {
 template <WordType W>
 inline constexpr auto word8_add2(W x[8], const W y[8], W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB2_OP, "adcq"))
-                   : [carry] "=r"(carry)
-                   : [x] "r"(x), [y] "r"(y), "0"(carry)
-                   : "cc", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB2_OP, "adcq"))
+                      : [carry] "=r"(carry)
+                      : [x] "r"(x), [y] "r"(y), "0"(carry)
+                      : "cc", "memory");
+         unpoison_asm_output<8>(x);
+         return carry;
+      }
    }
 #endif
 
@@ -6136,12 +6955,15 @@ inline constexpr auto word8_add2(W x[8], const W y[8], W carry) -> W {
 template <WordType W>
 inline constexpr auto word8_add3(W z[8], const W x[8], const W y[8], W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB3_OP, "adcq"))
-                   : [carry] "=r"(carry)
-                   : [x] "r"(x), [y] "r"(y), [z] "r"(z), "0"(carry)
-                   : "cc", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB3_OP, "adcq"))
+                      : [carry] "=r"(carry)
+                      : [x] "r"(x), [y] "r"(y), [z] "r"(z), "0"(carry)
+                      : "cc", "memory");
+         unpoison_asm_output<8>(z);
+         return carry;
+      }
    }
 #endif
 
@@ -6187,12 +7009,15 @@ inline constexpr auto word_sub(W x, W y, W* carry) -> W {
 template <WordType W>
 inline constexpr auto word8_sub2(W x[8], const W y[8], W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB2_OP, "sbbq"))
-                   : [carry] "=r"(carry)
-                   : [x] "r"(x), [y] "r"(y), "0"(carry)
-                   : "cc", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB2_OP, "sbbq"))
+                      : [carry] "=r"(carry)
+                      : [x] "r"(x), [y] "r"(y), "0"(carry)
+                      : "cc", "memory");
+         unpoison_asm_output<8>(x);
+         return carry;
+      }
    }
 #endif
 
@@ -6213,12 +7038,15 @@ inline constexpr auto word8_sub2(W x[8], const W y[8], W carry) -> W {
 template <WordType W>
 inline constexpr auto word8_sub3(W z[8], const W x[8], const W y[8], W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB3_OP, "sbbq"))
-                   : [carry] "=r"(carry)
-                   : [x] "r"(x), [y] "r"(y), [z] "r"(z), "0"(carry)
-                   : "cc", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(ADD_OR_SUBTRACT(DO_8_TIMES(ADDSUB3_OP, "sbbq"))
+                      : [carry] "=r"(carry)
+                      : [x] "r"(x), [y] "r"(y), [z] "r"(z), "0"(carry)
+                      : "cc", "memory");
+         unpoison_asm_output<8>(z);
+         return carry;
+      }
    }
 #endif
 
@@ -6239,12 +7067,15 @@ inline constexpr auto word8_sub3(W z[8], const W x[8], const W y[8], W carry) ->
 template <WordType W>
 inline constexpr auto word8_linmul3(W z[8], const W x[8], W y, W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(DO_8_TIMES(LINMUL_OP, "z")
-                   : [carry] "=r"(carry)
-                   : [z] "r"(z), [x] "r"(x), [y] "rm"(y), "0"(carry)
-                   : "cc", "%rax", "%rdx", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(DO_8_TIMES(LINMUL_OP, "z")
+                      : [carry] "=r"(carry)
+                      : [z] "r"(z), [x] "r"(x), [y] "rm"(y), "0"(carry)
+                      : "cc", "%rax", "%rdx", "memory");
+         unpoison_asm_output<8>(z);
+         return carry;
+      }
    }
 #endif
 
@@ -6265,12 +7096,15 @@ inline constexpr auto word8_linmul3(W z[8], const W x[8], W y, W carry) -> W {
 template <WordType W>
 inline constexpr auto word8_madd3(W z[8], const W x[8], W y, W carry) -> W {
 #if defined(BOTAN_MP_USE_X86_64_ASM)
-   if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-      asm volatile(DO_8_TIMES(MULADD_OP, "")
-                   : [carry] "=r"(carry)
-                   : [z] "r"(z), [x] "r"(x), [y] "rm"(y), "0"(carry)
-                   : "cc", "%rax", "%rdx", "memory");
-      return carry;
+   if constexpr(std::same_as<W, uint64_t>) {
+      if(!std::is_constant_evaluated()) {
+         asm volatile(DO_8_TIMES(MULADD_OP, "")
+                      : [carry] "=r"(carry)
+                      : [z] "r"(z), [x] "r"(x), [y] "rm"(y), "0"(carry)
+                      : "cc", "%rax", "%rdx", "memory");
+         unpoison_asm_output<8>(z);
+         return carry;
+      }
    }
 #endif
 
@@ -6337,37 +7171,41 @@ class word3 final {
 
       inline constexpr void mul(W x, W y) {
    #if defined(BOTAN_MP_USE_X86_64_ASM)
-         if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-            W z0 = 0;
-            W z1 = 0;
+         if constexpr(std::same_as<W, uint64_t>) {
+            if(!std::is_constant_evaluated()) {
+               W z0 = 0;
+               W z1 = 0;
 
-            asm("mulq %[y]" : "=a"(z0), "=d"(z1) : "a"(x), [y] "rm"(y) : "cc");
+               asm("mulq %[y]" : "=a"(z0), "=d"(z1) : "a"(x), [y] "rm"(y) : "cc");
 
-            asm(R"(
-                 addq %[z0],%[w0]
-                 adcq %[z1],%[w1]
-                 adcq $0,%[w2]
-                )"
-                : [w0] "=r"(m_w0), [w1] "=r"(m_w1), [w2] "=r"(m_w2)
-                : [z0] "r"(z0), [z1] "r"(z1), "0"(m_w0), "1"(m_w1), "2"(m_w2)
-                : "cc");
-            return;
+               asm(R"(
+                    addq %[z0],%[w0]
+                    adcq %[z1],%[w1]
+                    adcq $0,%[w2]
+                   )"
+                   : [w0] "=r"(m_w0), [w1] "=r"(m_w1), [w2] "=r"(m_w2)
+                   : [z0] "r"(z0), [z1] "r"(z1), "0"(m_w0), "1"(m_w1), "2"(m_w2)
+                   : "cc");
+               return;
+            }
          }
    #elif defined(BOTAN_MP_USE_AARCH64_ASM)
-         if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-            W t0 = 0;
-            W t1 = 0;
-            asm(R"(
-                mul  %[t0], %[x], %[y]
-                umulh %[t1], %[x], %[y]
-                adds %[w0], %[w0], %[t0]
-                adcs %[w1], %[w1], %[t1]
-                adc  %[w2], %[w2], xzr
-                )"
-                : [w0] "+r"(m_w0), [w1] "+r"(m_w1), [w2] "+r"(m_w2), [t0] "=&r"(t0), [t1] "=&r"(t1)
-                : [x] "r"(x), [y] "r"(y)
-                : "cc");
-            return;
+         if constexpr(std::same_as<W, uint64_t>) {
+            if(!std::is_constant_evaluated()) {
+               W t0 = 0;
+               W t1 = 0;
+               asm(R"(
+                   mul  %[t0], %[x], %[y]
+                   umulh %[t1], %[x], %[y]
+                   adds %[w0], %[w0], %[t0]
+                   adcs %[w1], %[w1], %[t1]
+                   adc  %[w2], %[w2], xzr
+                   )"
+                   : [w0] "+r"(m_w0), [w1] "+r"(m_w1), [w2] "+r"(m_w2), [t0] "=&r"(t0), [t1] "=&r"(t1)
+                   : [x] "r"(x), [y] "r"(y)
+                   : "cc");
+               return;
+            }
          }
    #endif
 
@@ -6384,44 +7222,48 @@ class word3 final {
 
       inline constexpr void mul_x2(W x, W y) {
    #if defined(BOTAN_MP_USE_X86_64_ASM)
-         if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-            W z0 = 0;
-            W z1 = 0;
+         if constexpr(std::same_as<W, uint64_t>) {
+            if(!std::is_constant_evaluated()) {
+               W z0 = 0;
+               W z1 = 0;
 
-            asm("mulq %[y]" : "=a"(z0), "=d"(z1) : "a"(x), [y] "rm"(y) : "cc");
+               asm("mulq %[y]" : "=a"(z0), "=d"(z1) : "a"(x), [y] "rm"(y) : "cc");
 
-            asm(R"(
-                 addq %[z0],%[w0]
-                 adcq %[z1],%[w1]
-                 adcq $0,%[w2]
+               asm(R"(
+                    addq %[z0],%[w0]
+                    adcq %[z1],%[w1]
+                    adcq $0,%[w2]
 
-                 addq %[z0],%[w0]
-                 adcq %[z1],%[w1]
-                 adcq $0,%[w2]
+                    addq %[z0],%[w0]
+                    adcq %[z1],%[w1]
+                    adcq $0,%[w2]
                    )"
-                : [w0] "=r"(m_w0), [w1] "=r"(m_w1), [w2] "=r"(m_w2)
-                : [z0] "r"(z0), [z1] "r"(z1), "0"(m_w0), "1"(m_w1), "2"(m_w2)
-                : "cc");
-            return;
+                   : [w0] "=r"(m_w0), [w1] "=r"(m_w1), [w2] "=r"(m_w2)
+                   : [z0] "r"(z0), [z1] "r"(z1), "0"(m_w0), "1"(m_w1), "2"(m_w2)
+                   : "cc");
+               return;
+            }
          }
    #elif defined(BOTAN_MP_USE_AARCH64_ASM)
-         if(std::same_as<W, uint64_t> && !std::is_constant_evaluated()) {
-            W t0 = 0;
-            W t1 = 0;
-            asm(R"(
-                mul  %[t0], %[x], %[y]
-                umulh %[t1], %[x], %[y]
-                adds %[w0], %[w0], %[t0]
-                adcs %[w1], %[w1], %[t1]
-                adc  %[w2], %[w2], xzr
-                adds %[w0], %[w0], %[t0]
-                adcs %[w1], %[w1], %[t1]
-                adc  %[w2], %[w2], xzr
-                )"
-                : [w0] "+r"(m_w0), [w1] "+r"(m_w1), [w2] "+r"(m_w2), [t0] "=&r"(t0), [t1] "=&r"(t1)
-                : [x] "r"(x), [y] "r"(y)
-                : "cc");
-            return;
+         if constexpr(std::same_as<W, uint64_t>) {
+            if(!std::is_constant_evaluated()) {
+               W t0 = 0;
+               W t1 = 0;
+               asm(R"(
+                   mul  %[t0], %[x], %[y]
+                   umulh %[t1], %[x], %[y]
+                   adds %[w0], %[w0], %[t0]
+                   adcs %[w1], %[w1], %[t1]
+                   adc  %[w2], %[w2], xzr
+                   adds %[w0], %[w0], %[t0]
+                   adcs %[w1], %[w1], %[t1]
+                   adc  %[w2], %[w2], xzr
+                   )"
+                   : [w0] "+r"(m_w0), [w1] "+r"(m_w1), [w2] "+r"(m_w2), [t0] "=&r"(t0), [t1] "=&r"(t1)
+                   : [x] "r"(x), [y] "r"(y)
+                   : "cc");
+               return;
+            }
          }
    #endif
 
@@ -6496,6 +7338,11 @@ class word3 final {
 // NOLINTEND(*-macro-usage,*-no-assembler)
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MP_CORE_OPS_H_
+#define BOTAN_MP_CORE_OPS_H_
+
 
 namespace Botan {
 
@@ -6909,6 +7756,26 @@ inline constexpr void bigint_linmul3(W z[], const W x[], size_t x_size, W y) {
 }
 
 /**
+* Compute z[0:N] = z[0:N] - q * y[0:N]
+*
+* Returns the borrow out, a full word value which the caller must
+* subtract from z[N]
+*/
+template <WordType W>
+inline constexpr auto bigint_submul(W z[], const W y[], size_t N, W q) -> W {
+   W mul_carry = 0;
+   W borrow = 0;
+
+   for(size_t i = 0; i != N; ++i) {
+      const W t = word_madd2(y[i], q, &mul_carry);
+      z[i] = word_sub(z[i], t, &borrow);
+   }
+
+   // Both mul_carry <= W_max - 1 and borrow <= 1, so this cannot overflow
+   return mul_carry + borrow;
+}
+
+/**
 * Compare x and y
 * Return -1 if x < y
 * Return 0 if x == y
@@ -7018,122 +7885,260 @@ inline constexpr auto bigint_ct_is_eq(const W x[], size_t x_size, const W y[], s
    return CT::Mask<W>::is_zero(diff);
 }
 
-template <WordType W, W div>
-consteval std::pair<W, size_t> div_magic()
-   requires(div == 10)
-{
-   if constexpr(div == 10 && std::same_as<W, uint32_t>) {
-      constexpr W magic = 0xCCCCCCCD;
-      constexpr size_t shift = 35;
-      return std::make_pair(magic, shift);
-   } else if constexpr(div == 10 && std::same_as<W, uint64_t>) {
-      constexpr W magic = 0xCCCCCCCCCCCCCCCD;
-      constexpr size_t shift = 67;
-      return std::make_pair(magic, shift);
+/**
+* Compute the reciprocal floor((2^(2b) - 1) / D) - 2^b of a normalized
+* divisor D (ie one with its top bit set)
+*
+* This is the same value as computed by Algorithms 2 and 3 of
+* Möller and Granlund "Improved Division by Invariant Integers".
+* (https://gmplib.org/~tege/division-paper.pdf)
+*
+* Uses compiler provided division instructions where available, and
+* Algorithm 2 as the portable 64-bit fallback.
+*/
+template <WordType W>
+constexpr W reciprocal_word(W D) {
+   BOTAN_DEBUG_ASSERT((D & WordInfo<W>::top_bit) != 0);
+
+   /*
+   * Subtracting 2^b*D from the numerator gives
+   * v = floor(((~D)*2^b + (2^b - 1)) / D). Since D is normalized, ~D < D
+   * and the quotient fits in a word. See the first part of Section III A
+   * in the paper.
+   */
+   if constexpr(sizeof(W) == 4) {
+      const auto nD = ~D;  // Work around spurious MSVC warning
+      const typename WordInfo<W>::dword n =
+         (static_cast<typename WordInfo<W>::dword>(nD) << WordInfo<W>::bits) | WordInfo<W>::max;
+      return static_cast<W>(n / D);
+   } else {
+      if(!std::is_constant_evaluated()) {
+#if defined(BOTAN_MP_USE_X86_64_ASM)
+         W quotient = 0;
+         W remainder = 0;
+         // NOLINTNEXTLINE(*-no-assembler)
+         asm("divq %[d]"
+             : "=a"(quotient), "=d"(remainder)
+             : [d] "r"(D), "a"(WordInfo<W>::max), "d"(static_cast<W>(~D))
+             : "cc");
+         return quotient;
+#elif !defined(BOTAN_BUILD_COMPILER_IS_CLANGCL)
+         /* clang-cl has a bug where on encountering a 128/64 division it emits
+         * a call to __udivti3() but then fails to link the relevant builtin into
+         * the binary, causing a link failure. Work around this by simply omitting
+         * such code for clang-cl
+         *
+         * See https://github.com/llvm/llvm-project/issues/25679
+         */
+         if constexpr(WordInfo<W>::dword_is_native) {
+            typename WordInfo<W>::dword n =
+               (static_cast<typename WordInfo<W>::dword>(~D) << WordInfo<W>::bits) | WordInfo<W>::max;
+            return static_cast<W>(n / D);
+         }
+#endif
+      }
+
+      // Algorithm 2 of Möller and Granlund
+      const W d0 = D & 1;
+      const W d9 = D >> 55;
+      const W d40 = (D >> 24) + 1;
+      const W d63 = (D >> 1) + d0;  // ceil(D/2)
+
+      // This division is done with a table lookup in the paper
+      const W v0 = ((W(1) << 19) - (W(3) << 8)) / d9;
+      const W v1 = (v0 << 11) - ((v0 * v0 * d40) >> 40) - 1;
+      const W v2 = (v1 << 13) + ((v1 * ((W(1) << 60) - v1 * d40)) >> 47);
+
+      const W e = W(0) - v2 * d63 + (v2 >> 1) * d0;
+
+      W product_hi = 0;
+      word_madd2(v2, e, &product_hi);
+      const W v3 = (v2 << 31) + (product_hi >> 1);
+
+      // Compute floor((v3 + 2^64 + 1) * D / 2^64) modulo 2^64
+      product_hi = D;
+      word_madd2(v3, D, &product_hi);
+      return v3 - D - product_hi;
    }
 }
 
+/**
+* Compute the same reciprocal as reciprocal_word, but running
+* in constant time.
+*
+* Requires that D is normalized (ie with its top bit set)
+*/
 template <WordType W>
-inline constexpr W divide_10(W x) {
-   auto [magic, shift] = div_magic<W, 10>();
-   const auto p = typename WordInfo<W>::dword(magic) * x;
-   return static_cast<W>(p >> shift);
+constexpr W reciprocal_word_ct(W D) {
+   BOTAN_DEBUG_ASSERT((D & WordInfo<W>::top_bit) != 0);
+
+   // Bit serial long division of ((~D) || (2^b - 1)) / D, with all of the
+   // conditional logic computed via masks
+   W remainder = static_cast<W>(~D);
+   W quotient = 0;
+
+   for(size_t i = 0; i != WordInfo<W>::bits; ++i) {
+      const auto carry = CT::Mask<W>::expand_top_bit(remainder);
+      remainder = static_cast<W>((remainder << 1) | 1);
+      quotient <<= 1;
+
+      const auto sub = carry | CT::Mask<W>::is_gte(remainder, D);
+      remainder -= sub.if_set_return(D);
+      quotient |= sub.if_set_return(1);
+   }
+
+   return quotient;
 }
 
 /**
-* Setup for variable-time word level division/modulo operations
+* Setup for word level division/modulo operations
 *
-* Currently this just uses the compiler's support for a 2/1 word division,
-* but likely could be improved by precomputed values based on the divisor,
-* for example using the approaches outlined in Hacker's Delight chapter 10.
+* The general case uses a reciprocal of the normalized divisor,
+* precomputed at construction time, following Algorithm 4 of Möller and
+* Granlund "Improved Division by Invariant Integers" (IEEE Trans.
+* Computers, 2011).
+*
+* The 2/1 division operations run in constant time with respect to the
+* numerator. The divisor is treated as public; construction and the
+* choice of code path are variable time in it.
 */
 template <WordType W>
 class divide_precomp final {
    public:
-      explicit constexpr divide_precomp(W divisor) : m_divisor(divisor) {
-         BOTAN_ARG_CHECK(m_divisor != 0, "Division by zero");
+      // The caller must guarantee not to use divisor == 0
+      static constexpr divide_precomp setup_vartime(W divisor) {
+         const size_t shift = WordInfo<W>::bits - high_bit(divisor);
+         const W norm_divisor = divisor << shift;
+         const W reciprocal = reciprocal_word(norm_divisor);
+         return divide_precomp(divisor, shift, norm_divisor, reciprocal);
+      }
+
+      // The caller must guarantee not to use divisor == 0
+      static constexpr divide_precomp setup(W divisor) {
+         const size_t shift = WordInfo<W>::bits - high_bit(divisor);
+         const W norm_divisor = divisor << shift;
+         const W reciprocal = reciprocal_word_ct(norm_divisor);
+         return divide_precomp(divisor, shift, norm_divisor, reciprocal);
+      }
+
+      // Setup using the value of reciprocal() from a previous setup with this divisor
+      static constexpr divide_precomp setup_with_reciprocal(W divisor, W reciprocal) {
+         // The divisor is public so a variable time count is fine
+         const size_t shift = std::countl_zero(divisor);
+         return divide_precomp(divisor, shift, divisor << shift, reciprocal);
+      }
+
+      constexpr W reciprocal() const { return m_reciprocal; }
+
+      // Return quotient and remainder of (n1 || n0) divided by d
+      //
+      // This assumes n1 < d so that the quotient fits in a word and
+      // will produce incorrect output if n1 >= d, since in that case
+      // the quotient exceeds the word size.
+      //
+      // This is constant time with respect to n1/n0 but leaks information
+      // about the divisor
+      inline constexpr std::pair<W, W> divmod_2to1_vartime(W n1, W n0) const {
+         if(m_divisor == WordInfo<W>::max) {
+            const W q = div_2to1_max_d(n1, n0);
+            const W r = static_cast<W>(n0 + q);
+            return std::make_pair(q, r);
+         }
+
+         if(m_divisor == WordInfo<W>::top_bit) {
+            // Simply a shift by N-1 bits
+            const W q = (n1 << 1) | (n0 >> (WordInfo<W>::bits - 1));
+            const W r = static_cast<W>(n0 & (WordInfo<W>::top_bit - 1));
+            return std::make_pair(q, r);
+         }
+
+         return divmod_2to1_ct(n1, n0);
+      }
+
+      // Return quotient and remainder of (n1 || n0) divided by d
+      //
+      // This assumes n1 < d so that the quotient fits in a word and
+      // will produce incorrect output if n1 >= d, since in that case
+      // the quotient exceeds the word size.
+      inline constexpr std::pair<W, W> divmod_2to1_ct(W n1, W n0) const {
+         /*
+         * Scale the numerator to match the normalized divisor; the scaling cancels
+         * in the quotient and is removed from the remainder by the final shift.
+         */
+         n1 <<= m_shift;
+         const size_t rshift = WordInfo<W>::bits - m_shift;
+         /*
+         * We can't just `n0 >> rshift` because m_shift may be 0 (high bit divisor)
+         * in which case rshift will be the maximum bit length, and >> by the maximum
+         * bitlength is undefined behavior despite having an entirely obvious meaning.
+         *
+         * However we know m_shift is not equal to the bit length of the word, because
+         * that would imply that the divisor is 0. Thus rshift must be >= 1. So split
+         * the shift into two phases (first rshift-1, then 1)
+         */
+         n1 |= (n0 >> 1) >> (rshift - 1);
+         n0 <<= m_shift;
+
+         const auto [q, scaled_r] = div2by1_preinv(n1, n0, m_norm_divisor, m_reciprocal);
+         const W r = scaled_r >> m_shift;
+         return std::make_pair(q, r);
       }
 
       // Return floor((n1 || n0) / d)
       //
       // This assumes n1 < d so that the quotient fits in a word
-      inline constexpr W vartime_div_2to1(W n1, W n0) const {
-         BOTAN_ASSERT_NOMSG(n1 < m_divisor);
-
-         if(m_divisor == WordInfo<W>::max) {
-            return vartime_div_2to1_max_d(n1, n0);
-         }
-
-         if(m_divisor == WordInfo<W>::top_bit) {
-            // Simply a shift by N-1 bits
-            return (n1 << 1) | (n0 >> (WordInfo<W>::bits - 1));
-         }
-
-         if(!std::is_constant_evaluated()) {
-#if defined(BOTAN_MP_USE_X86_64_ASM)
-            if constexpr(std::same_as<W, uint64_t>) {
-               W quotient = 0;
-               W remainder = 0;
-               // NOLINTNEXTLINE(*-no-assembler)
-               asm("divq %[v]" : "=a"(quotient), "=d"(remainder) : [v] "r"(m_divisor), "a"(n0), "d"(n1) : "cc");
-               return quotient;
-            }
-#endif
-
-#if !defined(BOTAN_BUILD_COMPILER_IS_CLANGCL)
-
-            /* clang-cl has a bug where on encountering a 128/64 division it emits
-            * a call to __udivti3() but then fails to link the relevant builtin into
-            * the binary, causing a link failure. Work around this by simply omitting
-            * such code for clang-cl
-            *
-            * See https://github.com/llvm/llvm-project/issues/25679
-            */
-            if constexpr(WordInfo<W>::dword_is_native) {
-               typename WordInfo<W>::dword n = n1;
-               n <<= WordInfo<W>::bits;
-               n |= n0;
-               return static_cast<W>(n / m_divisor);
-            }
-#endif
-         }
-
-         W high = n1;
-         W quotient = 0;
-
-         for(size_t i = 0; i != WordInfo<W>::bits; ++i) {
-            const W high_top_bit = high >> (WordInfo<W>::bits - 1);
-
-            high <<= 1;
-            high |= (n0 >> (WordInfo<W>::bits - 1 - i)) & 1;
-            quotient <<= 1;
-
-            if(high_top_bit || high >= m_divisor) {
-               high -= m_divisor;
-               quotient |= 1;
-            }
-         }
-
-         return quotient;
-      }
-
-      // Return floor((n1 || n0) % d)
       //
-      // This assumes n1 < d so that the quotient fits in a word
-      inline constexpr W vartime_mod_2to1(W n1, W n0) const {
-         BOTAN_ASSERT_NOMSG(n1 < m_divisor);
-         W q = this->vartime_div_2to1(n1, n0);
-         W carry = 0;
-         q = word_madd2(q, m_divisor, &carry);
-         return (n0 - q);
-      }
+      // This is constant time with respect to n1/n0 but leaks information about d
+      inline constexpr W div_2to1(W n1, W n0) const { return this->divmod_2to1_vartime(n1, n0).first; }
+
+      // Return (n1 || n0) % d
+      //
+      // This assumes n1 < d
+      //
+      // This is constant time with respect to n1/n0 but leaks information about d
+      inline constexpr W mod_2to1(W n1, W n0) const { return this->divmod_2to1_vartime(n1, n0).second; }
 
    private:
+      constexpr divide_precomp(W divisor, size_t shift, W norm_divisor, W reciprocal) :
+            m_divisor(divisor), m_shift(shift), m_norm_divisor(norm_divisor), m_reciprocal(reciprocal) {}
+
+      /*
+      * 2/1 division of (u1 || u0) by the normalized divisor D given its
+      * reciprocal v, returning quotient and remainder. Requires u1 < D.
+      *
+      * Algorithm 4 of Möller and Granlund "Improved Division by Invariant
+      * Integers", with the conditional corrections computed as masked updates.
+      *
+      * Runs in constant time with respect to u1 and u0.
+      */
+      static constexpr std::pair<W, W> div2by1_preinv(W u1, W u0, W D, W v) {
+         // Steps 1-3: <q1,q0> = v*u1; <q1,q0> += <u1,u0>; q1 += 1
+         W q1 = u0;
+         const W q0 = word_madd2(u1, v, &q1);  // <q1,q0> = u1*v + u0
+         q1 += u1 + 1;
+
+         // Step 4
+         W r = u0 - q1 * D;
+
+         // Steps 5-7: If r >= q0 { q1 -= 1; r += d; }
+         const auto fix_down = CT::Mask<W>::is_gt(r, q0);
+         q1 -= fix_down.if_set_return(1);
+         r += fix_down.if_set_return(D);
+
+         // Steps 8-10: if r >= D { q1 += 1; r -= D; }
+         const auto fix_up = CT::Mask<W>::is_gte(r, D);
+         q1 += fix_up.if_set_return(1);
+         r -= fix_up.if_set_return(D);
+
+         // Step 11
+         return std::make_pair(q1, r);
+      }
+
       /*
       * When the divisor is the maximum integer value, then a two word
       * division becomes simple.
       */
-      static inline constexpr W vartime_div_2to1_max_d(W n1, W n0) {
+      static inline constexpr W div_2to1_max_d(W n1, W n0) {
          /*
          Use k to refer to WordInfo<W>::bits
 
@@ -7156,19 +8161,20 @@ class divide_precomp final {
          to be greater than 1.
 
          [*] We require n1 be strictly less than the divisor to ensure that the
-         output fits in a single word; this is checked at the start of vartime_div_2to1.
+         output fits in a single word; this is checked at the start of divmod_2to1.
+
+         And since n1 + 1 <= 2^k - 1, c == 1 exactly when n0 + (n1 + 1) carries out.
          */
 
-         const W s = n0 + n1;
-         // did n0 + n1 overflow? or does (n0 + n1) == 2^k - 1? if either, c == 1
-         if(s < n0 || s == WordInfo<W>::max) {
-            n1 += 1;
-         }
-
-         return n1;
+         const W s = n0 + n1 + 1;
+         const W c = CT::Mask<W>::is_lt(s, n0).if_set_return(1);
+         return n1 + c;
       }
 
       W m_divisor;
+      size_t m_shift;
+      W m_norm_divisor;
+      W m_reciprocal;
 };
 
 /*
@@ -7180,7 +8186,7 @@ class divide_precomp final {
 */
 template <WordType W>
 inline constexpr auto monty_inverse(W a) -> W {
-   BOTAN_ARG_CHECK(a % 2 == 1, "Cannot compute Montgomery inverse of an even integer");
+   BOTAN_ARG_CHECK(CT::driveby_unpoison(a % 2 == 1), "Cannot compute Montgomery inverse of an even integer");
 
    // Newton's Method, following https://lemire.me/blog/2017/09/18/computing-the-inverse-of-odd-integers/
 
@@ -7246,7 +8252,7 @@ constexpr auto hex_to_words(const char (&s)[N]) {
 
    static_assert(S > 0, "Input too small");
 
-   auto hex2int = [](char c) -> int8_t {
+   const auto hex2int = [](char c) -> int8_t {
       if(c >= '0' && c <= '9') {
          return static_cast<int8_t>(c - '0');
       } else if(c >= 'a' && c <= 'f') {
@@ -7430,6 +8436,28 @@ inline void bigint_monty_redc_inplace(word z[], const word p[], size_t p_size, w
 }
 
 /**
+* Montgomery multiplication
+*
+* Computes z[0..p_size) = x*y/R mod p, where R = 2^(p_size * word bits),
+* and x and y are each p_size words and less than p. z may alias x or y.
+*
+* ws must be at least 4*p_size words
+*/
+BOTAN_TEST_API void bigint_monty_mul(
+   word z[], const word x[], const word y[], const word p[], size_t p_size, word p_dash, word ws[], size_t ws_size);
+
+/**
+* Montgomery squaring
+*
+* Computes z[0..p_size) = x*x/R mod p, where R = 2^(p_size * word bits),
+* and x is p_size words and less than p. z may alias x.
+*
+* ws must be at least 4*p_size words
+*/
+BOTAN_TEST_API void bigint_monty_sqr(
+   word z[], const word x[], const word p[], size_t p_size, word p_dash, word ws[], size_t ws_size);
+
+/**
 * Basecase O(N^2) multiplication
 */
 BOTAN_FUZZER_API
@@ -7481,7 +8509,7 @@ constexpr std::array<W, N> redc_crandall(std::span<const W, 2 * N> z) {
    }
 
    // hi += carry * C
-   word carry_c[2] = {0};
+   W carry_c[2] = {0};
    carry_c[0] = word_madd2(carry, C, &carry_c[1]);
 
    carry = bigint_add2(hi.data(), N, carry_c, 2);
@@ -7545,6 +8573,34 @@ constexpr std::array<W, N> redc_crandall(std::span<const W, 2 * N> z) {
    return r;
 }
 
+template <WordType W, size_t N, size_t L>
+inline constexpr auto bytes_to_words(std::span<const uint8_t, L> bytes) {
+   static_assert(L <= WordInfo<W>::bytes * N);
+
+   std::array<W, N> r = {};
+
+   constexpr size_t full_words = L / WordInfo<W>::bytes;
+   constexpr size_t extra_bytes = L % WordInfo<W>::bytes;
+
+   static_assert(full_words + (extra_bytes ? 1 : 0) <= N);
+
+   for(size_t i = 0; i != full_words; ++i) {
+      r[i] = load_be<W>(bytes.data(), full_words - 1 - i);
+   }
+
+   if constexpr(extra_bytes > 0) {
+      constexpr size_t shift = extra_bytes * 8;
+      shift_left<shift>(r);
+
+      for(size_t i = 0; i != extra_bytes; ++i) {
+         const W b0 = bytes[WordInfo<W>::bytes * full_words + i];
+         r[0] |= (b0 << (8 * (extra_bytes - 1 - i)));
+      }
+   }
+
+   return r;
+}
+
 // Extract a WindowBits sized window out of s, depending on offset.
 template <size_t WindowBits, typename W, size_t N>
 constexpr size_t read_window_bits(std::span<const W, N> words, size_t offset) {
@@ -7570,7 +8626,31 @@ constexpr size_t read_window_bits(std::span<const W, N> words, size_t offset) {
    }
 }
 
+/**
+* Booth signed digit recoding of a (window_bits + 1) bit window value,
+* in constant time. Returns the digit, in [0, 2^(window_bits-1)], and a
+* Choice which is set if the digit is to be negated.
+*/
+inline constexpr std::pair<size_t, CT::Choice> booth_recode(size_t x, size_t window_bits) {
+   const auto sign = CT::Mask<size_t>::expand(x >> window_bits);
+   const size_t neg_x = (static_cast<size_t>(1) << (window_bits + 1)) - x - 1;
+   size_t digit = sign.select(neg_x, x);
+   digit = (digit >> 1) + (digit & 1);
+   return {digit, sign.as_choice()};
+}
+
+template <size_t WindowBits, std::unsigned_integral T>
+constexpr std::pair<size_t, CT::Choice> booth_recode(T x) {
+   static_assert(WindowBits >= 1 && WindowBits <= 16);
+   return booth_recode(static_cast<size_t>(x), WindowBits);
+}
+
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_OID_MAP_H_
+#define BOTAN_OID_MAP_H_
+
 
 namespace Botan {
 
@@ -7605,6 +8685,11 @@ class OID_Map final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_OS_UTILS_H_
+#define BOTAN_OS_UTILS_H_
+
 
 #if defined(BOTAN_TARGET_OS_HAS_THREADS)
    #include <thread>
@@ -7677,6 +8762,49 @@ uint64_t BOTAN_TEST_API get_high_resolution_clock();
 uint64_t BOTAN_TEST_API get_system_timestamp_ns();
 
 /**
+* @return CPU time consumed by the calling thread, normalized to
+* nanoseconds resolution, or nullopt if the system does not support
+* it or if the reported resolution is too coarse.
+*
+* The epoch is arbitrary; only differences between calls are meaningful.
+*/
+std::optional<uint64_t> BOTAN_TEST_API get_thread_cpu_time_ns();
+
+/**
+* @return an integer which increments every time the process forks.
+*
+* If the system does not have any notion of fork() this returns constant 0
+*/
+uint64_t BOTAN_TEST_API get_fork_generation();
+
+/**
+* Detects if the address space of this process may have been duplicated,
+* for example by fork(), since this object was created or last rebaselined.
+*/
+class BOTAN_TEST_API Fork_Detector final {
+   public:
+      /**
+      * Record the state of the current process
+      */
+      Fork_Detector();
+
+      /**
+      * Discard the recorded state and record the state of the current process
+      */
+      void rebaseline();
+
+      /**
+      * @return true if the current process may be a duplicate of the
+      * process in which this object was created or last rebaselined
+      */
+      bool fork_detected() const;
+
+   private:
+      uint32_t m_process_id;
+      uint64_t m_fork_generation;
+};
+
+/**
 * Format a time
 *
 * Converts the time_t to a local time representation,
@@ -7747,11 +8875,6 @@ void page_prohibit_access(void* page);
 */
 void page_allow_access(void* page);
 
-/**
-* Set a ID to a page's range expressed by size bytes
-*/
-void page_named(void* page, size_t size);
-
 #if defined(BOTAN_TARGET_OS_HAS_THREADS)
 void set_thread_name(std::thread& thread, const std::string& name);
 #endif
@@ -7768,9 +8891,10 @@ void set_thread_name(std::thread& thread, const std::string& name);
 * can test to make sure the instruction works properly before
 * indicating that the instruction is available.
 *
-* @warning on Unix systems uses signal handling in a way that is not
-* thread safe. It should only be called in a single-threaded context
-* (ie, at static init time).
+* @warning on Unix systems this temporarily replaces the process-wide SIGILL
+* handler. Probes are serialized, and a SIGILL raised by another thread while
+* a probe is running is forwarded to the previous handler, but any such fault
+* on the probing thread (other than the probe itself) will be misreported.
 *
 * If probe_fn throws an exception the result is undefined.
 *
@@ -7805,14 +8929,112 @@ std::unique_ptr<Echo_Suppression> BOTAN_UNSTABLE_API suppress_echo_on_terminal()
 
 }  // namespace Botan::OS
 
-namespace Botan {
+#endif
+#ifndef BOTAN_P11_OBJECT_GUARD_H_
+#define BOTAN_P11_OBJECT_GUARD_H_
+
+
+namespace Botan::PKCS11 {
 
 /**
-* Parse a SCAN-style algorithm name
-* @param scan_name the name
-* @return the name components
+* Destroys newly created token objects unless released, so that a failure
+* after creating an object (for example while reading back its attributes)
+* does not leave an unreachable object behind on the token.
 */
-std::vector<std::string> parse_algorithm_name(std::string_view scan_name);
+class Object_Creation_Guard final {
+   public:
+      Object_Creation_Guard(Session& session, std::initializer_list<ObjectHandle> handles) :
+            m_session(session), m_handles(handles) {}
+
+      ~Object_Creation_Guard() noexcept {
+         for(const auto handle : m_handles) {
+            try {
+               m_session.module()->C_DestroyObject(m_session.handle(), handle, nullptr);
+            } catch(...) {  // NOLINT(*-empty-catch)
+            }
+         }
+      }
+
+      /// Call once construction has succeeded
+      void release() { m_handles.clear(); }
+
+      Object_Creation_Guard(const Object_Creation_Guard&) = delete;
+      Object_Creation_Guard& operator=(const Object_Creation_Guard&) = delete;
+      Object_Creation_Guard(Object_Creation_Guard&&) = delete;
+      Object_Creation_Guard& operator=(Object_Creation_Guard&&) = delete;
+
+   private:
+      Session& m_session;
+      std::vector<ObjectHandle> m_handles;
+};
+
+}  // namespace Botan::PKCS11
+
+#endif
+#ifndef BOTAN_P11_SIG_STREAM_H_
+#define BOTAN_P11_SIG_STREAM_H_
+
+
+namespace Botan::PKCS11 {
+
+/**
+* Maps the streaming update() interface of a signature or verification
+* operation onto the PKCS #11 single and multiple part functions.
+*
+* Input is buffered until a second nonempty update() call so that the common case
+* of a single update() uses C_Sign/C_Verify. Mechanisms which only support
+* single part operations (such as CKM_ECDSA) always buffer the entire input.
+*
+* The token operation is only initialized once it is actually needed, and an
+* abandoned multiple part operation is terminated on destruction so the
+* session remains usable.
+*/
+class Signature_Stream final {
+   public:
+      enum class Direction : uint8_t { Sign, Verify };
+
+      /**
+      * @param direction whether signatures are created or verified
+      * @param key the key object; must outlive this object
+      * @param mechanism the mechanism; must outlive this object
+      */
+      Signature_Stream(Direction direction, const Object& key, const MechanismWrapper& mechanism);
+
+      ~Signature_Stream() noexcept;
+
+      Signature_Stream(const Signature_Stream&) = delete;
+      Signature_Stream& operator=(const Signature_Stream&) = delete;
+      Signature_Stream(Signature_Stream&&) = delete;
+      Signature_Stream& operator=(Signature_Stream&&) = delete;
+
+      void update(std::span<const uint8_t> input);
+
+      /// Only valid for Direction::Sign
+      std::vector<uint8_t> sign();
+
+      /// Only valid for Direction::Verify
+      bool verify(std::span<const uint8_t> signature);
+
+   private:
+      void init();
+      void update_token(std::span<const uint8_t> input);
+
+      const Direction m_direction;
+      const Object& m_key;
+      const MechanismWrapper& m_mechanism;
+      const bool m_single_part_only;
+      secure_vector<uint8_t> m_buffer;
+      bool m_multipart_active = false;
+};
+
+}  // namespace Botan::PKCS11
+
+#endif
+#ifndef BOTAN_PARSING_UTILS_H_
+#define BOTAN_PARSING_UTILS_H_
+
+
+namespace Botan {
 
 /**
 * Split a string
@@ -7897,6 +9119,11 @@ std::string tolower_string(std::string_view str);
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PBE_PKCS_V20_H_
+#define BOTAN_PBE_PKCS_V20_H_
+
+
 namespace Botan {
 
 class RandomNumberGenerator;
@@ -7963,6 +9190,11 @@ secure_vector<uint8_t> pbes2_decrypt(std::span<const uint8_t> key_bits,
                                      const std::vector<uint8_t>& params);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PCURVES_ALGOS_H_
+#define BOTAN_PCURVES_ALGOS_H_
+
 
 namespace Botan {
 
@@ -8185,10 +9417,19 @@ inline constexpr ProjectivePoint point_add(const ProjectivePoint& a, const Proje
    return ProjectivePoint(X3, Y3, Z3);
 }
 
+/*
+* Mixed (projective + affine) point addition, additionally returning H
+*
+* If neither input is the identity, the Z coordinate of the sum is a.z * H
+*
+* The parameter curve_a is the a coefficient of the curve the points are on; it
+* is only used in the exceptional case where the addition is a doubling.
+*/
 template <typename ProjectivePoint, typename AffinePoint, typename FieldElement>
-inline constexpr ProjectivePoint point_add_mixed(const ProjectivePoint& a,
-                                                 const AffinePoint& b,
-                                                 const FieldElement& one) {
+inline constexpr std::pair<ProjectivePoint, FieldElement> point_add_mixed_h(const ProjectivePoint& a,
+                                                                            const AffinePoint& b,
+                                                                            const FieldElement& one,
+                                                                            const FieldElement& curve_a) {
    const auto a_is_identity = a.is_identity();
    const auto b_is_identity = b.is_identity();
 
@@ -8215,7 +9456,7 @@ inline constexpr ProjectivePoint point_add_mixed(const ProjectivePoint& a,
    * (the identity element)
    */
    if((r.is_zero() && H.is_zero() && !(a_is_identity && b_is_identity)).as_bool()) {
-      return a.dbl();
+      return {a.dbl_iso(curve_a), H};
    }
 
    const auto HH = H.square();
@@ -8237,14 +9478,26 @@ inline constexpr ProjectivePoint point_add_mixed(const ProjectivePoint& a,
    // if b is identity then return a
    FieldElement::conditional_assign(X3, Y3, Z3, b_is_identity, a.x(), a.y(), a.z());
 
-   return ProjectivePoint(X3, Y3, Z3);
+   return {ProjectivePoint(X3, Y3, Z3), H};
 }
 
+template <typename ProjectivePoint, typename AffinePoint, typename FieldElement>
+inline constexpr ProjectivePoint point_add_mixed(const ProjectivePoint& a,
+                                                 const AffinePoint& b,
+                                                 const FieldElement& one,
+                                                 const FieldElement& curve_a) {
+   return point_add_mixed_h<ProjectivePoint, AffinePoint, FieldElement>(a, b, one, curve_a).first;
+}
+
+/*
+* As with point_add_mixed_h, curve_a is only used if the addition is a doubling
+*/
 template <typename ProjectivePoint, typename AffinePoint, typename FieldElement>
 inline constexpr ProjectivePoint point_add_or_sub_mixed(const ProjectivePoint& a,
                                                         const AffinePoint& b,
                                                         CT::Choice sub,
-                                                        const FieldElement& one) {
+                                                        const FieldElement& one,
+                                                        const FieldElement& curve_a) {
    const auto a_is_identity = a.is_identity();
    const auto b_is_identity = b.is_identity();
 
@@ -8274,7 +9527,7 @@ inline constexpr ProjectivePoint point_add_or_sub_mixed(const ProjectivePoint& a
    * (the identity element)
    */
    if((r.is_zero() && H.is_zero() && !(a_is_identity && b_is_identity)).as_bool()) {
-      return a.dbl();
+      return a.dbl_iso(curve_a);
    }
 
    const auto HH = H.square();
@@ -8451,9 +9704,15 @@ inline constexpr ProjectivePoint dbl_n_generic(const ProjectivePoint& pt, const 
 
 }  // namespace Botan
 
-namespace Botan {
+#endif
+#ifndef BOTAN_PCURVES_IMPL_H_
+#define BOTAN_PCURVES_IMPL_H_
 
-class RandomNumberGenerator;
+#ifndef BOTAN_PCURVES_MUL_H_
+#define BOTAN_PCURVES_MUL_H_
+
+
+namespace Botan {
 
 /*
 * Multiplication algorithm window size parameters
@@ -8461,6 +9720,7 @@ class RandomNumberGenerator;
 
 static constexpr size_t BasePointWindowBits = 6;
 static constexpr size_t VarPointWindowBits = 4;
+static constexpr size_t Mul2VartimeWindowBits = 5;
 static constexpr size_t Mul2PrecompWindowBits = 3;
 static constexpr size_t Mul2WindowBits = 2;
 
@@ -8487,81 +9747,6 @@ constexpr size_t scalar_blinding_bits(size_t scalar_bits) {
       return scalar_bits / 8;
    }
 }
-
-/**
-* A precomputed table of affine points with constant time lookup
-*
-* If R is zero then the entire table is scanned for each lookup.
-*
-* If R is not zero, then the table must be a multiple of R points long.
-* Each lookup will be examine a range of length R, as in
-* pts[0..R], pts[R..2*R], ...
-*/
-template <typename C, size_t R = 0>
-class AffinePointTable final {
-   public:
-      using AffinePoint = typename C::AffinePoint;
-      using ProjectivePoint = typename C::ProjectivePoint;
-      using WordType = typename C::WordType;
-
-      static constexpr bool WholeRangeSearch = (R == 0);
-
-      explicit AffinePointTable(std::span<const ProjectivePoint> pts) {
-         BOTAN_ASSERT_NOMSG(pts.size() > 1);
-
-         if constexpr(R > 0) {
-            BOTAN_ASSERT_NOMSG(pts.size() % R == 0);
-         }
-
-         // TODO scatter/gather with SIMD lookup
-         m_table = to_affine_batch<C>(pts);
-      }
-
-      /**
-      * If idx is zero then return the identity element. Otherwise return pts[idx - 1]
-      */
-      inline AffinePoint ct_select(size_t idx) const
-         requires(WholeRangeSearch)
-      {
-         BOTAN_DEBUG_ASSERT(idx < m_table.size() + 1);
-
-         auto result = AffinePoint::identity(m_table[0]);
-
-         // Intentionally wrapping; set to maximum size_t if idx == 0
-         const size_t idx1 = static_cast<size_t>(idx - 1);
-         for(size_t i = 0; i != m_table.size(); ++i) {
-            const auto found = CT::Mask<size_t>::is_equal(idx1, i).as_choice();
-            result.conditional_assign(found, m_table[i]);
-         }
-
-         return result;
-      }
-
-      /**
-      * If idx is zero then return the identity element. Otherwise return pts[idx - 1]
-      * out of the table subrange pts[iter*R..(iter+1)*R]
-      */
-      inline AffinePoint ct_select(size_t idx, size_t iter) const
-         requires(!WholeRangeSearch)
-      {
-         BOTAN_DEBUG_ASSERT(idx < R + 1);
-         BOTAN_DEBUG_ASSERT(R * (iter + 1) <= m_table.size());
-
-         auto result = AffinePoint::identity(m_table[R * iter]);
-
-         // Intentionally wrapping; set to maximum size_t if idx == 0
-         const size_t idx1 = static_cast<size_t>(idx - 1);
-         for(size_t i = 0; i != R; ++i) {
-            const auto found = CT::Mask<size_t>::is_equal(idx1, i).as_choice();
-            result.conditional_assign(found, m_table[R * iter + i]);
-         }
-
-         return result;
-      }
-
-   private:
-      std::vector<AffinePoint> m_table;
-};
 
 /*
 * Base point precomputation table
@@ -8635,10 +9820,10 @@ std::vector<typename C::AffinePoint> basemul_setup(const typename C::AffinePoint
    return to_affine_batch<C, true>(table);
 }
 
-template <typename C, size_t WindowBits, typename BlindedScalar>
+template <typename C, size_t WindowBits, typename BlindedScalar, typename Blinding>
 typename C::ProjectivePoint basemul_exec(std::span<const typename C::AffinePoint> table,
                                          const BlindedScalar& scalar,
-                                         RandomNumberGenerator& rng) {
+                                         const Blinding& blinding) {
    // 2^W elements, less the identity element
    static constexpr size_t WindowElements = (1 << WindowBits) - 1;
 
@@ -8648,8 +9833,7 @@ typename C::ProjectivePoint basemul_exec(std::span<const typename C::AffinePoint
       const size_t w_0 = scalar.get_window(0);
       const auto tbl_0 = table.first(WindowElements);
       auto pt = C::ProjectivePoint::from_affine(C::AffinePoint::ct_select(tbl_0, w_0));
-      CT::poison(pt);
-      pt.randomize_rep(rng);
+      blinding.randomize_rep(pt, 0);
       return pt;
    }();
 
@@ -8667,12 +9851,11 @@ typename C::ProjectivePoint basemul_exec(std::span<const typename C::AffinePoint
       accum += C::AffinePoint::ct_select(tbl_i, w_i);
 
       // Conditional ok: loop iteration count is public
-      if(i <= 3) {
-         accum.randomize_rep(rng);
+      if(i < Blinding::Rerandomizations) {
+         blinding.randomize_rep(accum, i);
       }
    }
 
-   CT::unpoison(accum);
    return accum;
 }
 
@@ -8726,25 +9909,10 @@ std::vector<typename C::AffinePoint> basemul_booth_setup(const typename C::Affin
    return to_affine_batch<C, true>(table);
 }
 
-/*
-* Booth recoding for base point multiplication
-*/
-template <size_t WindowBits, std::unsigned_integral T>
-constexpr std::pair<size_t, CT::Choice> booth_recode(T x) {
-   static_assert(WindowBits >= 1 && WindowBits <= 8);
-
-   auto s_mask = CT::Mask<T>::expand(x >> WindowBits);
-   const T neg_x = (1 << (WindowBits + 1)) - x - 1;
-   T d = s_mask.select(neg_x, x);
-   d = (d >> 1) + (d & 1);
-
-   return std::make_pair(static_cast<size_t>(d), s_mask.as_choice());
-}
-
-template <typename C, size_t WindowBits, typename BlindedScalar>
+template <typename C, size_t WindowBits, typename BlindedScalar, typename Blinding>
 typename C::ProjectivePoint basemul_booth_exec(std::span<const typename C::AffinePoint> table,
                                                const BlindedScalar& scalar,
-                                               RandomNumberGenerator& rng) {
+                                               const Blinding& blinding) {
    static constexpr size_t WindowElements = 1 << (WindowBits - 1);
 
    const size_t windows = (scalar.bits() + WindowBits) / WindowBits;
@@ -8758,8 +9926,7 @@ typename C::ProjectivePoint basemul_booth_exec(std::span<const typename C::Affin
 
       auto pt = C::ProjectivePoint::from_affine(C::AffinePoint::ct_select(tbl_0, tidx));
       pt.conditional_assign(tneg, pt.negate());
-      CT::poison(pt);
-      pt.randomize_rep(rng);
+      blinding.randomize_rep(pt, 0);
       return pt;
    }();
 
@@ -8774,54 +9941,268 @@ typename C::ProjectivePoint basemul_booth_exec(std::span<const typename C::Affin
       accum = C::ProjectivePoint::add_or_sub(accum, C::AffinePoint::ct_select(tbl_i, tidx), tneg);
 
       // Conditional ok: loop iteration count is public
-      if(i <= 3) {
-         accum.randomize_rep(rng);
+      if(i < Blinding::Rerandomizations) {
+         blinding.randomize_rep(accum, i);
       }
    }
 
-   CT::unpoison(accum);
    return accum;
 }
 
 /*
-* Variable point table mul setup and online phase
+* Variable time base point multiplication using the Booth table
+*
+* Returns accum + s*P. The scalar is read directly, without blinding or
+* constant time table lookups, so this is only usable when s is public
+* (eg during signature verification).
 */
-template <typename C, size_t TableSize>
-AffinePointTable<C> varpoint_setup(const typename C::AffinePoint& p) {
-   static_assert(TableSize > 2);
+template <typename C, size_t WindowBits, typename ScalarBits>
+typename C::ProjectivePoint basemul_booth_exec_vartime(std::span<const typename C::AffinePoint> table,
+                                                       const ScalarBits& scalar,
+                                                       typename C::ProjectivePoint accum) {
+   static constexpr size_t WindowElements = 1 << (WindowBits - 1);
 
-   std::vector<typename C::ProjectivePoint> table;
-   table.reserve(TableSize);
-   table.push_back(C::ProjectivePoint::from_affine(p));
+   const size_t windows = (scalar.bits() + WindowBits) / WindowBits;
+   BOTAN_DEBUG_ASSERT(windows * WindowElements <= table.size());
 
-   for(size_t i = 1; i != TableSize; ++i) {
-      // Conditional ok: loop iteration count is public
-      if(i % 2 == 1) {
-         table.push_back(table[i / 2].dbl());
-      } else {
-         table.push_back(table[i - 1] + p);
+   for(size_t i = 0; i != windows; ++i) {
+      // Extract W+1 bits overlapping by 1 with the previous window; the
+      // first window has an implicit carry in of zero
+      const size_t raw =
+         (i == 0) ? ((scalar.get_window(0) & ((1 << WindowBits) - 1)) << 1) : scalar.get_window(WindowBits * i - 1);
+
+      const auto [tidx, tneg] = booth_recode<WindowBits>(raw);
+
+      // Conditional ok: this function is variable time
+      if(tidx > 0) {
+         accum = C::ProjectivePoint::add_or_sub(accum, table[WindowElements * i + tidx - 1], tneg);
       }
    }
 
-   return AffinePointTable<C>(table);
+   return accum;
 }
 
-template <typename C, size_t WindowBits, typename BlindedScalar>
-typename C::ProjectivePoint varpoint_exec(const AffinePointTable<C>& table,
+/*
+* Point table with a shared Z coordinate
+*
+* Using table points in mixed additions requires affine coordinates, but
+* converting to affine requires a field inversion. Instead the points are
+* rescaled so that they all share a single Z coordinate Zt, which needs only
+* multiplications.
+*
+* The map (x,y) -> (Zt^2*x, Zt^3*y) is an isomorphism from the curve
+* y^2 = x^3 + a*x + b onto the curve y^2 = x^3 + (a*Zt^4)*x + (b*Zt^6), and
+* under this map the Jacobian point (X, Y, Zt) becomes the affine point (X, Y).
+* So the table entries can be used directly as affine points, provided that
+* all doublings use the coefficient a*Zt^4 (see dbl_n_iso and add_or_sub_iso,
+* which covers the doubling fallback inside the addition formula). A result
+* (X, Y, Z) on the isomorphic curve maps back to (X, Y, Z*Zt) on the original
+* curve.
+*
+* Zt includes a random factor u, so the table entries and the isomorphic curve
+* differ between multiplications even for a fixed input point. This is the
+* random curve isomorphism countermeasure of Joye and Tymen (CHES 2001).
+*/
+template <typename C>
+class SharedZPointTable final {
+   public:
+      using AffinePoint = typename C::AffinePoint;
+      using ProjectivePoint = typename C::ProjectivePoint;
+      using FieldElement = typename C::FieldElement;
+
+      /**
+      * Table of the multiples [P, 2*P, ..., n*P]
+      *
+      * The multiples are computed as a chain of mixed additions, each of which
+      * multiplies Z by a known value H, so the rescaling factors Zt/Z_i are
+      * products of H values.
+      *
+      * @param p the point whose multiples are tabulated
+      * @param n the number of multiples
+      * @param a the a coefficient of the curve
+      * @param u the random isomorphism parameter, which must be nonzero
+      */
+      SharedZPointTable(const AffinePoint& p, size_t n, const FieldElement& a, const FieldElement& u) :
+            SharedZPointTable(build(p, n, a, u)) {}
+
+      /**
+      * Table of arbitrary points
+      *
+      * Here Zt is the product of the Z coordinates, and the rescaling factors
+      * Zt/Z_i are computed using prefix and suffix products. Identity elements
+      * are excluded from the product and remain the identity.
+      *
+      * @param pts the points to tabulate
+      * @param a the a coefficient of the curve
+      * @param one the field element 1
+      * @param u the random isomorphism parameter, which must be nonzero
+      */
+      SharedZPointTable(std::span<const ProjectivePoint> pts,
+                        const FieldElement& a,
+                        const FieldElement& one,
+                        const FieldElement& u) :
+            SharedZPointTable(build(pts, a, one, u)) {}
+
+      /**
+      * If idx is zero then return the identity element. Otherwise return pts[idx - 1]
+      */
+      AffinePoint ct_select(size_t idx) const { return AffinePoint::ct_select(m_table, idx); }
+
+      /**
+      * Return the shared Z coordinate
+      */
+      const FieldElement& z() const { return m_z; }
+
+      /**
+      * Return the a coefficient of the isomorphic curve, a*z^4
+      */
+      const FieldElement& a() const { return m_a; }
+
+   private:
+      struct Table {
+            std::vector<AffinePoint> pts;
+            FieldElement z;
+            FieldElement a;
+      };
+
+      explicit SharedZPointTable(Table t) : m_table(std::move(t.pts)), m_z(t.z), m_a(t.a) {}
+
+      // Return the affine point corresponding to pt after multiplying its Z by f
+      static AffinePoint rescale(const ProjectivePoint& pt, const FieldElement& f) {
+         const auto f2 = f.square();
+         const auto f3 = f2 * f;
+         return AffinePoint(pt.x() * f2, pt.y() * f3);
+      }
+
+      static Table finish(std::vector<AffinePoint> pts, const FieldElement& zt, const FieldElement& a) {
+         const auto zt2 = zt.square();
+         return Table{std::move(pts), zt, a * zt2.square()};
+      }
+
+      static Table build(const AffinePoint& p, size_t n, const FieldElement& a, const FieldElement& u) {
+         BOTAN_ASSERT_NOMSG(n > 2);
+
+         // Chain P, 2*P, 3*P, ... where Z_i = Z_{i-1} * H_i for i >= 2
+         std::vector<ProjectivePoint> chain;
+         chain.reserve(n);
+         // h[i - 2] = H_i
+         std::vector<FieldElement> h;
+         h.reserve(n - 2);
+
+         chain.push_back(ProjectivePoint::from_affine(p));
+         chain.push_back(chain[0].dbl());
+         for(size_t i = 2; i != n; ++i) {
+            const auto pt_h = ProjectivePoint::add_mixed_h(chain[i - 1], p);
+            chain.push_back(pt_h.first);
+            h.push_back(pt_h.second);
+         }
+
+         // The shared Z is u * Z_{n-1}
+         const FieldElement zt = u * chain[n - 1].z();
+
+         // Built in reverse order since the scaling factors are suffix products
+         std::vector<AffinePoint> pts;
+         pts.reserve(n);
+
+         // The last entry is scaled by u alone
+         pts.push_back(rescale(chain[n - 1], u));
+
+         // Entry i is scaled by Zt/Z_i = u * H_{i+1} * ... * H_{n-1}
+         FieldElement mu = u * h[n - 3];
+         for(size_t i = n - 2; i > 0; --i) {
+            // Conditional ok: loop iteration count is public
+            if(i != n - 2) {
+               mu *= h[i - 1];
+            }
+            pts.push_back(rescale(chain[i], mu));
+         }
+
+         // Entry 0 is P itself with Z = 1, so it is scaled by Zt
+         pts.push_back(rescale(chain[0], zt));
+
+         std::reverse(pts.begin(), pts.end());
+
+         return finish(std::move(pts), zt, a);
+      }
+
+      static Table build(std::span<const ProjectivePoint> pts,
+                         const FieldElement& a,
+                         const FieldElement& one,
+                         const FieldElement& u) {
+         const size_t n = pts.size();
+         BOTAN_ASSERT_NOMSG(n > 0);
+
+         // Identity elements have Z = 0; use 1 instead so they do not zero the products
+         std::vector<FieldElement> z;
+         z.reserve(n);
+         for(const auto& pt : pts) {
+            auto z_i = pt.z();
+            z_i.conditional_assign(pt.is_identity(), one);
+            z.push_back(z_i);
+         }
+
+         // prefix[i] = z_0 * ... * z_i
+         std::vector<FieldElement> prefix;
+         prefix.reserve(n);
+         prefix.push_back(z[0]);
+         for(size_t i = 1; i != n; ++i) {
+            prefix.push_back(prefix[i - 1] * z[i]);
+         }
+
+         // The shared Z is u * z_0 * ... * z_{n-1}
+         const FieldElement zt = u * prefix[n - 1];
+
+         // Entry i is scaled by Zt/Z_i = u * prefix[i-1] * z_{i+1} * ... * z_{n-1};
+         // built in reverse order since the second part is a suffix product
+         std::vector<AffinePoint> scaled;
+         scaled.reserve(n);
+
+         FieldElement suffix = u;
+         for(size_t i = n; i > 0; --i) {
+            const size_t idx = i - 1;
+
+            auto pt = [&]() {
+               // Conditional ok: idx is public
+               if(idx == 0) {
+                  return rescale(pts[idx], suffix);
+               } else {
+                  return rescale(pts[idx], prefix[idx - 1] * suffix);
+               }
+            }();
+            pt.conditional_assign(pts[idx].is_identity(), AffinePoint::identity(pt));
+            scaled.push_back(pt);
+
+            suffix *= z[idx];
+         }
+
+         std::reverse(scaled.begin(), scaled.end());
+
+         return finish(std::move(scaled), zt, a);
+      }
+
+      std::vector<AffinePoint> m_table;
+      FieldElement m_z;
+      FieldElement m_a;
+};
+
+/*
+* Variable point table mul online phase
+*/
+template <typename C, size_t WindowBits, typename BlindedScalar, typename Blinding>
+typename C::ProjectivePoint varpoint_exec(const SharedZPointTable<C>& table,
                                           const BlindedScalar& scalar,
-                                          RandomNumberGenerator& rng) {
+                                          const Blinding& blinding) {
    const size_t windows = (scalar.bits() + WindowBits - 1) / WindowBits;
 
    auto accum = [&]() {
       const size_t w_0 = scalar.get_window((windows - 1) * WindowBits);
       auto pt = C::ProjectivePoint::from_affine(table.ct_select(w_0));
-      CT::poison(pt);
-      pt.randomize_rep(rng);
+      blinding.randomize_rep(pt, 0);
       return pt;
    }();
 
    for(size_t i = 1; i != windows; ++i) {
-      accum = accum.dbl_n(WindowBits);
+      accum = accum.dbl_n_iso(table.a(), WindowBits);
       auto w_i = scalar.get_window((windows - i - 1) * WindowBits);
 
       /*
@@ -8850,16 +10231,42 @@ typename C::ProjectivePoint varpoint_exec(const AffinePointTable<C>& table,
       it is not possible for the dlog of accum to overflow a second time.
       */
 
-      accum += table.ct_select(w_i);
+      accum = C::ProjectivePoint::add_mixed_iso(accum, table.ct_select(w_i), table.a());
 
       // Conditional ok: loop iteration count is public
-      if(i <= 3) {
-         accum.randomize_rep(rng);
+      if(i < Blinding::Rerandomizations) {
+         blinding.randomize_rep(accum, i);
       }
    }
 
-   CT::unpoison(accum);
-   return accum;
+   // Map back from the isomorphic curve
+   return typename C::ProjectivePoint(accum.x(), accum.y(), accum.z() * table.z());
+}
+
+/*
+* Variable time table of odd multiples of a point
+*
+* Returns [P, 3*P, 5*P, ..., (2^(W-1) - 1)*P], which covers the digits of a
+* width W non-adjacent form.
+*/
+template <typename C, size_t W>
+std::vector<typename C::AffinePoint> odd_multiples_setup_vartime(const typename C::AffinePoint& p) {
+   static_assert(W >= 2 && W <= 7);
+
+   constexpr size_t TableSize = 1 << (W - 2);
+
+   std::vector<typename C::ProjectivePoint> table;
+   table.reserve(TableSize);
+
+   const auto p2 = C::ProjectivePoint::from_affine(p).dbl();
+
+   table.push_back(C::ProjectivePoint::from_affine(p));
+   for(size_t i = 1; i != TableSize; ++i) {
+      table.push_back(table[i - 1] + p2);
+   }
+
+   // Variable time batch conversion is fine since the point is public
+   return to_affine_batch<C, true>(table);
 }
 
 /*
@@ -8903,7 +10310,7 @@ std::vector<typename C::ProjectivePoint> mul2_setup(const typename C::AffinePoin
       // Conditionals ok: all based on t_i/p_i/q_i which in turn are derived from public i
 
       // Returns x_i * x + y_i * y
-      auto next_tbl_e = [&]() {
+      const auto next_tbl_e = [&]() {
          if(p_i % 2 == 0 && q_i % 2 == 0) {
             // Where possible using doubling (eg indices 1, 7, 9 in
             // the table above)
@@ -8945,11 +10352,11 @@ std::vector<typename C::ProjectivePoint> mul2_setup(const typename C::AffinePoin
    return table;
 }
 
-template <typename C, size_t WindowBits, typename BlindedScalar>
-typename C::ProjectivePoint mul2_exec(const AffinePointTable<C>& table,
+template <typename C, size_t WindowBits, typename BlindedScalar, typename Blinding>
+typename C::ProjectivePoint mul2_exec(const SharedZPointTable<C>& table,
                                       const BlindedScalar& x,
                                       const BlindedScalar& y,
-                                      RandomNumberGenerator& rng) {
+                                      const Blinding& blinding) {
    const size_t Windows = (x.bits() + WindowBits - 1) / WindowBits;
 
    auto accum = [&]() {
@@ -8957,30 +10364,34 @@ typename C::ProjectivePoint mul2_exec(const AffinePointTable<C>& table,
       const size_t w_2 = y.get_window((Windows - 1) * WindowBits);
       const size_t window = w_1 + (w_2 << WindowBits);
       auto pt = C::ProjectivePoint::from_affine(table.ct_select(window));
-      CT::poison(pt);
-      pt.randomize_rep(rng);
+      blinding.randomize_rep(pt, 0);
       return pt;
    }();
 
    for(size_t i = 1; i != Windows; ++i) {
-      accum = accum.dbl_n(WindowBits);
+      accum = accum.dbl_n_iso(table.a(), WindowBits);
 
       const size_t w_1 = x.get_window((Windows - i - 1) * WindowBits);
       const size_t w_2 = y.get_window((Windows - i - 1) * WindowBits);
       const size_t window = w_1 + (w_2 << WindowBits);
-      accum += table.ct_select(window);
+      accum = C::ProjectivePoint::add_mixed_iso(accum, table.ct_select(window), table.a());
 
       // Conditional ok: loop iteration count is public
-      if(i <= 3) {
-         accum.randomize_rep(rng);
+      if(i < Blinding::Rerandomizations) {
+         blinding.randomize_rep(accum, i);
       }
    }
 
-   CT::unpoison(accum);
-   return accum;
+   // Map back from the isomorphic curve
+   return typename C::ProjectivePoint(accum.x(), accum.y(), accum.z() * table.z());
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PCURVES_UTIL_H_
+#define BOTAN_PCURVES_UTIL_H_
+
 
 namespace Botan {
 
@@ -9224,9 +10635,9 @@ consteval auto shanks_tonelli_c4(const std::array<W, N>& p_minus_1_over_2) -> Z 
    auto z = Z::constant(11);
 
    for(;;) {
-      auto c = z.pow_vartime(p_minus_1_over_2);
+      const auto c = z.pow_vartime(p_minus_1_over_2);
 
-      auto is_square = c.is_zero() || c.is_one();
+      const auto is_square = c.is_zero() || c.is_one();
 
       // Conditional ok: this function is consteval
       if(!is_square.as_bool()) {
@@ -9239,7 +10650,7 @@ consteval auto shanks_tonelli_c4(const std::array<W, N>& p_minus_1_over_2) -> Z 
 
 template <WordType W, size_t N>
 inline consteval size_t count_bits(const std::array<W, N>& p) {
-   auto get_bit = [&](size_t i) {
+   const auto get_bit = [&](size_t i) {
       const size_t w = i / WordInfo<W>::bits;
       const size_t b = i % WordInfo<W>::bits;
       return static_cast<uint8_t>((p[w] >> b) & 0x01);
@@ -9255,35 +10666,9 @@ inline consteval size_t count_bits(const std::array<W, N>& p) {
    return b;
 }
 
-template <WordType W, size_t N, size_t L>
-inline constexpr auto bytes_to_words(std::span<const uint8_t, L> bytes) {
-   static_assert(L <= WordInfo<W>::bytes * N);
-
-   std::array<W, N> r = {};
-
-   constexpr size_t full_words = L / WordInfo<W>::bytes;
-   constexpr size_t extra_bytes = L % WordInfo<W>::bytes;
-
-   static_assert(full_words + (extra_bytes ? 1 : 0) <= N);
-
-   for(size_t i = 0; i != full_words; ++i) {
-      r[i] = load_be<W>(bytes.data(), full_words - 1 - i);
-   }
-
-   if constexpr(extra_bytes > 0) {
-      constexpr size_t shift = extra_bytes * 8;
-      shift_left<shift>(r);
-
-      for(size_t i = 0; i != extra_bytes; ++i) {
-         const W b0 = bytes[WordInfo<W>::bytes * full_words + i];
-         r[0] |= (b0 << (8 * (extra_bytes - 1 - i)));
-      }
-   }
-
-   return r;
-}
-
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -9296,7 +10681,7 @@ namespace Botan {
 template <size_t N>
 class StringLiteral final {
    public:
-      // NOLINTNEXTLINE(*-explicit-conversions)
+      // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
       consteval StringLiteral(const char (&str)[N]) : value() {
          for(size_t i = 0; i != N; ++i) {
             value[i] = str[i];
@@ -9678,8 +11063,8 @@ class IntMod final {
          const W mask = cond.into_bitmask<W>();
 
          for(size_t i = 0; i != N; ++i) {
-            auto nx = Botan::choose(mask, y.m_val[i], x.m_val[i]);
-            auto ny = Botan::choose(mask, x.m_val[i], y.m_val[i]);
+            const auto nx = Botan::choose(mask, y.m_val[i], x.m_val[i]);
+            const auto ny = Botan::choose(mask, x.m_val[i], y.m_val[i]);
             x.m_val[i] = nx;
             y.m_val[i] = ny;
          }
@@ -9892,7 +11277,7 @@ class IntMod final {
                return r;
             }
 
-            auto nx = x + y;
+            const auto nx = x + y;
 
             /*
             * Otherwise either b > a or a > b
@@ -10149,7 +11534,7 @@ class IntMod final {
       static consteval Self constant(int8_t x) {
          std::array<W, 1> v{};
          v[0] = (x >= 0) ? x : -x;
-         auto s = Self::from_words(v);
+         const auto s = Self::from_words(v);
          return (x >= 0) ? s : s.negate();
       }
 
@@ -10162,7 +11547,16 @@ class IntMod final {
 
       constexpr const W* data() const { return m_val.data(); }
 
+#if defined(BOTAN_BUILD_COMPILER_IS_GCC)
+      // Initialized word by word since GCC copies arrays using 16 byte loads,
+      // which stall when v was just written by 8 byte stores
+      explicit constexpr IntMod(const std::array<W, N>& v) : IntMod(v, std::make_index_sequence<N>{}) {}
+
+      template <size_t... I>
+      constexpr IntMod(const std::array<W, N>& v, std::index_sequence<I...> /*unused*/) : m_val{v[I]...} {}
+#else
       explicit constexpr IntMod(std::array<W, N> v) : m_val(v) {}
+#endif
 
       std::array<W, N> m_val;
 };
@@ -10223,7 +11617,7 @@ class AffineCurvePoint final {
          auto result = Self::identity(pts[0]);
 
          // Intentionally wrapping; set to maximum size_t if idx == 0
-         const size_t idx1 = static_cast<size_t>(idx - 1);
+         const size_t idx1 = idx - 1;
          for(size_t i = 0; i != pts.size(); ++i) {
             const auto found = CT::Mask<size_t>::is_equal(idx1, i).as_choice();
             result.conditional_assign(found, pts[i]);
@@ -10290,7 +11684,7 @@ class ProjectiveCurvePoint final {
          * affine point is the identity.
          */
 
-         auto x = pt.x();
+         const auto x = pt.x();
          auto y = pt.y();
          auto z = FieldElement::one();
 
@@ -10356,12 +11750,36 @@ class ProjectiveCurvePoint final {
       * Mixed (projective + affine) point addition
       */
       constexpr static Self add_mixed(const Self& a, const AffinePoint& b) {
-         return point_add_mixed<Self, AffinePoint, FieldElement>(a, b, FieldElement::one());
+         return point_add_mixed<Self, AffinePoint, FieldElement>(a, b, FieldElement::one(), A);
+      }
+
+      /**
+      * Mixed point addition on an isomorphic curve with the given a coefficient
+      */
+      constexpr static Self add_mixed_iso(const Self& a, const AffinePoint& b, const FieldElement& curve_a) {
+         return point_add_mixed<Self, AffinePoint, FieldElement>(a, b, FieldElement::one(), curve_a);
+      }
+
+      /**
+      * Mixed point addition, additionally returning H (the sum has Z = a.z * H)
+      */
+      constexpr static std::pair<Self, FieldElement> add_mixed_h(const Self& a, const AffinePoint& b) {
+         return point_add_mixed_h<Self, AffinePoint, FieldElement>(a, b, FieldElement::one(), A);
       }
 
       // Either add or subtract based on the CT::Choice
       constexpr static Self add_or_sub(const Self& a, const AffinePoint& b, CT::Choice sub) {
-         return point_add_or_sub_mixed<Self, AffinePoint, FieldElement>(a, b, sub, FieldElement::one());
+         return point_add_or_sub_mixed<Self, AffinePoint, FieldElement>(a, b, sub, FieldElement::one(), A);
+      }
+
+      /**
+      * Either add or subtract, on an isomorphic curve with the given a coefficient
+      */
+      constexpr static Self add_or_sub_iso(const Self& a,
+                                           const AffinePoint& b,
+                                           CT::Choice sub,
+                                           const FieldElement& curve_a) {
+         return point_add_or_sub_mixed<Self, AffinePoint, FieldElement>(a, b, sub, FieldElement::one(), curve_a);
       }
 
       /**
@@ -10379,6 +11797,31 @@ class ProjectiveCurvePoint final {
             return dbl_n_a_zero(*this, n);
          } else {
             return dbl_n_generic(*this, A, n);
+         }
+      }
+
+      /**
+      * Iterated point doubling on an isomorphic curve with the given a coefficient
+      *
+      * If a is zero on this curve it is zero on any isomorphic curve, so the
+      * argument is ignored in that case.
+      */
+      constexpr Self dbl_n_iso(const FieldElement& a, size_t n) const {
+         if constexpr(Self::A_is_zero) {
+            return dbl_n_a_zero(*this, n);
+         } else {
+            return dbl_n_generic(*this, a, n);
+         }
+      }
+
+      /**
+      * Point doubling on an isomorphic curve with the given a coefficient
+      */
+      constexpr Self dbl_iso(const FieldElement& a) const {
+         if constexpr(Self::A_is_zero) {
+            return dbl_a_zero(*this);
+         } else {
+            return dbl_generic(*this, a);
          }
       }
 
@@ -10406,21 +11849,13 @@ class ProjectiveCurvePoint final {
       * Projective coordinates are redundant; if (x,y,z) is a projective
       * point then so is (x*r^2,y*r^3,z*r) for any non-zero r.
       */
-      void randomize_rep(RandomNumberGenerator& rng) {
-         // In certain contexts we may be called with a Null_RNG; in that case the
-         // caller is accepting that randomization will not occur
+      void randomize_rep(const FieldElement& r) {
+         const auto r2 = r.square();
+         const auto r3 = r2 * r;
 
-         // Conditional ok: caller's RNG state (seeded vs not) is presumed public
-         if(rng.is_seeded()) {
-            auto r = FieldElement::random(rng);
-
-            auto r2 = r.square();
-            auto r3 = r2 * r;
-
-            m_x *= r2;
-            m_y *= r3;
-            m_z *= r;
-         }
+         m_x *= r2;
+         m_y *= r3;
+         m_z *= r;
       }
 
       /**
@@ -10566,23 +12001,27 @@ class BlindedScalarBits final {
       static_assert(BlindingBits < C::Scalar::BITS);
 
    public:
+      using Curve = C;
+
       // Maximum number of bits (used for table sizing)
       static constexpr size_t Bits = C::Scalar::BITS + BlindingBits;
 
+      static constexpr size_t MaskWords = (BlindingBits + WordInfo<W>::bits - 1) / WordInfo<W>::bits;
+      static constexpr size_t MaskBytes = MaskWords * WordInfo<W>::bytes;
+
       size_t bits() const { return m_bits; }
 
-      BlindedScalarBits(const typename C::Scalar& scalar, RandomNumberGenerator& rng) {
-         if(BlindingBits > 0 && rng.is_seeded()) {
-            constexpr size_t MaskWords = (BlindingBits + WordInfo<W>::bits - 1) / WordInfo<W>::bits;
-            constexpr size_t MaskBytes = MaskWords * WordInfo<W>::bytes;
-
+      /**
+      * Blind the scalar using the idx'th mask of the provided BlindingRandomness
+      */
+      template <typename Randomness>
+      BlindedScalarBits(const typename C::Scalar& scalar, const Randomness& randomness, size_t idx = 0) {
+         // Conditional ok: caller's RNG state (seeded vs not) is presumed public
+         if(BlindingBits > 0 && randomness.seeded()) {
             constexpr size_t n_words = C::Words;
 
-            uint8_t maskb[MaskBytes + (BlindingBits == 0 ? 1 : 0)] = {0};
-            rng.randomize(maskb, MaskBytes);
-
             W mask[n_words] = {0};
-            load_le(mask, maskb, MaskWords);
+            load_le(mask, randomness.mask(idx).data(), MaskWords);
 
             // Mask to exactly BlindingBits
             constexpr size_t ExcessBits = MaskWords * WordInfo<W>::bits - BlindingBits;
@@ -10613,8 +12052,6 @@ class BlindedScalarBits final {
             scalar.serialize_to(std::span{m_bytes}.template first<C::Scalar::BYTES>());
             m_bits = C::Scalar::BITS;
          }
-
-         CT::poison(m_bytes.data(), m_bytes.size());
       }
 
       size_t get_window(size_t offset) const {
@@ -10622,10 +12059,7 @@ class BlindedScalarBits final {
          return read_window_bits<WindowBits>(std::span{m_bytes}, offset);
       }
 
-      ~BlindedScalarBits() {
-         secure_zeroize_buffer(m_bytes.data(), m_bytes.size());
-         CT::unpoison(m_bytes.data(), m_bytes.size());
-      }
+      ~BlindedScalarBits() { secure_zeroize_buffer(m_bytes.data(), m_bytes.size()); }
 
       BlindedScalarBits(const BlindedScalarBits& other) = delete;
       BlindedScalarBits(BlindedScalarBits&& other) = delete;
@@ -10637,12 +12071,91 @@ class BlindedScalarBits final {
       size_t m_bits;
 };
 
+/**
+* The randomness consumed by one blinded scalar multiplication
+*
+* The scalar masks, the projective re-randomizations, and the random curve
+* isomorphism of the point table are drawn from the RNG with a single request,
+* since each request has a fixed cost that dominates for small outputs.
+*
+* If the provided RNG is not seeded, no randomness is drawn and blinding is
+* skipped; the isomorphism parameter is then one.
+*/
+template <typename BlindedScalar, size_t Scalars = 1>
+class BlindingRandomness final {
+   public:
+      /// Each multiplication re-randomizes the accumulator this many times
+      static constexpr size_t Rerandomizations = 4;
+
+   private:
+      using C = typename BlindedScalar::Curve;
+      using FieldElement = typename C::FieldElement;
+
+      static constexpr size_t MaskBytes = BlindedScalar::MaskBytes;
+
+      // Reducing 64 extra bits mod p leaves a negligible bias
+      static constexpr size_t WideBytes = FieldElement::BYTES + 8;
+
+   public:
+      explicit BlindingRandomness(RandomNumberGenerator& rng) : m_seeded(rng.is_seeded()) {
+         // Conditional ok: caller's RNG state (seeded vs not) is presumed public
+         if(m_seeded) {
+            std::array<uint8_t, Scalars * MaskBytes + (Rerandomizations + 1) * WideBytes> buf{};
+            rng.randomize(buf);
+
+            const std::span<const uint8_t> bytes(buf);
+
+            copy_mem(m_masks, bytes.first<Scalars * MaskBytes>());
+
+            for(size_t i = 0; i != Rerandomizations; ++i) {
+               const auto wide = bytes.subspan(Scalars * MaskBytes + i * WideBytes).first<WideBytes>();
+               m_rerandomizers[i] = FieldElement::from_wide_bytes(wide);
+            }
+
+            const auto iso = bytes.subspan(Scalars * MaskBytes + Rerandomizations * WideBytes).first<WideBytes>();
+            m_isomorphism = FieldElement::from_wide_bytes(iso);
+            m_isomorphism.conditional_assign(m_isomorphism.is_zero(), FieldElement::one());
+         }
+      }
+
+      bool seeded() const { return m_seeded; }
+
+      std::span<const uint8_t, MaskBytes> mask(size_t idx) const {
+         BOTAN_ASSERT_NOMSG(idx < Scalars);
+         return std::span{m_masks}.subspan(idx * MaskBytes).template first<MaskBytes>();
+      }
+
+      /**
+      * Randomize the projective representation of pt using the idx'th element
+      */
+      void randomize_rep(typename C::ProjectivePoint& pt, size_t idx) const {
+         BOTAN_ASSERT_NOMSG(idx < Rerandomizations);
+         // Conditional ok: caller's RNG state (seeded vs not) is presumed public
+         if(m_seeded) {
+            pt.randomize_rep(m_rerandomizers[idx]);
+         }
+      }
+
+      /**
+      * Return the random curve isomorphism parameter for the point table
+      */
+      const FieldElement& isomorphism() const { return m_isomorphism; }
+
+   private:
+      bool m_seeded;
+      std::array<uint8_t, Scalars * MaskBytes> m_masks{};
+      std::array<FieldElement, Rerandomizations> m_rerandomizers{};
+      FieldElement m_isomorphism = FieldElement::one();
+};
+
 template <typename C, size_t WindowBits>
 class UnblindedScalarBits final {
    public:
       static constexpr size_t Bits = C::Scalar::BITS;
 
       explicit UnblindedScalarBits(const typename C::Scalar& scalar) { scalar.serialize_to(std::span{m_bytes}); }
+
+      size_t bits() const { return Bits; }
 
       size_t get_window(size_t offset) const {
          // Extract a WindowBits sized window out of s, depending on offset.
@@ -10651,6 +12164,96 @@ class UnblindedScalarBits final {
 
    private:
       std::array<uint8_t, C::Scalar::BYTES> m_bytes;
+};
+
+/**
+* Width W non-adjacent form of a public scalar
+*
+* Each digit is either zero or an odd integer with absolute value less
+* than 2^(W-1). The recoding is variable time and the digits are stored
+* in plain memory, so this is only usable when the scalar is public.
+*/
+template <typename C, size_t W>
+class WnafScalar final {
+   public:
+      static_assert(W >= 2 && W <= 7);
+
+      // A wNAF has at most one more digit than the scalar has bits
+      static constexpr size_t MaxDigits = C::Scalar::BITS + 1;
+
+      explicit WnafScalar(const typename C::Scalar& scalar) : m_digits{}, m_len(0) {
+         using Word = typename C::W;
+         constexpr size_t WordBits = WordInfo<Word>::bits;
+         constexpr Word WindowMask = (static_cast<Word>(1) << W) - 1;
+         constexpr Word HalfWindow = static_cast<Word>(1) << (W - 1);
+
+         // One extra word so that subtracting a negative digit cannot overflow
+         std::array<Word, C::Words + 1> k = {};
+         const auto sw = scalar.to_words();
+         std::copy(sw.begin(), sw.end(), k.begin());
+
+         // Conditionals ok: this function is variable time
+         size_t i = 0;
+         for(;;) {
+            bool k_is_zero = true;
+            for(const auto w : k) {
+               k_is_zero = k_is_zero && (w == 0);
+            }
+            if(k_is_zero) {
+               break;
+            }
+
+            size_t shift = 1;
+
+            if((k[0] & 1) == 1) {
+               BOTAN_DEBUG_ASSERT(i < MaxDigits);
+
+               const Word d = k[0] & WindowMask;
+
+               if(d >= HalfWindow) {
+                  // Negative digit (d - 2^W); subtracting it adds 2^W - d to k
+                  m_digits[i] = static_cast<int8_t>(static_cast<int>(d) - (1 << W));
+                  Word carry = (static_cast<Word>(1) << W) - d;
+                  for(size_t j = 0; j != k.size() && carry > 0; ++j) {
+                     const Word t = k[j] + carry;
+                     carry = (t < k[j]) ? 1 : 0;
+                     k[j] = t;
+                  }
+               } else {
+                  m_digits[i] = static_cast<int8_t>(d);
+                  Word borrow = d;
+                  for(size_t j = 0; j != k.size() && borrow > 0; ++j) {
+                     const Word t = k[j] - borrow;
+                     borrow = (k[j] < borrow) ? 1 : 0;
+                     k[j] = t;
+                  }
+               }
+
+               m_len = i + 1;
+
+               // k is now a multiple of 2^W, so the next W-1 digits are zero
+               shift = W;
+            }
+
+            for(size_t j = 0; j != k.size(); ++j) {
+               k[j] >>= shift;
+               if(j + 1 != k.size()) {
+                  k[j] |= k[j + 1] << (WordBits - shift);
+               }
+            }
+
+            i += shift;
+         }
+      }
+
+      /// Return the number of digits, ie one more than the index of the top nonzero digit
+      size_t length() const { return m_len; }
+
+      int8_t digit(size_t i) const { return m_digits[i]; }
+
+   private:
+      std::array<int8_t, MaxDigits> m_digits;
+      size_t m_len;
 };
 
 template <typename C, size_t W>
@@ -10672,235 +12275,214 @@ class PrecomputedBaseMulTable final {
             m_table(basemul_booth_setup<C, WindowBits>(p, BlindedScalar::Bits + 1)) {}
 
       ProjectivePoint mul(const Scalar& s, RandomNumberGenerator& rng) const {
-         const BlindedScalar scalar(s, rng);
-         return basemul_booth_exec<C, WindowBits>(m_table, scalar, rng);
+         const BlindingRandomness<BlindedScalar> blinding(rng);
+         const BlindedScalar scalar(s, blinding);
+         return basemul_booth_exec<C, WindowBits>(m_table, scalar, blinding);
       }
-
-   private:
-      std::vector<AffinePoint> m_table;
-};
-
-/**
-* Precomputed point multiplication table
-*
-* This is a standard fixed window multiplication using W-bit wide window.
-*/
-template <typename C, size_t W>
-class WindowedMulTable final {
-   public:
-      typedef typename C::Scalar Scalar;
-      typedef typename C::AffinePoint AffinePoint;
-      typedef typename C::ProjectivePoint ProjectivePoint;
-
-      static constexpr size_t WindowBits = W;
-      static_assert(WindowBits >= 1 && WindowBits <= 8);
-
-      using BlindedScalar = BlindedScalarBits<C, WindowBits>;
-
-      static constexpr size_t Windows = (BlindedScalar::Bits + WindowBits - 1) / WindowBits;
-
-      static_assert(Windows > 1);
-
-      // 2^W elements, less the identity element
-      static constexpr size_t TableSize = (1 << WindowBits) - 1;
-
-      explicit WindowedMulTable(const AffinePoint& p) : m_table(varpoint_setup<C, TableSize>(p)) {}
-
-      ProjectivePoint mul(const Scalar& s, RandomNumberGenerator& rng) const {
-         const BlindedScalar bits(s, rng);
-         return varpoint_exec<C, WindowBits>(m_table, bits, rng);
-      }
-
-   private:
-      std::vector<AffinePoint> m_table;
-};
-
-/**
-* Precomputed point multiplication table with Booth
-*/
-template <typename C, size_t W>
-class WindowedBoothMulTable final {
-   public:
-      typedef typename C::Scalar Scalar;
-      typedef typename C::AffinePoint AffinePoint;
-      typedef typename C::ProjectivePoint ProjectivePoint;
-
-      static constexpr size_t TableBits = W;
-      static_assert(TableBits >= 1 && TableBits <= 7);
-
-      static constexpr size_t WindowBits = TableBits + 1;
-
-      using BlindedScalar = BlindedScalarBits<C, WindowBits + 1>;
-
-      static constexpr size_t compute_full_windows(size_t sb, size_t wb) {
-         if(sb % wb == 0) {
-            return (sb - 1) / wb;
-         } else {
-            return sb / wb;
-         }
-      }
-
-      static constexpr size_t compute_initial_shift(size_t sb, size_t wb) {
-         if(sb % wb == 0) {
-            return wb;
-         } else {
-            return sb - (sb / wb) * wb;
-         }
-      }
-
-      // 2^W elements [1*P, 2*P, ..., 2^W*P]
-      static constexpr size_t TableSize = 1 << TableBits;
-
-      explicit WindowedBoothMulTable(const AffinePoint& p) : m_table(varpoint_setup<C, TableSize>(p)) {}
-
-      ProjectivePoint mul(const Scalar& s, RandomNumberGenerator& rng) const {
-         const BlindedScalar bits(s, rng);
-
-         const size_t scalar_bits = bits.bits();
-         const size_t full_windows = compute_full_windows(scalar_bits + 1, WindowBits);
-         const size_t initial_shift = compute_initial_shift(scalar_bits + 1, WindowBits);
-
-         BOTAN_DEBUG_ASSERT(full_windows * WindowBits + initial_shift == scalar_bits + 1);
-         BOTAN_DEBUG_ASSERT(initial_shift > 0);
-
-         auto accum = ProjectivePoint::identity();
-         CT::poison(accum);
-
-         for(size_t i = 0; i != full_windows; ++i) {
-            const size_t idx = scalar_bits - initial_shift - WindowBits * i;
-
-            const size_t w_i = bits.get_window(idx);
-            const auto [tidx, tneg] = booth_recode<WindowBits>(w_i);
-
-            // Conditional ok: loop iteration count is public
-            if(i == 0) {
-               accum = ProjectivePoint::from_affine(m_table.ct_select(tidx));
-               accum.conditional_assign(tneg, accum.negate());
-            } else {
-               accum = ProjectivePoint::add_or_sub(accum, m_table.ct_select(tidx), tneg);
-            }
-
-            accum = accum.dbl_n(WindowBits);
-
-            // Conditional ok: loop iteration count is public
-            if(i <= 3) {
-               accum.randomize_rep(rng);
-            }
-         }
-
-         // final window (note one bit shorter than previous reads)
-         const size_t w_l = bits.get_window(0) & ((1 << WindowBits) - 1);
-         const auto [tidx, tneg] = booth_recode<WindowBits>(w_l << 1);
-         accum = ProjectivePoint::add_or_sub(accum, m_table.ct_select(tidx), tneg);
-
-         CT::unpoison(accum);
-         return accum;
-      }
-
-   private:
-      AffinePointTable<C> m_table;
-};
-
-template <typename C, size_t W>
-class WindowedMul2Table final {
-   public:
-      // We look at W bits of each scalar per iteration
-      static_assert(W >= 1 && W <= 4);
-
-      typedef typename C::Scalar Scalar;
-      typedef typename C::AffinePoint AffinePoint;
-      typedef typename C::ProjectivePoint ProjectivePoint;
-
-      WindowedMul2Table(const AffinePoint& p, const AffinePoint& q) : m_table(mul2_setup<C, W>(p, q)) {}
 
       /**
-      * Constant time 2-ary multiplication
+      * Variable time multiplication, returning accum + s*P
+      *
+      * Only for use with public scalars, eg during signature verification
       */
-      ProjectivePoint mul2(const Scalar& s1, const Scalar& s2, RandomNumberGenerator& rng) const {
-         using BlindedScalar = BlindedScalarBits<C, W>;
-         const BlindedScalar bits1(s1, rng);
-         const BlindedScalar bits2(s2, rng);
-
-         return mul2_exec<C, W>(m_table, bits1, bits2, rng);
+      ProjectivePoint mul_vartime(const Scalar& s, const ProjectivePoint& accum) const {
+         const UnblindedScalarBits<C, WindowBits + 1> scalar(s);
+         return basemul_booth_exec_vartime<C, WindowBits>(m_table, scalar, accum);
       }
 
    private:
-      AffinePointTable<C> m_table;
+      std::vector<AffinePoint> m_table;
 };
 
+// Number of full windows in a scalar of sb bits, and the size of the leading partial window
+constexpr size_t booth_full_windows(size_t sb, size_t wb) {
+   if(sb % wb == 0) {
+      return (sb - 1) / wb;
+   } else {
+      return sb / wb;
+   }
+}
+
+constexpr size_t booth_initial_shift(size_t sb, size_t wb) {
+   if(sb % wb == 0) {
+      return wb;
+   } else {
+      return sb - (sb / wb) * wb;
+   }
+}
+
+/**
+* Variable point multiplication
+*
+* This is a fixed window multiplication with Booth recoding, using a table
+* [1*P, 2*P, ..., 2^W*P] with a shared Z coordinate. The scalar blinding,
+* the accumulator re-randomizations, and the random curve isomorphism of
+* the table all come from a single RNG request.
+*/
+template <typename C, size_t W>
+typename C::ProjectivePoint varpoint_mul(const typename C::AffinePoint& p,
+                                         const typename C::Scalar& s,
+                                         RandomNumberGenerator& rng) {
+   using ProjectivePoint = typename C::ProjectivePoint;
+
+   constexpr size_t TableBits = W;
+   static_assert(TableBits >= 1 && TableBits <= 7);
+
+   constexpr size_t WindowBits = TableBits + 1;
+
+   using BlindedScalar = BlindedScalarBits<C, WindowBits + 1>;
+   using Blinding = BlindingRandomness<BlindedScalar>;
+
+   // 2^W elements [1*P, 2*P, ..., 2^W*P]
+   constexpr size_t TableSize = 1 << TableBits;
+
+   const Blinding blinding(rng);
+   const SharedZPointTable<C> table(p, TableSize, C::A, blinding.isomorphism());
+   const BlindedScalar bits(s, blinding);
+
+   const size_t scalar_bits = bits.bits();
+   const size_t full_windows = booth_full_windows(scalar_bits + 1, WindowBits);
+   const size_t initial_shift = booth_initial_shift(scalar_bits + 1, WindowBits);
+
+   BOTAN_DEBUG_ASSERT(full_windows * WindowBits + initial_shift == scalar_bits + 1);
+   BOTAN_DEBUG_ASSERT(initial_shift > 0);
+
+   auto accum = ProjectivePoint::identity();
+
+   for(size_t i = 0; i != full_windows; ++i) {
+      const size_t idx = scalar_bits - initial_shift - WindowBits * i;
+
+      const size_t w_i = bits.get_window(idx);
+      const auto [tidx, tneg] = booth_recode<WindowBits>(w_i);
+
+      // Conditional ok: loop iteration count is public
+      if(i == 0) {
+         accum = ProjectivePoint::from_affine(table.ct_select(tidx));
+         accum.conditional_assign(tneg, accum.negate());
+      } else {
+         accum = ProjectivePoint::add_or_sub_iso(accum, table.ct_select(tidx), tneg, table.a());
+      }
+
+      accum = accum.dbl_n_iso(table.a(), WindowBits);
+
+      // Conditional ok: loop iteration count is public
+      if(i < Blinding::Rerandomizations) {
+         blinding.randomize_rep(accum, i);
+      }
+   }
+
+   // final window (note one bit shorter than previous reads)
+   const size_t w_l = bits.get_window(0) & ((1 << WindowBits) - 1);
+   const auto [tidx, tneg] = booth_recode<WindowBits>(w_l << 1);
+   accum = ProjectivePoint::add_or_sub_iso(accum, table.ct_select(tidx), tneg, table.a());
+
+   // Map back from the isomorphic curve
+   return ProjectivePoint(accum.x(), accum.y(), accum.z() * table.z());
+}
+
+/**
+* Constant time 2-ary multiplication x*P + y*Q
+*
+* Uses a joint table of all combinations of W bit windows of the two
+* scalars, with a shared Z coordinate.
+*/
+template <typename C, size_t W>
+typename C::ProjectivePoint varpoint_mul2(const typename C::AffinePoint& p,
+                                          const typename C::Scalar& x,
+                                          const typename C::AffinePoint& q,
+                                          const typename C::Scalar& y,
+                                          RandomNumberGenerator& rng) {
+   // We look at W bits of each scalar per iteration
+   static_assert(W >= 1 && W <= 4);
+
+   using BlindedScalar = BlindedScalarBits<C, W>;
+
+   const BlindingRandomness<BlindedScalar, 2> blinding(rng);
+   const SharedZPointTable<C> table(mul2_setup<C, W>(p, q), C::A, C::FieldElement::one(), blinding.isomorphism());
+   const BlindedScalar x_bits(x, blinding, 0);
+   const BlindedScalar y_bits(y, blinding, 1);
+
+   return mul2_exec<C, W>(table, x_bits, y_bits, blinding);
+}
+
+/**
+* Variable time 2-ary multiplication x*G + y*Q
+*
+* A common use of 2-ary multiplication is when verifying the commitments
+* of an elliptic curve signature. Since in this case the inputs are all
+* public, there is no problem with variable time computation.
+*
+* The generator half is read out of the precomputed base point table and
+* so needs no doublings. The variable point half uses a small table of odd
+* multiples of Q, indexed by the width W non-adjacent form of y.
+*/
 template <typename C, size_t W>
 class VartimeMul2Table final {
    public:
-      // We look at W bits of each scalar per iteration
-      static_assert(W >= 1 && W <= 4);
-
-      static constexpr size_t WindowBits = W;
+      static_assert(W >= 2 && W <= 7);
 
       using Scalar = typename C::Scalar;
       using AffinePoint = typename C::AffinePoint;
       using ProjectivePoint = typename C::ProjectivePoint;
 
-      VartimeMul2Table(const AffinePoint& p, const AffinePoint& q) :
-            m_table(to_affine_batch<C, true>(mul2_setup<C, W>(p, q))) {}
+      explicit VartimeMul2Table(const AffinePoint& q) : m_table(odd_multiples_setup_vartime<C, W>(q)) {}
 
-      /**
-      * Variable time 2-ary multiplication
-      *
-      * A common use of 2-ary multiplication is when verifying the commitments
-      * of an elliptic curve signature. Since in this case the inputs are all
-      * public, there is no problem with variable time computation.
-      *
-      * TODO in the future we could use joint sparse form here.
-      */
-      ProjectivePoint mul2_vartime(const Scalar& s1, const Scalar& s2) const {
-         constexpr size_t Windows = (Scalar::BITS + WindowBits - 1) / WindowBits;
-
-         const UnblindedScalarBits<C, W> bits1(s1);
-         const UnblindedScalarBits<C, W> bits2(s2);
-
-         const bool s1_is_zero = s1.is_zero().as_bool();
-         const bool s2_is_zero = s2.is_zero().as_bool();
-
+      template <size_t GW>
+      ProjectivePoint mul2_vartime(const PrecomputedBaseMulTable<C, GW>& g_table,
+                                   const Scalar& x,
+                                   const Scalar& y) const {
          // Conditional ok: this function is variable time
-         if(s1_is_zero && s2_is_zero) {
+         if(x.is_zero().as_bool() && y.is_zero().as_bool()) {
             return ProjectivePoint::identity();
          }
 
-         auto [w_0, first_nonempty_window] = [&]() {
-            for(size_t i = 0; i != Windows; ++i) {
-               const size_t w_1 = bits1.get_window((Windows - i - 1) * WindowBits);
-               const size_t w_2 = bits2.get_window((Windows - i - 1) * WindowBits);
-               const size_t window = w_1 + (w_2 << WindowBits);
-               // Conditional ok: this function is variable time
-               if(window > 0) {
-                  return std::make_pair(window, i);
-               }
+         return g_table.mul_vartime(x, this->mul_vartime(y));
+      }
+
+   private:
+      // Returns s*Q
+      ProjectivePoint mul_vartime(const Scalar& s) const {
+         const WnafScalar<C, W> naf(s);
+
+         size_t i = naf.length();
+
+         // Conditional ok: this function is variable time
+         if(i == 0) {
+            return ProjectivePoint::identity();
+         }
+
+         const auto lookup = [&](int8_t d) -> const AffinePoint& {
+            const size_t mag = static_cast<size_t>((d < 0) ? -d : d);
+            return m_table[(mag - 1) / 2];
+         };
+
+         --i;
+         auto accum = ProjectivePoint::from_affine(lookup(naf.digit(i)));
+         if(naf.digit(i) < 0) {
+            accum = accum.negate();
+         }
+
+         size_t pending_dbl = 0;
+
+         while(i > 0) {
+            --i;
+            pending_dbl += 1;
+
+            const int8_t d = naf.digit(i);
+            if(d != 0) {
+               accum = accum.dbl_n(pending_dbl);
+               pending_dbl = 0;
+               accum = ProjectivePoint::add_or_sub(accum, lookup(d), CT::Choice::from_int(static_cast<uint8_t>(d < 0)));
             }
-            // We checked for s1 == s2 == 0 above, so we must see a window eventually
-            BOTAN_ASSERT_UNREACHABLE();
-         }();
+         }
 
-         BOTAN_ASSERT_NOMSG(w_0 > 0);
-         auto accum = ProjectivePoint::from_affine(m_table[w_0 - 1]);
-
-         for(size_t i = first_nonempty_window + 1; i < Windows; ++i) {
-            accum = accum.dbl_n(WindowBits);
-
-            const size_t w_1 = bits1.get_window((Windows - i - 1) * WindowBits);
-            const size_t w_2 = bits2.get_window((Windows - i - 1) * WindowBits);
-
-            const size_t window = w_1 + (w_2 << WindowBits);
-
-            // Conditional ok: this function is variable time
-            if(window > 0) {
-               accum += m_table[window - 1];
-            }
+         if(pending_dbl > 0) {
+            accum = accum.dbl_n(pending_dbl);
          }
 
          return accum;
       }
 
-   private:
       std::vector<AffinePoint> m_table;
 };
 
@@ -10954,8 +12536,9 @@ inline auto map_to_curve_sswu(const typename C::FieldElement& u) -> typename C::
 
    const auto use_y1 = y1.has_value();
 
-   auto x = C::FieldElement::choose(use_y1, x1, x2);
-   auto y = C::FieldElement::choose(use_y1, y1.value_or(C::FieldElement::zero()), y2.value_or(C::FieldElement::zero()));
+   const auto x = C::FieldElement::choose(use_y1, x1, x2);
+   const auto y =
+      C::FieldElement::choose(use_y1, y1.value_or(C::FieldElement::zero()), y2.value_or(C::FieldElement::zero()));
 
    auto pt = typename C::AffinePoint(x, y.correct_sign(u.is_even()));
 
@@ -10999,6 +12582,11 @@ inline auto hash_to_curve_sswu(const ExpandMsg& expand_message)
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PCURVES_INSTANCE_H_
+#define BOTAN_PCURVES_INSTANCE_H_
+
 
 namespace Botan {
 
@@ -11071,6 +12659,11 @@ class PCurveInstance final {
 };
 
 }  // namespace Botan::PCurve
+
+#endif
+#ifndef BOTAN_PCURVES_SOLINAS_REDC_HELPER_H_
+#define BOTAN_PCURVES_SOLINAS_REDC_HELPER_H_
+
 
 namespace Botan {
 
@@ -11162,6 +12755,11 @@ constexpr inline void solinas_correct_redc(std::array<W, N>& r, const std::array
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PCURVES_WRAP_H_
+#define BOTAN_PCURVES_WRAP_H_
+
+
 namespace Botan::PCurve {
 
 template <typename C>
@@ -11191,17 +12789,15 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       }
 
       ProjectivePoint mul(const AffinePoint& pt, const Scalar& scalar, RandomNumberGenerator& rng) const override {
-         auto tbl = WindowedBoothMulTable<C, VarPointWindowBits>(from_stash(pt));
-         return stash(tbl.mul(from_stash(scalar), rng));
+         return stash(varpoint_mul<C, VarPointWindowBits>(from_stash(pt), from_stash(scalar), rng));
       }
 
       secure_vector<uint8_t> mul_x_only(const AffinePoint& pt,
                                         const Scalar& scalar,
                                         RandomNumberGenerator& rng) const override {
-         auto tbl = WindowedBoothMulTable<C, VarPointWindowBits>(from_stash(pt));
-         auto result = tbl.mul(from_stash(scalar), rng);
+         const auto result = varpoint_mul<C, VarPointWindowBits>(from_stash(pt), from_stash(scalar), rng);
          BOTAN_STATE_CHECK(!result.is_identity().as_bool());
-         auto pt_x = to_affine_x<C>(result);
+         const auto pt_x = to_affine_x<C>(result);
          secure_vector<uint8_t> x_bytes(C::FieldElement::BYTES);
          pt_x.serialize_to(std::span<uint8_t, C::FieldElement::BYTES>{x_bytes});
          return x_bytes;
@@ -11211,15 +12807,14 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
          public:
             const auto& table() const { return m_table; }
 
-            explicit PrecomputedMul2TableC(const typename C::AffinePoint& x, const typename C::AffinePoint& y) :
-                  m_table(x, y) {}
+            explicit PrecomputedMul2TableC(const typename C::AffinePoint& q) : m_table(q) {}
 
          private:
-            VartimeMul2Table<C, Mul2PrecompWindowBits> m_table;
+            VartimeMul2Table<C, Mul2VartimeWindowBits> m_table;
       };
 
       std::unique_ptr<const PrecomputedMul2Table> mul2_setup_g(const AffinePoint& q) const override {
-         return std::make_unique<PrecomputedMul2TableC>(C::G, from_stash(q));
+         return std::make_unique<PrecomputedMul2TableC>(from_stash(q));
       }
 
       std::optional<ProjectivePoint> mul2_vartime(const PrecomputedMul2Table& tableb,
@@ -11227,7 +12822,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
                                                   const Scalar& y) const override {
          try {
             const auto& table = dynamic_cast<const PrecomputedMul2TableC&>(tableb);
-            auto pt = table.table().mul2_vartime(from_stash(x), from_stash(y));
+            const auto pt = table.table().mul2_vartime(m_mul_by_g, from_stash(x), from_stash(y));
             if(pt.is_identity().as_bool()) {
                return {};
             } else {
@@ -11243,8 +12838,8 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
                                                const AffinePoint& q,
                                                const Scalar& y,
                                                RandomNumberGenerator& rng) const override {
-         const WindowedMul2Table<C, Mul2WindowBits> tbl(from_stash(p), from_stash(q));
-         auto pt = tbl.mul2(from_stash(x), from_stash(y), rng);
+         const auto pt =
+            varpoint_mul2<C, Mul2WindowBits>(from_stash(p), from_stash(x), from_stash(q), from_stash(y), rng);
          if(pt.is_identity().as_bool()) {
             return {};
          } else {
@@ -11258,7 +12853,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
                                        const Scalar& y) const override {
          try {
             const auto& table = dynamic_cast<const PrecomputedMul2TableC&>(tableb);
-            const auto pt = table.table().mul2_vartime(from_stash(x), from_stash(y));
+            const auto pt = table.table().mul2_vartime(m_mul_by_g, from_stash(x), from_stash(y));
             // Variable time here, so the early return is fine
             if(pt.is_identity().as_bool()) {
                return false;
@@ -11330,7 +12925,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       }
 
       Scalar base_point_mul_x_mod_order(const Scalar& scalar, RandomNumberGenerator& rng) const override {
-         auto pt = m_mul_by_g.mul(from_stash(scalar), rng);
+         const auto pt = m_mul_by_g.mul(from_stash(scalar), rng);
          BOTAN_STATE_CHECK(!pt.is_identity().as_bool());
          std::array<uint8_t, C::FieldElement::BYTES> x_bytes{};
          to_affine_x<C>(pt).serialize_to(std::span{x_bytes});
@@ -11341,7 +12936,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       AffinePoint generator() const override { return stash(C::G); }
 
       AffinePoint point_to_affine(const ProjectivePoint& pt) const override {
-         auto affine = to_affine<C>(from_stash(pt));
+         const auto affine = to_affine<C>(from_stash(pt));
 
          const auto y2 = affine.y().square();
          const auto x3_ax_b = C::x3_ax_b(affine.x());
@@ -11465,7 +13060,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       Scalar scalar_square(const Scalar& s) const override { return stash(from_stash(s).square()); }
 
       Scalar scalar_invert(const Scalar& ss) const override {
-         auto s = from_stash(ss);
+         const auto s = from_stash(ss);
          if constexpr(curve_supports_scalar_invert<C>) {
             return stash(C::scalar_invert(s));
          } else {
@@ -11474,7 +13069,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       }
 
       Scalar scalar_invert_vartime(const Scalar& ss) const override {
-         auto s = from_stash(ss);
+         const auto s = from_stash(ss);
          return stash(s.invert_vartime());
       }
 
@@ -11493,7 +13088,7 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       PrimeOrderCurveImpl() : m_mul_by_g(C::G) {}
 
       static std::shared_ptr<const PrimeOrderCurve> instance() {
-         static auto g_curve = std::make_shared<const PrimeOrderCurveImpl<C>>();
+         static const auto g_curve = std::make_shared<const PrimeOrderCurveImpl<C>>();
          return g_curve;
       }
 
@@ -11510,8 +13105,8 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
       }
 
       static AffinePoint stash(const typename C::AffinePoint& pt) {
-         auto x_w = pt.x().template stash_value<StorageWords>();
-         auto y_w = pt.y().template stash_value<StorageWords>();
+         const auto x_w = pt.x().template stash_value<StorageWords>();
+         const auto y_w = pt.y().template stash_value<StorageWords>();
          return AffinePoint::_create(instance(), x_w, y_w);
       }
 
@@ -11519,15 +13114,15 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
          if(pt._curve() != instance()) {
             throw Invalid_Argument("Curve mismatch");
          }
-         auto x = C::FieldElement::from_stash(pt._x());
-         auto y = C::FieldElement::from_stash(pt._y());
+         const auto x = C::FieldElement::from_stash(pt._x());
+         const auto y = C::FieldElement::from_stash(pt._y());
          return typename C::AffinePoint(x, y);
       }
 
       static ProjectivePoint stash(const typename C::ProjectivePoint& pt) {
-         auto x_w = pt.x().template stash_value<StorageWords>();
-         auto y_w = pt.y().template stash_value<StorageWords>();
-         auto z_w = pt.z().template stash_value<StorageWords>();
+         const auto x_w = pt.x().template stash_value<StorageWords>();
+         const auto y_w = pt.y().template stash_value<StorageWords>();
+         const auto z_w = pt.z().template stash_value<StorageWords>();
          return ProjectivePoint::_create(instance(), x_w, y_w, z_w);
       }
 
@@ -11535,9 +13130,9 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
          if(pt._curve() != instance()) {
             throw Invalid_Argument("Curve mismatch");
          }
-         auto x = C::FieldElement::from_stash(pt._x());
-         auto y = C::FieldElement::from_stash(pt._y());
-         auto z = C::FieldElement::from_stash(pt._z());
+         const auto x = C::FieldElement::from_stash(pt._x());
+         const auto y = C::FieldElement::from_stash(pt._y());
+         const auto z = C::FieldElement::from_stash(pt._z());
          return typename C::ProjectivePoint(x, y, z);
       }
 
@@ -11546,6 +13141,11 @@ class PrimeOrderCurveImpl final : public PrimeOrderCurve {
 };
 
 }  // namespace Botan::PCurve
+
+#endif
+#ifndef BOTAN_PK_OPERATION_IMPL_H_
+#define BOTAN_PK_OPERATION_IMPL_H_
+
 
 namespace Botan {
 
@@ -11557,7 +13157,23 @@ class EncryptionPaddingScheme;
 
 namespace Botan::PK_Ops {
 
+/**
+* Describes the raw shared key produced by a KEM, ie the value returned when
+* no KDF is applied to it.
+*/
+enum class KemSharedKeyQuality : uint8_t {
+   /// The raw output is already a uniformly random key (eg ML-KEM), so it
+   /// is returned directly if the caller does not specify a KDF
+   IsUniform,
+   /// The raw output is not uniform (eg RSA-KEM, or a key agreement used as a
+   /// KEM), so the caller must either specify a KDF or explicitly request the
+   /// raw output
+   RequiresKDF,
+};
+
 // NOLINTBEGIN(*-special-member-functions)
+
+#if defined(BOTAN_HAS_RSA_ENCRYPTION_PADDING)
 
 class Encryption_with_Padding : public Encryption {
    public:
@@ -11568,7 +13184,7 @@ class Encryption_with_Padding : public Encryption {
       std::vector<uint8_t> encrypt(std::span<const uint8_t> ptext, RandomNumberGenerator& rng) override;
 
    protected:
-      explicit Encryption_with_Padding(std::string_view padding);
+      explicit Encryption_with_Padding(const PK_Encryption_Options_Reader& options);
 
    private:
       virtual size_t max_ptext_input_bits() const = 0;
@@ -11581,15 +13197,17 @@ class Decryption_with_Padding : public Decryption {
    public:
       ~Decryption_with_Padding() override;
 
-      secure_vector<uint8_t> decrypt(uint8_t& valid_mask, std::span<const uint8_t> ctext) override;
+      size_t decrypt(uint8_t& valid_mask, std::span<uint8_t> ptext, std::span<const uint8_t> ctext) override;
 
    protected:
-      explicit Decryption_with_Padding(std::string_view padding);
+      explicit Decryption_with_Padding(const PK_Encryption_Options_Reader& options);
 
    private:
       virtual secure_vector<uint8_t> raw_decrypt(std::span<const uint8_t> ctext) = 0;
       std::unique_ptr<EncryptionPaddingScheme> m_padding;
 };
+
+#endif
 
 class Verification_with_Hash : public Verification {
    public:
@@ -11601,7 +13219,7 @@ class Verification_with_Hash : public Verification {
       std::string hash_function() const final;
 
    protected:
-      explicit Verification_with_Hash(std::string_view hash);
+      explicit Verification_with_Hash(const PK_Signature_Options_Reader& options);
 
       explicit Verification_with_Hash(const AlgorithmIdentifier& alg_id,
                                       std::string_view pk_algo,
@@ -11628,7 +13246,7 @@ class Signature_with_Hash : public Signature {
       ~Signature_with_Hash() override;
 
    protected:
-      explicit Signature_with_Hash(std::string_view hash);
+      explicit Signature_with_Hash(const PK_Signature_Options_Reader& options);
 
       std::string hash_function() const final;
 
@@ -11651,7 +13269,11 @@ class Key_Agreement_with_KDF : public Key_Agreement {
       ~Key_Agreement_with_KDF() override;
 
    protected:
-      explicit Key_Agreement_with_KDF(std::string_view kdf);
+      /**
+      * @param options must specify either a KDF or the raw shared key,
+      * since the agreed value is never a uniform key
+      */
+      explicit Key_Agreement_with_KDF(const PK_Key_Agreement_Options_Reader& options);
 
    private:
       virtual secure_vector<uint8_t> raw_agree(const uint8_t w[], size_t w_len) = 0;
@@ -11677,7 +13299,11 @@ class KEM_Encryption_with_KDF : public KEM_Encryption {
 
       virtual size_t raw_kem_shared_key_length() const = 0;
 
-      explicit KEM_Encryption_with_KDF(std::string_view kdf);
+      /**
+      * @param options the KEM options; if these do not specify a KDF then
+      * whether the raw output can be used directly is decided by raw_key
+      */
+      KEM_Encryption_with_KDF(const PK_KEM_Options_Reader& options, KemSharedKeyQuality raw_key);
 
    private:
       std::unique_ptr<KDF> m_kdf;
@@ -11700,7 +13326,11 @@ class KEM_Decryption_with_KDF : public KEM_Decryption {
 
       virtual size_t raw_kem_shared_key_length() const = 0;
 
-      explicit KEM_Decryption_with_KDF(std::string_view kdf);
+      /**
+      * @param options the KEM options; if these do not specify a KDF then
+      * whether the raw output can be used directly is decided by raw_key
+      */
+      KEM_Decryption_with_KDF(const PK_KEM_Options_Reader& options, KemSharedKeyQuality raw_key);
 
    private:
       std::unique_ptr<KDF> m_kdf;
@@ -11709,6 +13339,120 @@ class KEM_Decryption_with_KDF : public KEM_Decryption {
 // NOLINTEND(*-special-member-functions)
 
 }  // namespace Botan::PK_Ops
+
+#endif
+#ifndef BOTAN_PK_OPTIONS_IMPL_H_
+#define BOTAN_PK_OPTIONS_IMPL_H_
+
+
+namespace Botan {
+
+class Public_Key;
+
+PK_Signature_Options parse_legacy_sig_options(const Public_Key& key, std::string_view params);
+
+PK_Encryption_Options parse_legacy_enc_options(const Public_Key& key, std::string_view params);
+
+PK_KEM_Options parse_legacy_kem_options(std::string_view params);
+
+PK_Key_Agreement_Options parse_legacy_ka_options(std::string_view params);
+
+/**
+* Creates option readers for library code which builds its own options,
+* for example when verifying an X.509 signature
+*/
+class PK_Options_Reader_Access final {
+   public:
+      static PK_Signature_Options_Reader for_signing(const PK_Signature_Options& options) {
+         return PK_Signature_Options_Reader(options, PK_Signature_Options_Reader::Usage::Signing);
+      }
+
+      static PK_Signature_Options_Reader for_verification(const PK_Signature_Options& options) {
+         return PK_Signature_Options_Reader(options, PK_Signature_Options_Reader::Usage::Verification);
+      }
+
+      static PK_Encryption_Options_Reader read(const PK_Encryption_Options& options) {
+         return PK_Encryption_Options_Reader(options);
+      }
+
+      static PK_KEM_Options_Reader read(const PK_KEM_Options& options) { return PK_KEM_Options_Reader(options); }
+
+      static PK_Key_Agreement_Options_Reader read(const PK_Key_Agreement_Options& options) {
+         return PK_Key_Agreement_Options_Reader(options);
+      }
+
+      template <typename ReaderT>
+      static void throw_if_unexamined(const ReaderT& reader, std::string_view algo_name) {
+         reader.throw_if_unexamined(algo_name);
+      }
+};
+
+/**
+* For schemes where the hash function is fixed by the key (XMSS, SLH-DSA, ...)
+*
+* Accepts the hash option only if it names the hash the key already uses.
+*/
+void validate_for_hash_based_signature(const PK_Signature_Options_Reader& options,
+                                       std::string_view algo_name,
+                                       std::string_view hash_fn);
+
+/**
+* For schemes which can sign an externally computed prehash
+*
+* Returns the name of the hash function the caller used, if it was named
+* (either in the prehash option or via with_hash; if both were given they
+* must agree), or nullopt if the input is an unidentified digest.
+*
+* Must only be called if using_externally_computed_prehash() is true.
+*/
+std::optional<std::string> externally_computed_prehash_name(const PK_Signature_Options_Reader& options);
+
+/**
+* For keys implemented in software
+*
+* Such keys have only the "base" provider, so any other provider request is
+* rejected. Reading the option here also acknowledges it.
+*
+* @throws Provider_Not_Found if a different provider was requested
+*/
+template <typename OptionsT>
+void require_software_provider(const OptionsT& options, std::string_view algo_name) {
+   if(options.using_provider()) {
+      throw Provider_Not_Found(algo_name, options.provider().value());
+   }
+}
+
+/**
+* For keys held in hardware (PKCS #11, TPM)
+*
+* Such keys have exactly one implementation, so the provider option must be
+* unset or name that provider. In particular "base", which names the software
+* implementation, is not available for them.
+*
+* @throws Provider_Not_Found otherwise
+*/
+template <typename OptionsT>
+void require_hardware_provider(const OptionsT& options, std::string_view algo_name, std::string_view provider_name) {
+   const auto& provider = options.provider();
+   if(provider.has_value() && *provider != provider_name) {
+      throw Provider_Not_Found(algo_name, *provider);
+   }
+}
+
+/**
+* For schemes whose signatures are always deterministic
+*
+* Any request for a deterministic signature is trivially satisfied, so this
+* just examines (and thereby acknowledges) the option.
+*/
+void acknowledge_always_deterministic(const PK_Signature_Options_Reader& options);
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_PREFETCH_UTILS_H_
+#define BOTAN_PREFETCH_UTILS_H_
+
 
 namespace Botan {
 
@@ -11737,12 +13481,41 @@ T prefetch_arrays(T (&... arr)[Ns]) noexcept {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PRIMALITY_TEST_H_
+#define BOTAN_PRIMALITY_TEST_H_
+
+
 namespace Botan {
 
 class BigInt;
-class Barrett_Reduction;
 class Montgomery_Params;
 class RandomNumberGenerator;
+
+/**
+* Compute the residues of n modulo the first num_primes small odd primes
+*
+* Returns a vector r of length num_primes where r[i] == n % PRIMES[i]
+*
+* This is constant time with respect to the value of n; the primes are
+* public, and num_primes and the word length of n are leaked.
+*
+* @param n a non-negative integer
+* @param num_primes number of primes to reduce by, at most PRIME_TABLE_SIZE
+*/
+std::vector<word> BOTAN_TEST_API mod_small_primes(const BigInt& n, size_t num_primes);
+
+/**
+* Compute the residues of x modulo the first num_primes small odd primes
+*
+* Returns a vector r of length num_primes where r[i] == x % PRIMES[i]
+*
+* This is constant time with respect to the value of x
+*
+* @param x a 64-bit integer
+* @param num_primes number of primes to reduce by, at most PRIME_TABLE_SIZE
+*/
+std::vector<word> BOTAN_TEST_API mod_small_primes(uint64_t x, size_t num_primes);
 
 /**
 * Perform Lucas primality test
@@ -11752,10 +13525,22 @@ class RandomNumberGenerator;
 * this test alone.
 *
 * @param n the positive integer to test
-* @param mod_n a pre-created Barrett_Reduction for n
+* @param monty_n pre-created Montgomery parameters for n
 * @return true if n seems probably prime, false if n is composite
 */
-bool BOTAN_TEST_API is_lucas_probable_prime(const BigInt& n, const Barrett_Reduction& mod_n);
+bool BOTAN_TEST_API is_lucas_probable_prime(const BigInt& n, const Montgomery_Params& monty_n);
+
+/**
+* Perform Lucas primality test, taking variable time depending on n
+* @see FIPS 186-4 C.3.3
+*
+* @warning only use this if n is public
+*
+* @param n the positive integer to test
+* @param monty_n pre-created Montgomery parameters for n
+* @return true if n seems probably prime, false if n is composite
+*/
+bool BOTAN_TEST_API is_lucas_probable_prime_vartime(const BigInt& n, const Montgomery_Params& monty_n);
 
 /**
 * Perform Bailie-PSW primality test
@@ -11765,10 +13550,45 @@ bool BOTAN_TEST_API is_lucas_probable_prime(const BigInt& n, const Barrett_Reduc
 * many composite counterexamples exist.
 *
 * @param n the positive integer to test
-* @param mod_n a pre-created Barrett_Reduction for n
+* @param monty_n pre-created Montgomery parameters for n
 * @return true if n seems probably prime, false if n is composite
 */
-bool BOTAN_TEST_API is_bailie_psw_probable_prime(const BigInt& n, const Barrett_Reduction& mod_n);
+bool BOTAN_TEST_API is_bailie_psw_probable_prime(const BigInt& n, const Montgomery_Params& monty_n);
+
+/**
+* Perform Bailie-PSW primality test, taking variable time depending on n
+*
+* @warning only use this if n is public
+*
+* @param n the positive integer to test
+* @param monty_n pre-created Montgomery parameters for n
+* @return true if n seems probably prime, false if n is composite
+*/
+bool BOTAN_TEST_API is_bailie_psw_probable_prime_vartime(const BigInt& n, const Montgomery_Params& monty_n);
+
+/**
+* Perform Bailie-PSW primality test
+*
+* This variant creates the Montgomery parameters internally, and accepts any
+* non-negative integer (returning false for even or tiny values).
+*
+* @param n the positive integer to test
+* @return true if n seems probably prime, false if n is composite
+*/
+bool BOTAN_TEST_API is_bailie_psw_probable_prime(const BigInt& n);
+
+/**
+* Perform Bailie-PSW primality test, taking variable time depending on n
+*
+* This variant creates the Montgomery parameters internally, and accepts any
+* non-negative integer (returning false for even or tiny values).
+*
+* @warning only use this if n is public
+*
+* @param n the positive integer to test
+* @return true if n seems probably prime, false if n is composite
+*/
+bool BOTAN_TEST_API is_bailie_psw_probable_prime_vartime(const BigInt& n);
 
 /**
 * Return required number of Miller-Rabin tests in order to
@@ -11782,24 +13602,9 @@ bool BOTAN_TEST_API is_bailie_psw_probable_prime(const BigInt& n, const Barrett_
 size_t miller_rabin_test_iterations(size_t n_bits, size_t prob, bool random);
 
 /**
-* Perform a single Miller-Rabin test with specified base
-*
-* @param n the positive integer to test
-* @param mod_n a pre-created Barrett_Reduction for n
-* @param monty_n Montgomery parameters for n
-* @param a the base to check
-* @return result of primality test
-*/
-bool passes_miller_rabin_test(const BigInt& n,
-                              const Barrett_Reduction& mod_n,
-                              const Montgomery_Params& monty_n,
-                              const BigInt& a);
-
-/**
 * Perform t iterations of a Miller-Rabin primality test with random bases
 *
 * @param n the positive integer to test
-* @param mod_n a pre-created Barrett_Reduction for n
 * @param monty_n pre-created Montgomery parameters for n
 * @param rng a random number generator
 * @param t number of tests to perform
@@ -11807,10 +13612,81 @@ bool passes_miller_rabin_test(const BigInt& n,
 * @return result of primality test
 */
 bool BOTAN_TEST_API is_miller_rabin_probable_prime(const BigInt& n,
-                                                   const Barrett_Reduction& mod_n,
                                                    const Montgomery_Params& monty_n,
                                                    RandomNumberGenerator& rng,
                                                    size_t t);
+
+/**
+* Perform t iterations of a Miller-Rabin primality test with random bases,
+* taking variable time depending on n
+*
+* @warning only use this if n is public
+*
+* @param n the positive integer to test
+* @param monty_n pre-created Montgomery parameters for n
+* @param rng a random number generator
+* @param t number of tests to perform
+*
+* @return result of primality test
+*/
+bool BOTAN_TEST_API is_miller_rabin_probable_prime_vartime(const BigInt& n,
+                                                           const Montgomery_Params& monty_n,
+                                                           RandomNumberGenerator& rng,
+                                                           size_t t);
+
+/**
+* Perform t iterations of a Miller-Rabin primality test with random bases,
+* followed by a Lucas test.
+*
+* If a thread pool is available and the work is large enough, the tests
+* run in parallel, after a single Miller-Rabin test in the calling thread
+* has rejected most composites.
+*
+* @param n the positive integer to test
+* @param monty_n pre-created Montgomery parameters for n
+* @param rng a random number generator
+* @param t number of Miller-Rabin tests to perform
+*
+* @return result of primality test
+*/
+bool BOTAN_TEST_API is_miller_rabin_lucas_probable_prime(const BigInt& n,
+                                                         const Montgomery_Params& monty_n,
+                                                         RandomNumberGenerator& rng,
+                                                         size_t t);
+
+/**
+* Perform t iterations of a Miller-Rabin primality test with random bases,
+* followed by a Lucas test, taking variable time depending on n
+*
+* @warning only use this if n is public
+*
+* @param n the positive integer to test
+* @param monty_n pre-created Montgomery parameters for n
+* @param rng a random number generator
+* @param t number of Miller-Rabin tests to perform
+*
+* @return result of primality test
+*/
+bool BOTAN_TEST_API is_miller_rabin_lucas_probable_prime_vartime(const BigInt& n,
+                                                                 const Montgomery_Params& monty_n,
+                                                                 RandomNumberGenerator& rng,
+                                                                 size_t t);
+
+/**
+* Check for primality, taking variable time depending on n
+*
+* This performs the same tests as is_prime, but uses variable time algorithms
+* throughout and so is faster.
+*
+* @warning only use this if n is public
+*
+* @param n a positive integer to test for primality
+* @param rng a random number generator
+* @param prob chance of false positive is bounded by 1/2**prob
+* @param is_random true if n was randomly chosen by us
+* @return true if all primality tests passed, otherwise false
+*/
+bool BOTAN_TEST_API is_prime_vartime(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_random);
 
 /**
 * Generate DSA parameters using the FIPS 186 kosherizer
@@ -11845,6 +13721,36 @@ bool BOTAN_TEST_API generate_dsa_primes(RandomNumberGenerator& rng,
                                         size_t offset = 0);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PROBE_PROVIDERS_H_
+#define BOTAN_PROBE_PROVIDERS_H_
+
+
+namespace Botan {
+
+/**
+* Return those of the possible providers for which T::create succeeds
+*/
+template <typename T>
+std::vector<std::string> probe_providers_of(std::string_view algo_spec,
+                                            const std::vector<std::string>& possible = {"base"}) {
+   std::vector<std::string> providers;
+   for(auto&& prov : possible) {
+      const auto o = T::create(algo_spec, prov);
+      if(o) {
+         providers.push_back(prov);  // available
+      }
+   }
+   return providers;
+}
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_WORD_ROTATE_H_
+#define BOTAN_WORD_ROTATE_H_
+
 
 namespace Botan {
 
@@ -11912,128 +13818,10 @@ BOTAN_FORCE_INLINE constexpr T rotr_var(T input, size_t rot) {
 
 }  // namespace Botan
 
-namespace Botan {
+#endif
+#ifndef BOTAN_SHA1_H_
+#define BOTAN_SHA1_H_
 
-/**
-* Integer rounding
-*
-* Returns an integer z such that n <= z <= n + align_to
-* and z % align_to == 0
-*
-* @param n an integer
-* @param align_to the alignment boundary
-* @return n rounded up to a multiple of align_to
-*/
-constexpr inline size_t round_up(size_t n, size_t align_to) {
-   // Arguably returning n in this case would also be sensible
-   BOTAN_ARG_CHECK(align_to != 0, "align_to must not be 0");
-
-   if(n % align_to > 0) {
-      const size_t adj = align_to - (n % align_to);
-      BOTAN_ARG_CHECK(n + adj >= n, "Integer overflow during rounding");
-      n += adj;
-   }
-   return n;
-}
-
-}  // namespace Botan
-
-namespace Botan {
-
-/**
-A class encapsulating a SCAN name (similar to JCE conventions)
-http://www.users.zetnet.co.uk/hopwood/crypto/scan/
-*/
-class BOTAN_TEST_API SCAN_Name final {
-   public:
-      /**
-      * Create a SCAN_Name
-      * @param algo_spec A SCAN-format name
-      */
-      explicit SCAN_Name(std::string_view algo_spec);
-
-      /**
-      * @return original input string
-      */
-      const std::string& to_string() const { return m_orig_algo_spec; }
-
-      /**
-      * @return algorithm name
-      */
-      const std::string& algo_name() const { return m_alg_name; }
-
-      /**
-      * @return number of arguments
-      */
-      size_t arg_count() const { return m_args.size(); }
-
-      /**
-      * @param lower is the lower bound
-      * @param upper is the upper bound
-      * @return if the number of arguments is between lower and upper
-      */
-      bool arg_count_between(size_t lower, size_t upper) const {
-         return ((arg_count() >= lower) && (arg_count() <= upper));
-      }
-
-      /**
-      * @param i which argument
-      * @return ith argument
-      */
-      std::string arg(size_t i) const;
-
-      /**
-      * @param i which argument
-      * @param def_value the default value
-      * @return ith argument or the default value
-      */
-      std::string arg(size_t i, std::string_view def_value) const;
-
-      /**
-      * @param i which argument
-      * @param def_value the default value
-      * @return ith argument as an integer, or the default value
-      */
-      size_t arg_as_integer(size_t i, size_t def_value) const;
-
-      /**
-      * @param i which argument
-      * @return ith argument as an integer
-      */
-      size_t arg_as_integer(size_t i) const;
-
-      /**
-      * @return cipher mode (if any)
-      */
-      std::string cipher_mode() const { return (!m_mode_info.empty()) ? m_mode_info[0] : ""; }
-
-      /**
-      * @return cipher mode padding (if any)
-      */
-      std::string cipher_mode_pad() const { return (m_mode_info.size() >= 2) ? m_mode_info[1] : ""; }
-
-   private:
-      std::string m_orig_algo_spec;
-      std::string m_alg_name;
-      std::vector<std::string> m_args;
-      std::vector<std::string> m_mode_info;
-};
-
-// This is unrelated but it is convenient to stash it here
-template <typename T>
-std::vector<std::string> probe_providers_of(std::string_view algo_spec,
-                                            const std::vector<std::string>& possible = {"base"}) {
-   std::vector<std::string> providers;
-   for(auto&& prov : possible) {
-      auto o = T::create(algo_spec, prov);
-      if(o) {
-         providers.push_back(prov);  // available
-      }
-   }
-   return providers;
-}
-
-}  // namespace Botan
 
 namespace Botan {
 
@@ -12099,6 +13887,11 @@ class SHA_1 final : public HashFunction {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_SHA1_FN_H_
+#define BOTAN_SHA1_FN_H_
+
+
 namespace Botan::SHA1_F {
 
 constexpr uint32_t K1 = 0x5A827999;
@@ -12128,6 +13921,11 @@ inline void F4(uint32_t A, uint32_t& B, uint32_t C, uint32_t D, uint32_t& E, uin
 }
 
 }  // namespace Botan::SHA1_F
+
+#endif
+#ifndef BOTAN_SHA_224_256_H_
+#define BOTAN_SHA_224_256_H_
+
 
 namespace Botan {
 
@@ -12232,7 +14030,26 @@ class SHA_256 final : public HashFunction {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_SHA2_32_F_H_
+#define BOTAN_SHA2_32_F_H_
+
+
 namespace Botan {
+
+/*
+* SHA-256 round constants
+*/
+alignas(64) inline constexpr uint32_t SHA256_K[64] = {
+   0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+   0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+   0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+   0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+   0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+   0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+   0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+   0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+};
 
 /*
 * SHA-256 F1 Function
@@ -12267,6 +14084,11 @@ BOTAN_FORCE_INLINE void SHA2_32_F(
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_SHA_64BIT_H_
+#define BOTAN_SHA_64BIT_H_
+
 
 namespace Botan {
 
@@ -12411,7 +14233,34 @@ class SHA_512_256 final : public HashFunction {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_SHA2_64_F_H_
+#define BOTAN_SHA2_64_F_H_
+
+
 namespace Botan {
+
+/*
+* SHA-512 round constants
+*/
+alignas(64) inline constexpr uint64_t SHA512_K[80] = {
+   0x428A2F98D728AE22, 0x7137449123EF65CD, 0xB5C0FBCFEC4D3B2F, 0xE9B5DBA58189DBBC, 0x3956C25BF348B538,
+   0x59F111F1B605D019, 0x923F82A4AF194F9B, 0xAB1C5ED5DA6D8118, 0xD807AA98A3030242, 0x12835B0145706FBE,
+   0x243185BE4EE4B28C, 0x550C7DC3D5FFB4E2, 0x72BE5D74F27B896F, 0x80DEB1FE3B1696B1, 0x9BDC06A725C71235,
+   0xC19BF174CF692694, 0xE49B69C19EF14AD2, 0xEFBE4786384F25E3, 0x0FC19DC68B8CD5B5, 0x240CA1CC77AC9C65,
+   0x2DE92C6F592B0275, 0x4A7484AA6EA6E483, 0x5CB0A9DCBD41FBD4, 0x76F988DA831153B5, 0x983E5152EE66DFAB,
+   0xA831C66D2DB43210, 0xB00327C898FB213F, 0xBF597FC7BEEF0EE4, 0xC6E00BF33DA88FC2, 0xD5A79147930AA725,
+   0x06CA6351E003826F, 0x142929670A0E6E70, 0x27B70A8546D22FFC, 0x2E1B21385C26C926, 0x4D2C6DFC5AC42AED,
+   0x53380D139D95B3DF, 0x650A73548BAF63DE, 0x766A0ABB3C77B2A8, 0x81C2C92E47EDAEE6, 0x92722C851482353B,
+   0xA2BFE8A14CF10364, 0xA81A664BBC423001, 0xC24B8B70D0F89791, 0xC76C51A30654BE30, 0xD192E819D6EF5218,
+   0xD69906245565A910, 0xF40E35855771202A, 0x106AA07032BBD1B8, 0x19A4C116B8D2D0C8, 0x1E376C085141AB53,
+   0x2748774CDF8EEB99, 0x34B0BCB5E19B48A8, 0x391C0CB3C5C95A63, 0x4ED8AA4AE3418ACB, 0x5B9CCA4F7763E373,
+   0x682E6FF3D6B2B8A3, 0x748F82EE5DEFB2FC, 0x78A5636F43172F60, 0x84C87814A1F0AB72, 0x8CC702081A6439EC,
+   0x90BEFFFA23631E28, 0xA4506CEBDE82BDE9, 0xBEF9A3F7B2C67915, 0xC67178F2E372532B, 0xCA273ECEEA26619C,
+   0xD186B8C721C0C207, 0xEADA7DD6CDE0EB1E, 0xF57D4F7FEE6ED178, 0x06F067AA72176FBA, 0x0A637DC5A2C898A6,
+   0x113F9804BEF90DAE, 0x1B710B35131C471B, 0x28DB77F523047D84, 0x32CAAB7B40C72493, 0x3C9EBE0A15C9BEBC,
+   0x431D67C49C100D4C, 0x4CC5D4BECB3E42B6, 0x597F299CFC657E2A, 0x5FCB6FAB3AD6FAEC, 0x6C44198C4A475817,
+};
 
 /*
 * SHA-512 F1 Function
@@ -12447,6 +14296,11 @@ BOTAN_FORCE_INLINE void SHA2_64_F(
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_UTIL_STACK_SCRUBBING_H_
+#define BOTAN_UTIL_STACK_SCRUBBING_H_
+
+
 // TODO(Botan4): Move this to compiler.h (currently still a public header)
 
 #if !defined(BOTAN_SCRUB_STACK_AFTER_RETURN)
@@ -12468,6 +14322,11 @@ BOTAN_FORCE_INLINE void SHA2_64_F(
       #define BOTAN_SCRUB_STACK_AFTER_RETURN
    #endif
 #endif
+
+#endif
+#ifndef BOTAN_STL_UTIL_H_
+#define BOTAN_STL_UTIL_H_
+
 
 namespace Botan {
 
@@ -12570,6 +14429,7 @@ constexpr GeneralVariantT generalize_to(std::variant<SpecialTs...> specific) {
 template <typename SpecificVariantT, typename GeneralVariantT>
 constexpr std::optional<SpecificVariantT> specialize_to(GeneralVariantT&& v) {
    return std::visit(
+      // NOLINTNEXTLINE(*-missing-std-forward)
       []<typename AlternativeT>(AlternativeT&& obj) -> std::optional<SpecificVariantT> {
          if constexpr(std::is_constructible_v<SpecificVariantT, AlternativeT>) {
             return std::forward<AlternativeT>(obj);
@@ -12579,6 +14439,21 @@ constexpr std::optional<SpecificVariantT> specialize_to(GeneralVariantT&& v) {
       },
       std::forward<GeneralVariantT>(v));
 }
+
+template <typename Variant, typename T>
+struct variant_append;
+
+template <typename... Ts, typename T>
+struct variant_append<std::variant<Ts...>, T> {
+      using type = std::variant<Ts..., T>;
+};
+
+/**
+ * @brief Converts a given variant into another variant with all its alternative
+ *        types and an additional alternative type T.
+ */
+template <typename Variant, typename T>
+using variant_append_t = typename variant_append<Variant, T>::type;
 
 // This is a helper utility to emulate pattern matching with std::visit.
 // See https://en.cppreference.com/w/cpp/utility/variant/visit for more info.
@@ -12614,7 +14489,7 @@ template <typename T>
          out_ptr_t& operator=(const out_ptr_t&) = delete;
          out_ptr_t& operator=(out_ptr_t&&) = delete;
 
-         // NOLINTNEXTLINE(*-explicit-conversions) - Implicit by design for C API interop
+         // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor) - Implicit by design for C API interop
          [[nodiscard]] constexpr operator typename T::element_type **() && noexcept { return &m_rawptr; }
 
       private:
@@ -12626,6 +14501,11 @@ template <typename T>
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_STREAM_MODE_H_
+#define BOTAN_STREAM_MODE_H_
+
 
 
 #if defined(BOTAN_HAS_STREAM_CIPHER)
@@ -12698,33 +14578,73 @@ class Stream_Cipher_Mode final : public Cipher_Mode {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_TIME_UTILS_H_
+#define BOTAN_TIME_UTILS_H_
+
+
 #if defined(BOTAN_HAS_OS_UTILS)
 #endif
 
 namespace Botan {
 
+/**
+* Estimate the cost, in nanoseconds, of a single invocation of func
+*
+* Runs func repeatedly for roughly trial_msec (but always at least a few
+* times) and returns the fastest invocation observed. Interference from other
+* processes or threads can only ever make an invocation slower, so the minimum
+* is the best estimate of the cost of the work itself. Each invocation is timed
+* using the CPU time of the calling thread where available, otherwise using a
+* monotonic clock.
+*/
 template <typename F>
 uint64_t measure_cost(uint64_t trial_msec, F func) {
-#if defined(BOTAN_HAS_OS_UTILS)
+#if defined(BOTAN_TARGET_OS_HAS_SYSTEM_CLOCK)
+   auto steady_ns = []() -> uint64_t {
+      const auto now = std::chrono::steady_clock::now().time_since_epoch();
+      return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+   };
+
+   auto thread_cpu_ns = []() -> std::optional<uint64_t> {
+   #if defined(BOTAN_HAS_OS_UTILS)
+      return OS::get_thread_cpu_time_ns();
+   #else
+      return std::nullopt;
+   #endif
+   };
+
+   bool use_cpu_time = thread_cpu_ns().has_value();
+
+   const auto sample_ns = [&]() -> uint64_t {
+      if(use_cpu_time) {
+         return thread_cpu_ns().value_or(0);
+      }
+      return steady_ns();
+   };
+
+   constexpr size_t min_samples = 3;
    const uint64_t trial_nsec = trial_msec * 1000000;
+   const uint64_t trial_start = steady_ns();
 
-   uint64_t total_nsec = 0;
-   uint64_t trials = 0;
-
-   auto trial_start = OS::get_system_timestamp_ns();
+   uint64_t best = std::numeric_limits<uint64_t>::max();
+   size_t samples = 0;
 
    for(;;) {
-      const auto start = OS::get_system_timestamp_ns();
+      const uint64_t start = sample_ns();
       func();
-      const auto end = OS::get_system_timestamp_ns();
+      const uint64_t end = sample_ns();
 
-      if(end >= start) {
-         total_nsec += (end - start);
-         trials += 1;
+      if(end > start) {
+         best = std::min(best, end - start);
+         samples += 1;
+      } else if(use_cpu_time) {
+         // The thread CPU clock cannot resolve a single invocation
+         use_cpu_time = false;
+      }
 
-         if((end - trial_start) >= trial_nsec) {
-            return (total_nsec / trials);
-         }
+      if(samples >= min_samples && (steady_ns() - trial_start) >= trial_nsec) {
+         return best;
       }
    }
 
@@ -12735,16 +14655,26 @@ uint64_t measure_cost(uint64_t trial_msec, F func) {
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_VERSION_INFO_H_
+#define BOTAN_VERSION_INFO_H_
+
 /* NOLINTBEGIN(*-macro-usage) */
 
-#define BOTAN_FULL_VERSION_STRING "Botan 3.13.0 (release, dated 20260813, revision git:2a81eef56c96c237e590c27f9a75e60317c9c700)"
+#define BOTAN_FULL_VERSION_STRING "Botan 3.14.1 (release, dated 20261106, revision git:01af88c039fcfaedc418b1af4d6d3a139674e591)"
 
-#define BOTAN_SHORT_VERSION_STRING "3.13.0"
+#define BOTAN_SHORT_VERSION_STRING "3.14.1"
 
-#define BOTAN_VC_REVISION "git:2a81eef56c96c237e590c27f9a75e60317c9c700"
+#define BOTAN_VC_REVISION "git:01af88c039fcfaedc418b1af4d6d3a139674e591"
 
 
 /* NOLINTEND(*-macro-usage) */
+
+#endif
+#ifndef BOTAN_WORKFACTOR_H_
+#define BOTAN_WORKFACTOR_H_
+
 
 namespace Botan {
 
@@ -12783,6 +14713,11 @@ size_t ecp_work_factor(size_t prime_group_size);
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_X509_CERT_CACHE_H_
+#define BOTAN_X509_CERT_CACHE_H_
+
+
 
 namespace Botan {
 
@@ -12796,7 +14731,7 @@ class HashFunction;
 * be parsed each time. The cache deduplicates these by keying on the
 * SHA-256 hash of the DER encoding.
 */
-class X509_Certificate_Cache final {
+class BOTAN_TEST_API X509_Certificate_Cache final {
    public:
       /**
       * @param max_entries maximum number of certificates to cache.
@@ -12852,6 +14787,11 @@ class X509_Certificate_Cache final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_UTILS_H_
+#define BOTAN_X509_UTILS_H_
+
 
 namespace Botan {
 
@@ -12912,23 +14852,18 @@ BOTAN_TEST_API
 bool wildcard_intersects_excluded_dns_subtree(std::string_view pattern, std::string_view constraint);
 
 }  // namespace Botan
+
+#endif
 /*
-* (C) 1999-2010,2015,2017,2018,2020 Jack Lloyd
+* (C) 1999-2010,2015,2017,2018,2020,2026 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
 
 
+#include <concepts>
 
 #if defined(BOTAN_HAS_CPUID)
-#endif
-
-#if defined(BOTAN_HAS_AES_POWER8) || defined(BOTAN_HAS_AES_ARMV8) || defined(BOTAN_HAS_AES_NI)
-   #define BOTAN_HAS_HW_AES_SUPPORT
-#endif
-
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
-   #include <bit>
 #endif
 
 namespace Botan {
@@ -12943,15 +14878,10 @@ namespace Botan {
 *   use the vperm technique published by Mike Hamburg at CHES 2009.
 *
 * - If no hardware or SIMD support, fall back to a constant time bitsliced
-*   implementation. This uses 32-bit words resulting in 2 blocks being processed
-*   in parallel. Moving to 4 blocks (with 64-bit words) would approximately
-*   double performance on 64-bit CPUs. Likewise moving to 128 bit SIMD would
-*   again approximately double performance vs 64-bit. However the assumption is
-*   that most 64-bit CPUs either have hardware AES or SIMD shuffle support and
-*   that the majority of users falling back to this code will be 32-bit cores.
-*   If this assumption proves to be unsound, the bitsliced code can easily be
-*   extended to operate on either 32 or 64 bit words depending on the native
-*   wordsize of the target processor.
+*   implementation. This uses the native word size: 32-bit words process 2
+*   blocks in parallel, 64-bit words process 4 blocks. Each 64-bit word is
+*   treated as two independent 32-bit halves (one pair of blocks each), so
+*   the bitsliced layout within each half is identical to the 32-bit case.
 *
 * Useful references
 *
@@ -12975,6 +14905,48 @@ namespace Botan {
 namespace {
 
 /*
+* The word type used for bitsliced AES operations.
+*
+* On 64-bit platforms each word holds two independent 32-bit halves,
+* each encoding one pair of AES blocks, for 4 blocks total.
+* On 32-bit platforms each word encodes one pair of blocks (2 total).
+*/
+using aes_bs_word = word;
+static_assert(std::same_as<aes_bs_word, uint32_t> || std::same_as<aes_bs_word, uint64_t>);
+
+constexpr size_t AES_BITSLICED_BLOCKS = 8 * sizeof(aes_bs_word) / 16;
+
+/**
+* Replicate a 32-bit pattern into each 32-bit half of a wider word
+*/
+template <std::unsigned_integral W>
+constexpr inline W rep32(uint32_t x) {
+   if constexpr(std::same_as<W, uint32_t>) {
+      return x;
+   } else {
+      return (static_cast<W>(x) << 32) | x;
+   }
+}
+
+/**
+* Rotate right within each 32-bit half of a word.
+*
+* For 32-bit words this is a plain rotation. For 64-bit words each
+* 32-bit half is rotated independently, which preserves the invariant
+* that the two halves represent separate block-pairs.
+*/
+template <size_t N, std::unsigned_integral W>
+BOTAN_FORCE_INLINE constexpr W column_rotr(W x) {
+   if constexpr(std::same_as<W, uint32_t>) {
+      return rotr<N>(x);
+   } else {
+      static_assert(N > 0 && N < 32);
+      constexpr W mask = rep32<W>(0xFFFFFFFFU >> N);
+      return ((x >> N) & mask) | ((x << (32 - N)) & ~mask);
+   }
+}
+
+/*
 This is an AES sbox circuit which can execute in bitsliced mode up to 32x in
 parallel.
 
@@ -12996,129 +14968,130 @@ like MUX, NOR, NAND, etc and so in practice in bitsliced software, its size is
 actually a bit larger than this circuit, as few CPUs have such instructions and
 otherwise they must be emulated using a sequence of available bit operations.
 */
-void AES_SBOX(uint32_t V[8]) {
-   const uint32_t U0 = V[0];
-   const uint32_t U1 = V[1];
-   const uint32_t U2 = V[2];
-   const uint32_t U3 = V[3];
-   const uint32_t U4 = V[4];
-   const uint32_t U5 = V[5];
-   const uint32_t U6 = V[6];
-   const uint32_t U7 = V[7];
+template <std::unsigned_integral W>
+void AES_SBOX(W V[8]) {
+   const W U0 = V[0];
+   const W U1 = V[1];
+   const W U2 = V[2];
+   const W U3 = V[3];
+   const W U4 = V[4];
+   const W U5 = V[5];
+   const W U6 = V[6];
+   const W U7 = V[7];
 
-   const uint32_t y14 = U3 ^ U5;
-   const uint32_t y13 = U0 ^ U6;
-   const uint32_t y9 = U0 ^ U3;
-   const uint32_t y8 = U0 ^ U5;
-   const uint32_t t0 = U1 ^ U2;
-   const uint32_t y1 = t0 ^ U7;
-   const uint32_t y4 = y1 ^ U3;
-   const uint32_t y12 = y13 ^ y14;
-   const uint32_t y2 = y1 ^ U0;
-   const uint32_t y5 = y1 ^ U6;
-   const uint32_t y3 = y5 ^ y8;
-   const uint32_t t1 = U4 ^ y12;
-   const uint32_t y15 = t1 ^ U5;
-   const uint32_t y20 = t1 ^ U1;
-   const uint32_t y6 = y15 ^ U7;
-   const uint32_t y10 = y15 ^ t0;
-   const uint32_t y11 = y20 ^ y9;
-   const uint32_t y7 = U7 ^ y11;
-   const uint32_t y17 = y10 ^ y11;
-   const uint32_t y19 = y10 ^ y8;
-   const uint32_t y16 = t0 ^ y11;
-   const uint32_t y21 = y13 ^ y16;
-   const uint32_t y18 = U0 ^ y16;
-   const uint32_t t2 = y12 & y15;
-   const uint32_t t3 = y3 & y6;
-   const uint32_t t4 = t3 ^ t2;
-   const uint32_t t5 = y4 & U7;
-   const uint32_t t6 = t5 ^ t2;
-   const uint32_t t7 = y13 & y16;
-   const uint32_t t8 = y5 & y1;
-   const uint32_t t9 = t8 ^ t7;
-   const uint32_t t10 = y2 & y7;
-   const uint32_t t11 = t10 ^ t7;
-   const uint32_t t12 = y9 & y11;
-   const uint32_t t13 = y14 & y17;
-   const uint32_t t14 = t13 ^ t12;
-   const uint32_t t15 = y8 & y10;
-   const uint32_t t16 = t15 ^ t12;
-   const uint32_t t17 = t4 ^ y20;
-   const uint32_t t18 = t6 ^ t16;
-   const uint32_t t19 = t9 ^ t14;
-   const uint32_t t20 = t11 ^ t16;
-   const uint32_t t21 = t17 ^ t14;
-   const uint32_t t22 = t18 ^ y19;
-   const uint32_t t23 = t19 ^ y21;
-   const uint32_t t24 = t20 ^ y18;
-   const uint32_t t25 = t21 ^ t22;
-   const uint32_t t26 = t21 & t23;
-   const uint32_t t27 = t24 ^ t26;
-   const uint32_t t28 = t25 & t27;
-   const uint32_t t29 = t28 ^ t22;
-   const uint32_t t30 = t23 ^ t24;
-   const uint32_t t31 = t22 ^ t26;
-   const uint32_t t32 = t31 & t30;
-   const uint32_t t33 = t32 ^ t24;
-   const uint32_t t34 = t23 ^ t33;
-   const uint32_t t35 = t27 ^ t33;
-   const uint32_t t36 = t24 & t35;
-   const uint32_t t37 = t36 ^ t34;
-   const uint32_t t38 = t27 ^ t36;
-   const uint32_t t39 = t29 & t38;
-   const uint32_t t40 = t25 ^ t39;
-   const uint32_t t41 = t40 ^ t37;
-   const uint32_t t42 = t29 ^ t33;
-   const uint32_t t43 = t29 ^ t40;
-   const uint32_t t44 = t33 ^ t37;
-   const uint32_t t45 = t42 ^ t41;
-   const uint32_t z0 = t44 & y15;
-   const uint32_t z1 = t37 & y6;
-   const uint32_t z2 = t33 & U7;
-   const uint32_t z3 = t43 & y16;
-   const uint32_t z4 = t40 & y1;
-   const uint32_t z5 = t29 & y7;
-   const uint32_t z6 = t42 & y11;
-   const uint32_t z7 = t45 & y17;
-   const uint32_t z8 = t41 & y10;
-   const uint32_t z9 = t44 & y12;
-   const uint32_t z10 = t37 & y3;
-   const uint32_t z11 = t33 & y4;
-   const uint32_t z12 = t43 & y13;
-   const uint32_t z13 = t40 & y5;
-   const uint32_t z14 = t29 & y2;
-   const uint32_t z15 = t42 & y9;
-   const uint32_t z16 = t45 & y14;
-   const uint32_t z17 = t41 & y8;
-   const uint32_t tc1 = z15 ^ z16;
-   const uint32_t tc2 = z10 ^ tc1;
-   const uint32_t tc3 = z9 ^ tc2;
-   const uint32_t tc4 = z0 ^ z2;
-   const uint32_t tc5 = z1 ^ z0;
-   const uint32_t tc6 = z3 ^ z4;
-   const uint32_t tc7 = z12 ^ tc4;
-   const uint32_t tc8 = z7 ^ tc6;
-   const uint32_t tc9 = z8 ^ tc7;
-   const uint32_t tc10 = tc8 ^ tc9;
-   const uint32_t tc11 = tc6 ^ tc5;
-   const uint32_t tc12 = z3 ^ z5;
-   const uint32_t tc13 = z13 ^ tc1;
-   const uint32_t tc14 = tc4 ^ tc12;
-   const uint32_t S3 = tc3 ^ tc11;
-   const uint32_t tc16 = z6 ^ tc8;
-   const uint32_t tc17 = z14 ^ tc10;
-   const uint32_t tc18 = ~tc13 ^ tc14;
-   const uint32_t S7 = z12 ^ tc18;
-   const uint32_t tc20 = z15 ^ tc16;
-   const uint32_t tc21 = tc2 ^ z11;
-   const uint32_t S0 = tc3 ^ tc16;
-   const uint32_t S6 = tc10 ^ tc18;
-   const uint32_t S4 = tc14 ^ S3;
-   const uint32_t S1 = ~(S3 ^ tc16);
-   const uint32_t tc26 = tc17 ^ tc20;
-   const uint32_t S2 = ~(tc26 ^ z17);
-   const uint32_t S5 = tc21 ^ tc17;
+   const W y14 = U3 ^ U5;
+   const W y13 = U0 ^ U6;
+   const W y9 = U0 ^ U3;
+   const W y8 = U0 ^ U5;
+   const W t0 = U1 ^ U2;
+   const W y1 = t0 ^ U7;
+   const W y4 = y1 ^ U3;
+   const W y12 = y13 ^ y14;
+   const W y2 = y1 ^ U0;
+   const W y5 = y1 ^ U6;
+   const W y3 = y5 ^ y8;
+   const W t1 = U4 ^ y12;
+   const W y15 = t1 ^ U5;
+   const W y20 = t1 ^ U1;
+   const W y6 = y15 ^ U7;
+   const W y10 = y15 ^ t0;
+   const W y11 = y20 ^ y9;
+   const W y7 = U7 ^ y11;
+   const W y17 = y10 ^ y11;
+   const W y19 = y10 ^ y8;
+   const W y16 = t0 ^ y11;
+   const W y21 = y13 ^ y16;
+   const W y18 = U0 ^ y16;
+   const W t2 = y12 & y15;
+   const W t3 = y3 & y6;
+   const W t4 = t3 ^ t2;
+   const W t5 = y4 & U7;
+   const W t6 = t5 ^ t2;
+   const W t7 = y13 & y16;
+   const W t8 = y5 & y1;
+   const W t9 = t8 ^ t7;
+   const W t10 = y2 & y7;
+   const W t11 = t10 ^ t7;
+   const W t12 = y9 & y11;
+   const W t13 = y14 & y17;
+   const W t14 = t13 ^ t12;
+   const W t15 = y8 & y10;
+   const W t16 = t15 ^ t12;
+   const W t17 = t4 ^ y20;
+   const W t18 = t6 ^ t16;
+   const W t19 = t9 ^ t14;
+   const W t20 = t11 ^ t16;
+   const W t21 = t17 ^ t14;
+   const W t22 = t18 ^ y19;
+   const W t23 = t19 ^ y21;
+   const W t24 = t20 ^ y18;
+   const W t25 = t21 ^ t22;
+   const W t26 = t21 & t23;
+   const W t27 = t24 ^ t26;
+   const W t28 = t25 & t27;
+   const W t29 = t28 ^ t22;
+   const W t30 = t23 ^ t24;
+   const W t31 = t22 ^ t26;
+   const W t32 = t31 & t30;
+   const W t33 = t32 ^ t24;
+   const W t34 = t23 ^ t33;
+   const W t35 = t27 ^ t33;
+   const W t36 = t24 & t35;
+   const W t37 = t36 ^ t34;
+   const W t38 = t27 ^ t36;
+   const W t39 = t29 & t38;
+   const W t40 = t25 ^ t39;
+   const W t41 = t40 ^ t37;
+   const W t42 = t29 ^ t33;
+   const W t43 = t29 ^ t40;
+   const W t44 = t33 ^ t37;
+   const W t45 = t42 ^ t41;
+   const W z0 = t44 & y15;
+   const W z1 = t37 & y6;
+   const W z2 = t33 & U7;
+   const W z3 = t43 & y16;
+   const W z4 = t40 & y1;
+   const W z5 = t29 & y7;
+   const W z6 = t42 & y11;
+   const W z7 = t45 & y17;
+   const W z8 = t41 & y10;
+   const W z9 = t44 & y12;
+   const W z10 = t37 & y3;
+   const W z11 = t33 & y4;
+   const W z12 = t43 & y13;
+   const W z13 = t40 & y5;
+   const W z14 = t29 & y2;
+   const W z15 = t42 & y9;
+   const W z16 = t45 & y14;
+   const W z17 = t41 & y8;
+   const W tc1 = z15 ^ z16;
+   const W tc2 = z10 ^ tc1;
+   const W tc3 = z9 ^ tc2;
+   const W tc4 = z0 ^ z2;
+   const W tc5 = z1 ^ z0;
+   const W tc6 = z3 ^ z4;
+   const W tc7 = z12 ^ tc4;
+   const W tc8 = z7 ^ tc6;
+   const W tc9 = z8 ^ tc7;
+   const W tc10 = tc8 ^ tc9;
+   const W tc11 = tc6 ^ tc5;
+   const W tc12 = z3 ^ z5;
+   const W tc13 = z13 ^ tc1;
+   const W tc14 = tc4 ^ tc12;
+   const W S3 = tc3 ^ tc11;
+   const W tc16 = z6 ^ tc8;
+   const W tc17 = z14 ^ tc10;
+   const W tc18 = ~tc13 ^ tc14;
+   const W S7 = z12 ^ tc18;
+   const W tc20 = z15 ^ tc16;
+   const W tc21 = tc2 ^ z11;
+   const W S0 = tc3 ^ tc16;
+   const W S6 = tc10 ^ tc18;
+   const W S4 = tc14 ^ S3;
+   const W S1 = ~(S3 ^ tc16);
+   const W tc26 = tc17 ^ tc20;
+   const W S2 = ~(tc26 ^ z17);
+   const W S5 = tc21 ^ tc17;
 
    V[0] = S0;
    V[1] = S1;
@@ -13135,137 +15108,138 @@ A circuit for inverse AES Sbox of size 121 and depth 21 from
 http://www.cs.yale.edu/homes/peralta/CircuitStuff/CMT.html
 http://www.cs.yale.edu/homes/peralta/CircuitStuff/Sinv.txt
 */
-void AES_INV_SBOX(uint32_t V[8]) {
-   const uint32_t U0 = V[0];
-   const uint32_t U1 = V[1];
-   const uint32_t U2 = V[2];
-   const uint32_t U3 = V[3];
-   const uint32_t U4 = V[4];
-   const uint32_t U5 = V[5];
-   const uint32_t U6 = V[6];
-   const uint32_t U7 = V[7];
+template <std::unsigned_integral W>
+void AES_INV_SBOX(W V[8]) {
+   const W U0 = V[0];
+   const W U1 = V[1];
+   const W U2 = V[2];
+   const W U3 = V[3];
+   const W U4 = V[4];
+   const W U5 = V[5];
+   const W U6 = V[6];
+   const W U7 = V[7];
 
-   const uint32_t Y0 = U0 ^ U3;
-   const uint32_t Y2 = ~(U1 ^ U3);
-   const uint32_t Y4 = U0 ^ Y2;
-   const uint32_t RTL0 = U6 ^ U7;
-   const uint32_t Y1 = Y2 ^ RTL0;
-   const uint32_t Y7 = ~(U2 ^ Y1);
-   const uint32_t RTL1 = U3 ^ U4;
-   const uint32_t Y6 = ~(U7 ^ RTL1);
-   const uint32_t Y3 = Y1 ^ RTL1;
-   const uint32_t RTL2 = ~(U0 ^ U2);
-   const uint32_t Y5 = U5 ^ RTL2;
-   const uint32_t sa1 = Y0 ^ Y2;
-   const uint32_t sa0 = Y1 ^ Y3;
-   const uint32_t sb1 = Y4 ^ Y6;
-   const uint32_t sb0 = Y5 ^ Y7;
-   const uint32_t ah = Y0 ^ Y1;
-   const uint32_t al = Y2 ^ Y3;
-   const uint32_t aa = sa0 ^ sa1;
-   const uint32_t bh = Y4 ^ Y5;
-   const uint32_t bl = Y6 ^ Y7;
-   const uint32_t bb = sb0 ^ sb1;
-   const uint32_t ab20 = sa0 ^ sb0;
-   const uint32_t ab22 = al ^ bl;
-   const uint32_t ab23 = Y3 ^ Y7;
-   const uint32_t ab21 = sa1 ^ sb1;
-   const uint32_t abcd1 = ah & bh;
-   const uint32_t rr1 = Y0 & Y4;
-   const uint32_t ph11 = ab20 ^ abcd1;
-   const uint32_t t01 = Y1 & Y5;
-   const uint32_t ph01 = t01 ^ abcd1;
-   const uint32_t abcd2 = al & bl;
-   const uint32_t r1 = Y2 & Y6;
-   const uint32_t pl11 = ab22 ^ abcd2;
-   const uint32_t r2 = Y3 & Y7;
-   const uint32_t pl01 = r2 ^ abcd2;
-   const uint32_t r3 = sa0 & sb0;
-   const uint32_t vr1 = aa & bb;
-   const uint32_t pr1 = vr1 ^ r3;
-   const uint32_t wr1 = sa1 & sb1;
-   const uint32_t qr1 = wr1 ^ r3;
-   const uint32_t ab0 = ph11 ^ rr1;
-   const uint32_t ab1 = ph01 ^ ab21;
-   const uint32_t ab2 = pl11 ^ r1;
-   const uint32_t ab3 = pl01 ^ qr1;
-   const uint32_t cp1 = ab0 ^ pr1;
-   const uint32_t cp2 = ab1 ^ qr1;
-   const uint32_t cp3 = ab2 ^ pr1;
-   const uint32_t cp4 = ab3 ^ ab23;
-   const uint32_t tinv1 = cp3 ^ cp4;
-   const uint32_t tinv2 = cp3 & cp1;
-   const uint32_t tinv3 = cp2 ^ tinv2;
-   const uint32_t tinv4 = cp1 ^ cp2;
-   const uint32_t tinv5 = cp4 ^ tinv2;
-   const uint32_t tinv6 = tinv5 & tinv4;
-   const uint32_t tinv7 = tinv3 & tinv1;
-   const uint32_t d2 = cp4 ^ tinv7;
-   const uint32_t d0 = cp2 ^ tinv6;
-   const uint32_t tinv8 = cp1 & cp4;
-   const uint32_t tinv9 = tinv4 & tinv8;
-   const uint32_t tinv10 = tinv4 ^ tinv2;
-   const uint32_t d1 = tinv9 ^ tinv10;
-   const uint32_t tinv11 = cp2 & cp3;
-   const uint32_t tinv12 = tinv1 & tinv11;
-   const uint32_t tinv13 = tinv1 ^ tinv2;
-   const uint32_t d3 = tinv12 ^ tinv13;
-   const uint32_t sd1 = d1 ^ d3;
-   const uint32_t sd0 = d0 ^ d2;
-   const uint32_t dl = d0 ^ d1;  // NOLINT(misc-confusable-identifiers)
-   const uint32_t dh = d2 ^ d3;
-   const uint32_t dd = sd0 ^ sd1;
-   const uint32_t abcd3 = dh & bh;
-   const uint32_t rr2 = d3 & Y4;
-   const uint32_t t02 = d2 & Y5;
-   const uint32_t abcd4 = dl & bl;
-   const uint32_t r4 = d1 & Y6;
-   const uint32_t r5 = d0 & Y7;
-   const uint32_t r6 = sd0 & sb0;
-   const uint32_t vr2 = dd & bb;
-   const uint32_t wr2 = sd1 & sb1;
-   const uint32_t abcd5 = dh & ah;
-   const uint32_t r7 = d3 & Y0;
-   const uint32_t r8 = d2 & Y1;
-   const uint32_t abcd6 = dl & al;
-   const uint32_t r9 = d1 & Y2;
-   const uint32_t r10 = d0 & Y3;
-   const uint32_t r11 = sd0 & sa0;
-   const uint32_t vr3 = dd & aa;
-   const uint32_t wr3 = sd1 & sa1;
-   const uint32_t ph12 = rr2 ^ abcd3;
-   const uint32_t ph02 = t02 ^ abcd3;
-   const uint32_t pl12 = r4 ^ abcd4;
-   const uint32_t pl02 = r5 ^ abcd4;
-   const uint32_t pr2 = vr2 ^ r6;
-   const uint32_t qr2 = wr2 ^ r6;
-   const uint32_t p0 = ph12 ^ pr2;
-   const uint32_t p1 = ph02 ^ qr2;
-   const uint32_t p2 = pl12 ^ pr2;
-   const uint32_t p3 = pl02 ^ qr2;
-   const uint32_t ph13 = r7 ^ abcd5;
-   const uint32_t ph03 = r8 ^ abcd5;
-   const uint32_t pl13 = r9 ^ abcd6;
-   const uint32_t pl03 = r10 ^ abcd6;
-   const uint32_t pr3 = vr3 ^ r11;
-   const uint32_t qr3 = wr3 ^ r11;
-   const uint32_t p4 = ph13 ^ pr3;
-   const uint32_t S7 = ph03 ^ qr3;
-   const uint32_t p6 = pl13 ^ pr3;
-   const uint32_t p7 = pl03 ^ qr3;
-   const uint32_t S3 = p1 ^ p6;
-   const uint32_t S6 = p2 ^ p6;
-   const uint32_t S0 = p3 ^ p6;
-   const uint32_t X11 = p0 ^ p2;
-   const uint32_t S5 = S0 ^ X11;
-   const uint32_t X13 = p4 ^ p7;
-   const uint32_t X14 = X11 ^ X13;
-   const uint32_t S1 = S3 ^ X14;
-   const uint32_t X16 = p1 ^ S7;
-   const uint32_t S2 = X14 ^ X16;
-   const uint32_t X18 = p0 ^ p4;
-   const uint32_t X19 = S5 ^ X16;
-   const uint32_t S4 = X18 ^ X19;
+   const W Y0 = U0 ^ U3;
+   const W Y2 = ~(U1 ^ U3);
+   const W Y4 = U0 ^ Y2;
+   const W RTL0 = U6 ^ U7;
+   const W Y1 = Y2 ^ RTL0;
+   const W Y7 = ~(U2 ^ Y1);
+   const W RTL1 = U3 ^ U4;
+   const W Y6 = ~(U7 ^ RTL1);
+   const W Y3 = Y1 ^ RTL1;
+   const W RTL2 = ~(U0 ^ U2);
+   const W Y5 = U5 ^ RTL2;
+   const W sa1 = Y0 ^ Y2;
+   const W sa0 = Y1 ^ Y3;
+   const W sb1 = Y4 ^ Y6;
+   const W sb0 = Y5 ^ Y7;
+   const W ah = Y0 ^ Y1;
+   const W al = Y2 ^ Y3;
+   const W aa = sa0 ^ sa1;
+   const W bh = Y4 ^ Y5;
+   const W bl = Y6 ^ Y7;
+   const W bb = sb0 ^ sb1;
+   const W ab20 = sa0 ^ sb0;
+   const W ab22 = al ^ bl;
+   const W ab23 = Y3 ^ Y7;
+   const W ab21 = sa1 ^ sb1;
+   const W abcd1 = ah & bh;
+   const W rr1 = Y0 & Y4;
+   const W ph11 = ab20 ^ abcd1;
+   const W t01 = Y1 & Y5;
+   const W ph01 = t01 ^ abcd1;
+   const W abcd2 = al & bl;
+   const W r1 = Y2 & Y6;
+   const W pl11 = ab22 ^ abcd2;
+   const W r2 = Y3 & Y7;
+   const W pl01 = r2 ^ abcd2;
+   const W r3 = sa0 & sb0;
+   const W vr1 = aa & bb;
+   const W pr1 = vr1 ^ r3;
+   const W wr1 = sa1 & sb1;
+   const W qr1 = wr1 ^ r3;
+   const W ab0 = ph11 ^ rr1;
+   const W ab1 = ph01 ^ ab21;
+   const W ab2 = pl11 ^ r1;
+   const W ab3 = pl01 ^ qr1;
+   const W cp1 = ab0 ^ pr1;
+   const W cp2 = ab1 ^ qr1;
+   const W cp3 = ab2 ^ pr1;
+   const W cp4 = ab3 ^ ab23;
+   const W tinv1 = cp3 ^ cp4;
+   const W tinv2 = cp3 & cp1;
+   const W tinv3 = cp2 ^ tinv2;
+   const W tinv4 = cp1 ^ cp2;
+   const W tinv5 = cp4 ^ tinv2;
+   const W tinv6 = tinv5 & tinv4;
+   const W tinv7 = tinv3 & tinv1;
+   const W d2 = cp4 ^ tinv7;
+   const W d0 = cp2 ^ tinv6;
+   const W tinv8 = cp1 & cp4;
+   const W tinv9 = tinv4 & tinv8;
+   const W tinv10 = tinv4 ^ tinv2;
+   const W d1 = tinv9 ^ tinv10;
+   const W tinv11 = cp2 & cp3;
+   const W tinv12 = tinv1 & tinv11;
+   const W tinv13 = tinv1 ^ tinv2;
+   const W d3 = tinv12 ^ tinv13;
+   const W sd1 = d1 ^ d3;
+   const W sd0 = d0 ^ d2;
+   const W dl = d0 ^ d1;  // NOLINT(misc-confusable-identifiers)
+   const W dh = d2 ^ d3;
+   const W dd = sd0 ^ sd1;
+   const W abcd3 = dh & bh;
+   const W rr2 = d3 & Y4;
+   const W t02 = d2 & Y5;
+   const W abcd4 = dl & bl;
+   const W r4 = d1 & Y6;
+   const W r5 = d0 & Y7;
+   const W r6 = sd0 & sb0;
+   const W vr2 = dd & bb;
+   const W wr2 = sd1 & sb1;
+   const W abcd5 = dh & ah;
+   const W r7 = d3 & Y0;
+   const W r8 = d2 & Y1;
+   const W abcd6 = dl & al;
+   const W r9 = d1 & Y2;
+   const W r10 = d0 & Y3;
+   const W r11 = sd0 & sa0;
+   const W vr3 = dd & aa;
+   const W wr3 = sd1 & sa1;
+   const W ph12 = rr2 ^ abcd3;
+   const W ph02 = t02 ^ abcd3;
+   const W pl12 = r4 ^ abcd4;
+   const W pl02 = r5 ^ abcd4;
+   const W pr2 = vr2 ^ r6;
+   const W qr2 = wr2 ^ r6;
+   const W p0 = ph12 ^ pr2;
+   const W p1 = ph02 ^ qr2;
+   const W p2 = pl12 ^ pr2;
+   const W p3 = pl02 ^ qr2;
+   const W ph13 = r7 ^ abcd5;
+   const W ph03 = r8 ^ abcd5;
+   const W pl13 = r9 ^ abcd6;
+   const W pl03 = r10 ^ abcd6;
+   const W pr3 = vr3 ^ r11;
+   const W qr3 = wr3 ^ r11;
+   const W p4 = ph13 ^ pr3;
+   const W S7 = ph03 ^ qr3;
+   const W p6 = pl13 ^ pr3;
+   const W p7 = pl03 ^ qr3;
+   const W S3 = p1 ^ p6;
+   const W S6 = p2 ^ p6;
+   const W S0 = p3 ^ p6;
+   const W X11 = p0 ^ p2;
+   const W S5 = S0 ^ X11;
+   const W X13 = p4 ^ p7;
+   const W X14 = X11 ^ X13;
+   const W S1 = S3 ^ X14;
+   const W X16 = p1 ^ S7;
+   const W S2 = X14 ^ X16;
+   const W X18 = p0 ^ p4;
+   const W X19 = S5 ^ X16;
+   const W S4 = X18 ^ X19;
 
    V[0] = S0;
    V[1] = S1;
@@ -13277,93 +15251,77 @@ void AES_INV_SBOX(uint32_t V[8]) {
    V[7] = S7;
 }
 
-inline void bit_transpose(uint32_t B[8]) {
-   swap_bits<uint32_t>(B[1], B[0], 0x55555555, 1);
-   swap_bits<uint32_t>(B[3], B[2], 0x55555555, 1);
-   swap_bits<uint32_t>(B[5], B[4], 0x55555555, 1);
-   swap_bits<uint32_t>(B[7], B[6], 0x55555555, 1);
+template <std::unsigned_integral W>
+inline void bit_transpose(W B[8]) {
+   swap_bits<W>(B[1], B[0], rep32<W>(0x55555555), 1);
+   swap_bits<W>(B[3], B[2], rep32<W>(0x55555555), 1);
+   swap_bits<W>(B[5], B[4], rep32<W>(0x55555555), 1);
+   swap_bits<W>(B[7], B[6], rep32<W>(0x55555555), 1);
 
-   swap_bits<uint32_t>(B[2], B[0], 0x33333333, 2);
-   swap_bits<uint32_t>(B[3], B[1], 0x33333333, 2);
-   swap_bits<uint32_t>(B[6], B[4], 0x33333333, 2);
-   swap_bits<uint32_t>(B[7], B[5], 0x33333333, 2);
+   swap_bits<W>(B[2], B[0], rep32<W>(0x33333333), 2);
+   swap_bits<W>(B[3], B[1], rep32<W>(0x33333333), 2);
+   swap_bits<W>(B[6], B[4], rep32<W>(0x33333333), 2);
+   swap_bits<W>(B[7], B[5], rep32<W>(0x33333333), 2);
 
-   swap_bits<uint32_t>(B[4], B[0], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[5], B[1], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[6], B[2], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[7], B[3], 0x0F0F0F0F, 4);
+   swap_bits<W>(B[4], B[0], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[5], B[1], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[6], B[2], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[7], B[3], rep32<W>(0x0F0F0F0F), 4);
 }
 
-inline void ks_expand(uint32_t B[8], const uint32_t K[], size_t r) {
+template <std::unsigned_integral W>
+inline void ks_expand(W B[8], const uint32_t K[], size_t r) {
    /*
    This is bit_transpose of K[r..r+4] || K[r..r+4], we can save some computation
    due to knowing the first and second halves are the same data.
+
+   For 64-bit words each key word is replicated into both 32-bit halves
+   so that the same round key applies to all block-pairs.
    */
    for(size_t i = 0; i != 4; ++i) {
-      B[i] = K[r + i];
+      B[i] = rep32<W>(K[r + i]);
    }
 
-   swap_bits<uint32_t>(B[1], B[0], 0x55555555, 1);
-   swap_bits<uint32_t>(B[3], B[2], 0x55555555, 1);
+   swap_bits<W>(B[1], B[0], rep32<W>(0x55555555), 1);
+   swap_bits<W>(B[3], B[2], rep32<W>(0x55555555), 1);
 
-   swap_bits<uint32_t>(B[2], B[0], 0x33333333, 2);
-   swap_bits<uint32_t>(B[3], B[1], 0x33333333, 2);
+   swap_bits<W>(B[2], B[0], rep32<W>(0x33333333), 2);
+   swap_bits<W>(B[3], B[1], rep32<W>(0x33333333), 2);
 
    B[4] = B[0];
    B[5] = B[1];
    B[6] = B[2];
    B[7] = B[3];
 
-   swap_bits<uint32_t>(B[4], B[0], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[5], B[1], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[6], B[2], 0x0F0F0F0F, 4);
-   swap_bits<uint32_t>(B[7], B[3], 0x0F0F0F0F, 4);
+   swap_bits<W>(B[4], B[0], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[5], B[1], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[6], B[2], rep32<W>(0x0F0F0F0F), 4);
+   swap_bits<W>(B[7], B[3], rep32<W>(0x0F0F0F0F), 4);
 }
 
-inline void shift_rows(uint32_t B[8]) {
+template <std::unsigned_integral W>
+inline void shift_rows(W B[8]) {
    // 3 0 1 2 7 4 5 6 10 11 8 9 14 15 12 13 17 18 19 16 21 22 23 20 24 25 26 27 28 29 30 31
-   if constexpr(HasNative64BitRegisters) {
-      for(size_t i = 0; i != 8; i += 2) {
-         uint64_t x = (static_cast<uint64_t>(B[i]) << 32) | B[i + 1];
-         x = bit_permute_step<uint64_t>(x, 0x0022331100223311, 2);
-         x = bit_permute_step<uint64_t>(x, 0x0055005500550055, 1);
-         B[i] = static_cast<uint32_t>(x >> 32);
-         B[i + 1] = static_cast<uint32_t>(x);
-      }
-   } else {
-      for(size_t i = 0; i != 8; ++i) {
-         uint32_t x = B[i];
-         x = bit_permute_step<uint32_t>(x, 0x00223311, 2);
-         x = bit_permute_step<uint32_t>(x, 0x00550055, 1);
-         B[i] = x;
-      }
+   //
+   // For 64-bit words the replicated masks operate on each 32-bit half independently
+   for(size_t i = 0; i != 8; ++i) {
+      B[i] = bit_permute_step<W>(B[i], rep32<W>(0x00223311), 2);
+      B[i] = bit_permute_step<W>(B[i], rep32<W>(0x00550055), 1);
    }
 }
 
-inline void inv_shift_rows(uint32_t B[8]) {
-   // Inverse of shift_rows, just inverting the steps
-
-   if constexpr(HasNative64BitRegisters) {
-      for(size_t i = 0; i != 8; i += 2) {
-         uint64_t x = (static_cast<uint64_t>(B[i]) << 32) | B[i + 1];
-         x = bit_permute_step<uint64_t>(x, 0x0055005500550055, 1);
-         x = bit_permute_step<uint64_t>(x, 0x0022331100223311, 2);
-         B[i] = static_cast<uint32_t>(x >> 32);
-         B[i + 1] = static_cast<uint32_t>(x);
-      }
-   } else {
-      for(size_t i = 0; i != 8; ++i) {
-         uint32_t x = B[i];
-         x = bit_permute_step<uint32_t>(x, 0x00550055, 1);
-         x = bit_permute_step<uint32_t>(x, 0x00223311, 2);
-         B[i] = x;
-      }
+template <std::unsigned_integral W>
+inline void inv_shift_rows(W B[8]) {
+   for(size_t i = 0; i != 8; ++i) {
+      B[i] = bit_permute_step<W>(B[i], rep32<W>(0x00550055), 1);
+      B[i] = bit_permute_step<W>(B[i], rep32<W>(0x00223311), 2);
    }
 }
 
-inline void mix_columns(uint32_t B[8]) {
+template <std::unsigned_integral W>
+inline void mix_columns(W B[8]) {
    // carry high bits in B[0] to positions in 0x1b == 0b11011
-   const uint32_t X2[8] = {
+   const W X2[8] = {
       B[1],
       B[2],
       B[3],
@@ -13375,12 +15333,13 @@ inline void mix_columns(uint32_t B[8]) {
    };
 
    for(size_t i = 0; i != 8; i++) {
-      const uint32_t X3 = B[i] ^ X2[i];
-      B[i] = X2[i] ^ rotr<8>(B[i]) ^ rotr<16>(B[i]) ^ rotr<24>(X3);
+      const W X3 = B[i] ^ X2[i];
+      B[i] = X2[i] ^ column_rotr<8>(B[i]) ^ column_rotr<16>(B[i]) ^ column_rotr<24>(X3);
    }
 }
 
-void inv_mix_columns(uint32_t B[8]) {
+template <std::unsigned_integral W>
+void inv_mix_columns(W B[8]) {
    /*
    OpenSSL's bsaes implementation credits Jussi Kivilinna with the lovely
    matrix decomposition
@@ -13394,7 +15353,7 @@ void inv_mix_columns(uint32_t B[8]) {
    multiply first by (05,00,04,00) then perform MixColumns to get the equivalent
    of InvMixColumn.
    */
-   const uint32_t X4[8] = {
+   const W X4[8] = {
       B[2],
       B[3],
       B[4] ^ B[0],
@@ -13406,11 +15365,48 @@ void inv_mix_columns(uint32_t B[8]) {
    };
 
    for(size_t i = 0; i != 8; i++) {
-      const uint32_t X5 = X4[i] ^ B[i];
-      B[i] = X5 ^ rotr<16>(X4[i]);
+      const W X5 = X4[i] ^ B[i];
+      B[i] = X5 ^ column_rotr<16>(X4[i]);
    }
 
    mix_columns(B);
+}
+
+/*
+* Load up to AES_BITSLICED_BLOCKS blocks from in[] into the bitsliced state B[8].
+*
+* For 32-bit W this is a direct load.  For 64-bit W the data is loaded
+* as uint32_t words and then packed so that each 64-bit word holds two
+* independent 32-bit halves (one from each block-pair).
+*/
+template <std::unsigned_integral W>
+inline void bs_load(W B[8], const uint8_t in[], size_t n_blocks) {
+   if constexpr(std::same_as<W, uint32_t>) {
+      load_be(B, in, n_blocks * 4);
+   } else {
+      uint32_t T[16] = {0};
+      load_be(T, in, n_blocks * 4);
+      for(size_t i = 0; i != 8; ++i) {
+         B[i] = (static_cast<W>(T[i]) << 32) | T[i + 8];
+      }
+   }
+}
+
+/*
+* Store the bitsliced state B[8] to out[], reversing the packing done by bs_load.
+*/
+template <std::unsigned_integral W>
+inline void bs_store(uint8_t out[], const W B[8], size_t n_blocks) {
+   if constexpr(std::same_as<W, uint32_t>) {
+      copy_out_be(std::span(out, n_blocks * 16), std::span(B, 8));
+   } else {
+      uint32_t T[16];
+      for(size_t i = 0; i != 8; ++i) {
+         T[i] = static_cast<uint32_t>(B[i] >> 32);
+         T[i + 8] = static_cast<uint32_t>(B[i]);
+      }
+      copy_out_be(std::span(out, n_blocks * 16), T);
+   }
 }
 
 /*
@@ -13421,25 +15417,24 @@ void aes_encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks, const secur
 
    const size_t rounds = (EK.size() - 4) / 4;
 
-   uint32_t KS[13 * 8] = {0};  // actual maximum is (rounds - 1) * 8
+   using W = aes_bs_word;
+
+   W KS[13 * 8] = {0};  // actual maximum is (rounds - 1) * 8
    for(size_t i = 0; i < rounds - 1; i += 1) {
       ks_expand(&KS[8 * i], EK.data(), 4 * i + 4);
    }
 
-   const size_t BLOCK_SIZE = 16;
-   const size_t BITSLICED_BLOCKS = 8 * sizeof(uint32_t) / BLOCK_SIZE;
-
    while(blocks > 0) {
-      const size_t this_loop = std::min(blocks, BITSLICED_BLOCKS);
+      const size_t this_loop = std::min(blocks, AES_BITSLICED_BLOCKS);
 
-      uint32_t B[8] = {0};
+      W B[8] = {0};
 
-      load_be(B, in, this_loop * 4);
+      bs_load(B, in, this_loop);
 
       CT::poison(B, 8);
 
       for(size_t i = 0; i != 8; ++i) {
-         B[i] ^= EK[i % 4];
+         B[i] ^= rep32<W>(EK[i % 4]);
       }
 
       bit_transpose(B);
@@ -13460,15 +15455,15 @@ void aes_encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks, const secur
       bit_transpose(B);
 
       for(size_t i = 0; i != 8; ++i) {
-         B[i] ^= EK[4 * rounds + i % 4];
+         B[i] ^= rep32<W>(EK[4 * rounds + i % 4]);
       }
 
       CT::unpoison(B, 8);
 
-      copy_out_be(std::span(out, this_loop * 4 * sizeof(uint32_t)), B);
+      bs_store(out, B, this_loop);
 
-      in += this_loop * BLOCK_SIZE;
-      out += this_loop * BLOCK_SIZE;
+      in += this_loop * 16;
+      out += this_loop * 16;
       blocks -= this_loop;
    }
 }
@@ -13481,25 +15476,24 @@ void aes_decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks, const secur
 
    const size_t rounds = (DK.size() - 4) / 4;
 
-   uint32_t KS[13 * 8] = {0};  // actual maximum is (rounds - 1) * 8
+   using W = aes_bs_word;
+
+   W KS[13 * 8] = {0};  // actual maximum is (rounds - 1) * 8
    for(size_t i = 0; i < rounds - 1; i += 1) {
       ks_expand(&KS[8 * i], DK.data(), 4 * i + 4);
    }
 
-   const size_t BLOCK_SIZE = 16;
-   const size_t BITSLICED_BLOCKS = 8 * sizeof(uint32_t) / BLOCK_SIZE;
-
    while(blocks > 0) {
-      const size_t this_loop = std::min(blocks, BITSLICED_BLOCKS);
+      const size_t this_loop = std::min(blocks, AES_BITSLICED_BLOCKS);
 
-      uint32_t B[8] = {0};
+      W B[8] = {0};
 
-      load_be(B, in, this_loop * 4);
+      bs_load(B, in, this_loop);
 
       CT::poison(B, 8);
 
       for(size_t i = 0; i != 8; ++i) {
-         B[i] ^= DK[i % 4];
+         B[i] ^= rep32<W>(DK[i % 4]);
       }
 
       bit_transpose(B);
@@ -13520,15 +15514,15 @@ void aes_decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks, const secur
       bit_transpose(B);
 
       for(size_t i = 0; i != 8; ++i) {
-         B[i] ^= DK[4 * rounds + i % 4];
+         B[i] ^= rep32<W>(DK[4 * rounds + i % 4]);
       }
 
       CT::unpoison(B, 8);
 
-      copy_out_be(std::span(out, this_loop * 4 * sizeof(uint32_t)), B);
+      bs_store(out, B, this_loop);
 
-      in += this_loop * BLOCK_SIZE;
-      out += this_loop * BLOCK_SIZE;
+      in += this_loop * 16;
+      out += this_loop * 16;
       blocks -= this_loop;
    }
 }
@@ -13561,7 +15555,7 @@ void InvMixColumn_x4(uint32_t x[4]) {
 }
 
 uint32_t SE_word(uint32_t x) {
-   uint32_t I[8] = {0};
+   aes_bs_word I[8] = {0};
 
    for(size_t i = 0; i != 8; ++i) {
       I[i] = (x >> (7 - i)) & 0x01010101;
@@ -13572,17 +15566,13 @@ uint32_t SE_word(uint32_t x) {
    x = 0;
 
    for(size_t i = 0; i != 8; ++i) {
-      x |= ((I[i] & 0x01010101) << (7 - i));
+      x |= static_cast<uint32_t>((I[i] & 0x01010101) << (7 - i));
    }
 
    return x;
 }
 
-void aes_key_schedule(const uint8_t key[],
-                      size_t length,
-                      secure_vector<uint32_t>& EK,
-                      secure_vector<uint32_t>& DK,
-                      bool bswap_keys = false) {
+void aes_key_schedule(const uint8_t key[], size_t length, secure_vector<uint32_t>& EK, secure_vector<uint32_t>& DK) {
    static const uint32_t RC[10] = {0x01000000,
                                    0x02000000,
                                    0x04000000,
@@ -13639,14 +15629,6 @@ void aes_key_schedule(const uint8_t key[],
       InvMixColumn_x4(&DK[i]);
    }
 
-   if(bswap_keys) {
-      // HW AES on little endian needs the subkeys to be byte reversed
-      for(size_t i = 0; i != KS_len; ++i) {
-         EK[i] = reverse_bytes(EK[i]);
-         DK[i] = reverse_bytes(DK[i]);
-      }
-   }
-
    CT::unpoison(EK.data(), EK.size());
    CT::unpoison(DK.data(), DK.size());
    CT::unpoison(key, length);
@@ -13659,7 +15641,7 @@ size_t aes_parallelism() {
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return 4;  // pipelined
    }
@@ -13672,7 +15654,7 @@ size_t aes_parallelism() {
 #endif
 
    // bitsliced:
-   return 2;
+   return AES_BITSLICED_BLOCKS;
 }
 
 std::string aes_provider() {
@@ -13682,7 +15664,7 @@ std::string aes_provider() {
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(auto feat = CPUID::check(CPUID::Feature::HW_AES)) {
       return *feat;
    }
@@ -13744,7 +15726,7 @@ void AES_128::encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_encrypt_n(in, out, blocks);
    }
@@ -13768,7 +15750,7 @@ void AES_128::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_decrypt_n(in, out, blocks);
    }
@@ -13784,22 +15766,9 @@ void AES_128::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
 }
 
 void AES_128::key_schedule(std::span<const uint8_t> key) {
-#if defined(BOTAN_HAS_AES_NI)
-   if(CPUID::has(CPUID::Feature::AESNI)) {
-      return aesni_key_schedule(key.data(), key.size());
-   }
-#endif
-
-#if defined(BOTAN_HAS_AES_VAES)
-   if(CPUID::has(CPUID::Feature::AVX2_AES)) {
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, true);
-   }
-#endif
-
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
-      constexpr bool is_little_endian = std::endian::native == std::endian::little;
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, is_little_endian);
+      return hw_aes_key_schedule(key);
    }
 #endif
 
@@ -13826,7 +15795,7 @@ void AES_192::encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_encrypt_n(in, out, blocks);
    }
@@ -13850,7 +15819,7 @@ void AES_192::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_decrypt_n(in, out, blocks);
    }
@@ -13866,22 +15835,9 @@ void AES_192::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
 }
 
 void AES_192::key_schedule(std::span<const uint8_t> key) {
-#if defined(BOTAN_HAS_AES_NI)
-   if(CPUID::has(CPUID::Feature::AESNI)) {
-      return aesni_key_schedule(key.data(), key.size());
-   }
-#endif
-
-#if defined(BOTAN_HAS_AES_VAES)
-   if(CPUID::has(CPUID::Feature::AVX2_AES)) {
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, true);
-   }
-#endif
-
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
-      constexpr bool is_little_endian = std::endian::native == std::endian::little;
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, is_little_endian);
+      return hw_aes_key_schedule(key);
    }
 #endif
 
@@ -13908,7 +15864,7 @@ void AES_256::encrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_encrypt_n(in, out, blocks);
    }
@@ -13932,7 +15888,7 @@ void AES_256::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
    }
 #endif
 
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
       return hw_aes_decrypt_n(in, out, blocks);
    }
@@ -13948,22 +15904,9 @@ void AES_256::decrypt_n(const uint8_t in[], uint8_t out[], size_t blocks) const 
 }
 
 void AES_256::key_schedule(std::span<const uint8_t> key) {
-#if defined(BOTAN_HAS_AES_NI)
-   if(CPUID::has(CPUID::Feature::AESNI)) {
-      return aesni_key_schedule(key.data(), key.size());
-   }
-#endif
-
-#if defined(BOTAN_HAS_AES_VAES)
-   if(CPUID::has(CPUID::Feature::AVX2_AES)) {
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, true);
-   }
-#endif
-
-#if defined(BOTAN_HAS_HW_AES_SUPPORT)
+#if defined(BOTAN_HAS_AES_HWAES)
    if(CPUID::has(CPUID::Feature::HW_AES)) {
-      constexpr bool is_little_endian = std::endian::native == std::endian::little;
-      return aes_key_schedule(key.data(), key.size(), m_EK, m_DK, is_little_endian);
+      return hw_aes_key_schedule(key);
    }
 #endif
 
@@ -14478,7 +16421,7 @@ bool OID::matches(std::initializer_list<uint32_t> other) const {
 uint64_t OID::hash_code() const {
    // If this is changed also update gen_oids.py to match
    uint64_t hash = 0x621F302327D9A49A;
-   for(auto id : m_id) {
+   for(const auto id : m_id) {
       hash *= 193;
       hash += id;
    }
@@ -14503,7 +16446,7 @@ void OID::encode_into(DER_Encoder& der) const {
       throw Invalid_Argument("OID::encode_into: OID is invalid");
    }
 
-   auto append = [](std::vector<uint8_t>& encoding, uint32_t z) {
+   const auto append = [](std::vector<uint8_t>& encoding, uint32_t z) {
       if(z <= 0x7F) {
          encoding.push_back(static_cast<uint8_t>(z));
       } else {
@@ -14548,7 +16491,7 @@ void OID::decode_from(BER_Decoder& decoder) {
       throw BER_Decoding_Error("OID encoding is too short");
    }
 
-   auto consume = [](BufferSlicer& data) -> uint32_t {
+   const auto consume = [](BufferSlicer& data) -> uint32_t {
       BOTAN_ASSERT_NOMSG(!data.empty());
       uint32_t b = data.take_byte();
 
@@ -14588,6 +16531,12 @@ void OID::decode_from(BER_Decoder& decoder) {
 
    BufferSlicer data(obj.data());
    std::vector<uint32_t> parts;
+
+   // Each byte of the DER encoding can result in at most one additional arc,
+   // except the first byte which always encodes two. Don't reserve for more than
+   // 16 arcs though; the longest OID in our current table has just 13 arcs.
+   parts.reserve(std::min<size_t>(16, obj.length() + 1));
+
    while(!data.empty()) {
       const uint32_t comp = consume(data);
 
@@ -14612,7 +16561,7 @@ void OID::decode_from(BER_Decoder& decoder) {
       }
    }
 
-   m_id = parts;
+   m_id = std::move(parts);
 }
 
 std::ostream& operator<<(std::ostream& out, const OID& oid) {
@@ -14890,7 +16839,7 @@ std::string ASN1_Pretty_Printer::format_bin(ASN1_Type /*type_tag*/,
 }
 
 std::string ASN1_Pretty_Printer::format_bn(const BigInt& bn) const {
-   if(bn.bits() < 16) {
+   if(bn.bits() < 32) {
       return bn.to_dec_string();
    } else {
       return bn.to_hex_string();
@@ -15593,7 +17542,7 @@ BerDecodedLength decode_length(DataSource* ber, size_t allow_indef, bool der_mod
 * Peek a tag from the source at the given offset without consuming any data.
 * Returns the number of bytes consumed by the tag, or 0 on EOF.
 */
-size_t peek_tag(DataSource* src, size_t offset, ASN1_Type& type_tag, ASN1_Class& class_tag) {
+size_t peek_tag(const DataSource* src, size_t offset, ASN1_Type& type_tag, ASN1_Class& class_tag) {
    uint8_t b = 0;
    if(src->peek(&b, 1, offset) == 0) {
       type_tag = ASN1_Type::NoObject;
@@ -15886,8 +17835,8 @@ BER_Decoder& BER_Decoder::verify_end(std::string_view err) {
 */
 BER_Decoder& BER_Decoder::discard_remaining() {
    m_pushed = BER_Object();
-   uint8_t buf = 0;
-   while(m_source->read_byte(buf) != 0) {}
+   uint8_t buf[64];
+   while(m_source->read(buf, sizeof(buf)) != 0) {}
    return (*this);
 }
 
@@ -15899,6 +17848,11 @@ std::optional<uint8_t> BER_Decoder::read_next_byte() {
    } else {
       return {};
    }
+}
+
+size_t BER_Decoder::read_bytes(std::span<uint8_t> out) {
+   BOTAN_ASSERT_NOMSG(m_source != nullptr);
+   return m_source->read(out.data(), out.size());
 }
 
 const BER_Object& BER_Decoder::peek_next_object() {
@@ -16414,10 +18368,10 @@ uint8_t asn1_bitstring_unused_bits(const BER_Object& obj, ASN1_Type type_tag, AS
 /*
 * BER decode a BIT STRING or OCTET STRING
 */
-BER_Decoder& BER_Decoder::decode(secure_vector<uint8_t>& buffer,
-                                 ASN1_Type real_type,
-                                 ASN1_Type type_tag,
-                                 ASN1_Class class_tag) {
+BER_Decoder& BER_Decoder::decode_into_byte_vector(secure_vector<uint8_t>& buffer,
+                                                  ASN1_Type real_type,
+                                                  ASN1_Type type_tag,
+                                                  ASN1_Class class_tag) {
    if(real_type != ASN1_Type::OctetString && real_type != ASN1_Type::BitString) {
       throw BER_Bad_Tag("Bad tag for {BIT,OCTET} STRING", static_cast<uint32_t>(real_type));
    }
@@ -16426,10 +18380,10 @@ BER_Decoder& BER_Decoder::decode(secure_vector<uint8_t>& buffer,
    return (*this);
 }
 
-BER_Decoder& BER_Decoder::decode(std::vector<uint8_t>& buffer,
-                                 ASN1_Type real_type,
-                                 ASN1_Type type_tag,
-                                 ASN1_Class class_tag) {
+BER_Decoder& BER_Decoder::decode_into_byte_vector(std::vector<uint8_t>& buffer,
+                                                  ASN1_Type real_type,
+                                                  ASN1_Type type_tag,
+                                                  ASN1_Class class_tag) {
    if(real_type != ASN1_Type::OctetString && real_type != ASN1_Type::BitString) {
       throw BER_Bad_Tag("Bad tag for {BIT,OCTET} STRING", static_cast<uint32_t>(real_type));
    }
@@ -17042,7 +18996,7 @@ void OID_Map::add_oid(const OID& oid, std::string_view str) {
 
    const lock_guard_type<mutex_type> lock(m_mutex);
 
-   auto o2s = m_oid2str.find(oid);
+   const auto o2s = m_oid2str.find(oid);
 
    if(o2s == m_oid2str.end()) {
       m_oid2str.insert(std::make_pair(oid, str));
@@ -17050,7 +19004,7 @@ void OID_Map::add_oid(const OID& oid, std::string_view str) {
       throw Invalid_State("Cannot register two different names to a single OID");
    }
 
-   auto s2o = m_str2oid.find(std::string(str));
+   const auto s2o = m_str2oid.find(std::string(str));
 
    if(s2o == m_str2oid.end()) {
       m_str2oid.insert(std::make_pair(str, oid));
@@ -17086,7 +19040,7 @@ std::optional<std::string> OID_Map::oid2str(const OID& oid) {
 
    const lock_guard_type<mutex_type> lock(m_mutex);
 
-   auto i = m_oid2str.find(oid);
+   const auto i = m_oid2str.find(oid);
    if(i != m_oid2str.end()) {
       return i->second;
    }
@@ -17100,7 +19054,7 @@ OID OID_Map::str2oid(std::string_view str) {
    }
 
    const lock_guard_type<mutex_type> lock(m_mutex);
-   auto i = m_str2oid.find(std::string(str));
+   const auto i = m_str2oid.find(std::string(str));
    if(i != m_str2oid.end()) {
       return i->second;
    }
@@ -17142,16 +19096,14 @@ namespace Botan {
 
 //static
 PSS_Params PSS_Params::from_padding_name(std::string_view padding_name) {
-   const SCAN_Name scanner(padding_name);
+   const AlgorithmSpec spec(padding_name);
 
-   if((scanner.algo_name() != "PSS" && scanner.algo_name() != "PSS_Raw") || scanner.arg_count() != 3) {
+   const auto m = spec.match("PSS|PSS_Raw({hash},MGF1,{salt_len:int})");
+   if(!m) {
       throw Invalid_Argument(fmt("PSS_Params::from_padding_name unexpected param '{}'", padding_name));
    }
 
-   const std::string hash_fn = scanner.arg(0);
-   BOTAN_ARG_CHECK(scanner.arg(1) == "MGF1", "PSS requires MGF1");
-   const size_t salt_len = scanner.arg_as_integer(2);
-   return PSS_Params(hash_fn, salt_len);
+   return PSS_Params(m->str("hash"), m->integer("salt_len"));
 }
 
 PSS_Params::PSS_Params(std::string_view hash_fn, size_t salt_len) :
@@ -17209,7 +19161,7 @@ void PSS_Params::decode_from(BER_Decoder& from) {
 
 }  // namespace Botan
 /*
-* This file was automatically generated by ./src/scripts/dev_tools/gen_oids.py on 2026-07-17
+* This file was automatically generated by ./src/scripts/dev_tools/gen_oids.py on 2026-09-28
 * All manual changes will be lost. Edit the script instead.
 *
 * Botan is released under the Simplified BSD License (see license.txt)
@@ -17806,6 +19758,8 @@ std::optional<std::string_view> OID_Map::lookup_static_oid(const OID& oid) {
          return if_match(oid, {1, 3, 6, 1, 5, 5, 7, 48, 1}, "PKIX.OCSP");
       case 0x96B0F:
          return if_match(oid, {1, 3, 6, 1, 5, 5, 7, 48, 2}, "PKIX.CertificateAuthorityIssuers");
+      case 0x96B1B:
+         return if_match(oid, {1, 3, 6, 1, 5, 5, 7, 48, 14}, "PKIX.STIRTNList");
       case 0x96C77:
          return if_match(oid, {1, 2, 840, 113549, 1, 12, 1, 3}, "PBE-SHA1-3DES");
       case 0x96C78:
@@ -18408,6 +20362,8 @@ std::optional<OID> OID_Map::lookup_static_oid_name(std::string_view req) {
          return if_match(req, "AES-256/CBC", {2, 16, 840, 1, 101, 3, 4, 1, 42});
       case 0x80445:
          return if_match(req, "AES-256/CCM", {2, 16, 840, 1, 101, 3, 4, 1, 47});
+      case 0x80E71:
+         return if_match(req, "PKIX.STIRTNList", {1, 3, 6, 1, 5, 5, 7, 48, 14});
       case 0x811F7:
          return if_match(req, "HMAC(SHA-256)", {1, 2, 840, 113549, 2, 9});
       case 0x82434:
@@ -18692,20 +20648,40 @@ std::unordered_map<std::string, OID> OID_Map::load_str2oid_map() {
 #if defined(BOTAN_HAS_SYSTEM_RNG)
 #endif
 
+#if defined(BOTAN_HAS_CPUID)
+#endif
+
 namespace Botan {
 
 namespace {
 
 std::unique_ptr<MessageAuthenticationCode> auto_rng_hmac() {
-   const std::string possible_auto_rng_hmacs[] = {
-      "HMAC(SHA-512)",
-      "HMAC(SHA-256)",
-   };
+   const bool has_hardware_sha256_support = []() {
+#if defined(BOTAN_HAS_SHA2_32_X86)
+      if(CPUID::has(CPUID::Feature::SHA)) {
+         return true;
+      }
+#endif
 
-   for(const auto& hmac : possible_auto_rng_hmacs) {
-      if(auto mac = MessageAuthenticationCode::create(hmac)) {
+#if defined(BOTAN_HAS_SHA2_32_ARMV8)
+      if(CPUID::has(CPUID::Feature::SHA2)) {
+         return true;
+      }
+#endif
+
+      return false;
+   }();
+
+   // On 64-bit systems prefer SHA-512, unless there is support for SHA-256 instructions
+   if(!has_hardware_sha256_support && HasNative64BitRegisters) {
+      if(auto mac = MessageAuthenticationCode::create("HMAC(SHA-512)")) {
          return mac;
       }
+   }
+
+   // Either SHA-512 is unavailable, or SHA-256 is preferable
+   if(auto mac = MessageAuthenticationCode::create("HMAC(SHA-256)")) {
+      return mac;
    }
 
    // This shouldn't happen since this module has a dependency on sha2_32
@@ -18752,31 +20728,38 @@ AutoSeeded_RNG::AutoSeeded_RNG(size_t reseed_interval) {
 }
 
 void AutoSeeded_RNG::force_reseed() {
+   BOTAN_STATE_CHECK(m_rng);
    m_rng->force_reseed();
    m_rng->next_byte();
-
-   if(!m_rng->is_seeded()) {
-      throw Internal_Error("AutoSeeded_RNG reseeding failed");
-   }
 }
 
 bool AutoSeeded_RNG::is_seeded() const {
-   return m_rng->is_seeded();
+   return m_rng && m_rng->is_seeded();
 }
 
 void AutoSeeded_RNG::clear() {
+   BOTAN_STATE_CHECK(m_rng);
    m_rng->clear();
 }
 
 std::string AutoSeeded_RNG::name() const {
+   BOTAN_STATE_CHECK(m_rng);
    return m_rng->name();
 }
 
 size_t AutoSeeded_RNG::reseed_from_sources(Entropy_Sources& srcs, size_t poll_bits) {
+   BOTAN_STATE_CHECK(m_rng);
    return m_rng->reseed_from_sources(srcs, poll_bits);
 }
 
+void AutoSeeded_RNG::accept_seed_material(std::span<const uint8_t> input) {
+   BOTAN_STATE_CHECK(m_rng);
+   m_rng->add_entropy(input);
+}
+
 void AutoSeeded_RNG::fill_bytes_with_input(std::span<uint8_t> out, std::span<const uint8_t> in) {
+   BOTAN_STATE_CHECK(m_rng);
+
    if(out.empty() && in.empty()) {
       return;
    } else if(in.empty()) {
@@ -18992,6 +20975,9 @@ OctetString operator^(const OctetString& k1, const OctetString& k2) {
 
 
 
+#if defined(BOTAN_HAS_BASE64_AVX512)
+#endif
+
 namespace Botan {
 
 namespace {
@@ -19013,13 +20999,13 @@ class Base64 final {
       static constexpr size_t remaining_bits_before_padding() noexcept { return m_remaining_bits_before_padding; }
 
       static constexpr size_t encode_max_output(size_t input_length) {
-         const size_t encoding_blocks = round_up(input_length, m_encoding_bytes_in) / m_encoding_bytes_in;
+         const size_t encoding_blocks = ceil_division(input_length, m_encoding_bytes_in);
          return mul_or_throw(encoding_blocks, m_encoding_bytes_out, "Input too large to base64 encode");
       }
 
       static constexpr size_t decode_max_output(size_t input_length) {
-         // Divide before multiply to avoid overflow; round_up makes the division exact.
-         return (round_up(input_length, m_encoding_bytes_out) / m_encoding_bytes_out) * m_encoding_bytes_in;
+         // Cannot overflow since each block shrinks when decoded
+         return ceil_division(input_length, m_encoding_bytes_out) * m_encoding_bytes_in;
       }
 
       static void encode(char out[4], const uint8_t in[3]) noexcept;
@@ -19087,10 +21073,10 @@ void Base64::encode(char out[4], const uint8_t in[3]) noexcept {
 
 //static
 uint8_t Base64::lookup_binary_value(char input) noexcept {
-   auto has_zero_byte = [](uint64_t v) { return ((v - 0x0101010101010101) & ~(v) & 0x8080808080808080); };
+   const auto has_zero_byte = [](uint64_t v) { return ((v - 0x0101010101010101) & ~(v) & 0x8080808080808080); };
 
    // Assumes each byte is either 0x00 or 0x80
-   auto index_of_first_set_byte = [](uint64_t v) {
+   const auto index_of_first_set_byte = [](uint64_t v) {
       return ((((v - 1) & 0x0101010101010101) * 0x0101010101010101) >> 56) - 1;
    };
 
@@ -19106,7 +21092,7 @@ uint8_t Base64::lookup_binary_value(char input) noexcept {
 
    // If x is in one of the ranges return a mask. Otherwise we xor in at the
    // high word which will be our invalid marker
-   auto v_mask = swar_in_range<uint64_t>(x8, val_l, val_u) ^ 0x80000000;
+   const auto v_mask = swar_in_range<uint64_t>(x8, val_l, val_u) ^ 0x80000000;
 
    // This is the offset added to x to get the value
    const uint64_t val_v = 0xbfb904 ^ (0xFF000000 - (x << 24));
@@ -19136,11 +21122,39 @@ bool Base64::check_bad_char(uint8_t bin, char input, bool ignore_ws) {
 }  // namespace
 
 size_t base64_encode(char out[], const uint8_t in[], size_t input_length, size_t& input_consumed, bool final_inputs) {
-   return base_encode(Base64(), out, in, input_length, input_consumed, final_inputs);
+   size_t consumed = 0;
+   size_t produced = 0;
+
+#if defined(BOTAN_HAS_BASE64_AVX512)
+   if(input_length >= 48 && CPUID::has(CPUID::Feature::AVX512)) {
+      consumed = base64_encode_avx512(out, in, input_length);
+      produced = consumed / 3 * 4;
+   }
+#endif
+
+   size_t remainder_consumed = 0;
+   produced +=
+      base_encode(Base64(), out + produced, in + consumed, input_length - consumed, remainder_consumed, final_inputs);
+
+   input_consumed = consumed + remainder_consumed;
+   return produced;
 }
 
 std::string base64_encode(const uint8_t input[], size_t input_length) {
-   return base_encode_to_string(Base64(), input, input_length);
+   const size_t output_length = Base64::encode_max_output(input_length);
+   std::string output(output_length, 0);
+
+   size_t consumed = 0;
+   size_t produced = 0;
+
+   if(output_length > 0) {
+      produced = base64_encode(&output.front(), input, input_length, consumed, true);
+   }
+
+   BOTAN_ASSERT_EQUAL(consumed, input_length, "Consumed the entire input");
+   BOTAN_ASSERT_EQUAL(produced, output.size(), "Produced expected size");
+
+   return output;
 }
 
 size_t base64_decode(
@@ -19149,6 +21163,41 @@ size_t base64_decode(
 }
 
 size_t base64_decode(uint8_t output[], const char input[], size_t input_length, bool ignore_ws) {
+#if defined(BOTAN_HAS_BASE64_AVX512)
+   if(input_length >= 128 && CPUID::has(CPUID::Feature::AVX512, CPUID::Feature::POPCNT)) {
+      // Decoding directly stops at the first block containing whitespace,
+      // padding, or an invalid character
+      const uint8_t* in8 = as_span_of_bytes(input, input_length).data();
+      const size_t bulk = base64_decode_avx512(output, in8, input_length);
+      size_t written = bulk / 4 * 3;
+
+      const uint8_t* rest = in8 + bulk;
+      size_t rest_len = input_length - bulk;
+
+      // If the stop may have been due to whitespace, compact the remainder
+      // and continue decoding
+      secure_vector<uint8_t> compacted;
+      if(ignore_ws && rest_len > 128) {
+         compacted.resize(rest_len);
+         const size_t clean_len = base64_strip_ws_avx512(compacted.data(), rest, rest_len);
+         rest = compacted.data();
+         rest_len = clean_len;
+
+         const size_t bulk2 = base64_decode_avx512(output + written, rest, rest_len);
+         written += bulk2 / 4 * 3;
+         rest += bulk2;
+         rest_len -= bulk2;
+      }
+
+      // The scalar decoder handles the final blocks, and with them all of
+      // the padding logic and error reporting
+      const size_t tail_written =
+         base_decode_full(Base64(), output + written, cast_uint8_ptr_to_char(rest), rest_len, ignore_ws);
+
+      return written + tail_written;
+   }
+#endif
+
    return base_decode_full(Base64(), output, input, input_length, ignore_ws);
 }
 
@@ -19164,7 +21213,10 @@ size_t base64_decode(std::span<uint8_t> output, std::string_view input, bool ign
 }
 
 secure_vector<uint8_t> base64_decode(const char input[], size_t input_length, bool ignore_ws) {
-   return base_decode_to_vec<secure_vector<uint8_t>>(Base64(), input, input_length, ignore_ws);
+   secure_vector<uint8_t> bin(Base64::decode_max_output(input_length));
+   const size_t written = base64_decode(bin.data(), input, input_length, ignore_ws);
+   bin.resize(written);
+   return bin;
 }
 
 secure_vector<uint8_t> base64_decode(std::string_view input, bool ignore_ws) {
@@ -19239,13 +21291,14 @@ std::string BigInt::to_dec_string() const {
    // Extract digits from the groups
    std::vector<uint8_t> digits(digit_blocks * radix_digits);
 
+   constexpr auto div_10 = divide_precomp<word>::setup(10);
+
    for(size_t i = 0; i != digit_blocks; ++i) {
       word remainder = digit_groups[i];
       for(size_t j = 0; j != radix_digits; ++j) {
-         const word new_remainder = divide_10(remainder);
-         const word digit = remainder - new_remainder * 10;
+         const auto [q, digit] = div_10.divmod_2to1_ct(0, remainder);
          digits[radix_digits * i + j] = static_cast<uint8_t>(digit);
-         remainder = new_remainder;
+         remainder = q;
       }
    }
 
@@ -19261,7 +21314,7 @@ std::string BigInt::to_dec_string() const {
    s.reserve(1 + digits.size());
 
    if(signum() < 0) {
-      s += "-";
+      s += '-';
    }
 
    // Reverse and convert to textual digits
@@ -19272,7 +21325,7 @@ std::string BigInt::to_dec_string() const {
    }
 
    if(s.empty()) {
-      s += "0";
+      s += '0';
    }
 
    return s;
@@ -19288,7 +21341,7 @@ std::string BigInt::to_hex_string() const {
 
    std::string hrep;
    if(signum() < 0) {
-      hrep += "-";
+      hrep += '-';
    }
    hrep += "0x";
    hrep += hex_encode(bits);
@@ -19586,7 +21639,8 @@ BigInt& BigInt::mod_mul(uint8_t y, const BigInt& mod, secure_vector<word>& ws) {
    BOTAN_DEBUG_ASSERT(*this < mod);
 
    *this *= static_cast<word>(y);
-   this->reduce_below(mod, ws);
+   // Since *this < mod, the product is less than y * mod
+   this->ct_reduce_below(mod, ws, y);
    return (*this);
 }
 
@@ -19652,8 +21706,11 @@ BigInt& BigInt::operator*=(word y) {
       set_sign(Positive);
    }
 
-   const word carry = bigint_linmul2(mutable_data(), size(), y);
-   set_word_at(size(), carry);
+   const size_t x_sw = sig_words();
+   grow_to(x_sw + 1);
+
+   const word carry = bigint_linmul2(mutable_data(), x_sw, y);
+   mutable_data()[x_sw] = carry;
 
    return (*this);
 }
@@ -19690,10 +21747,10 @@ word BigInt::operator%=(word mod) {
    if(is_power_of_2(mod)) {
       remainder = (word_at(0) & (mod - 1));
    } else {
-      const divide_precomp redc_mod(mod);
+      const auto redc_mod = divide_precomp<word>::setup_vartime(mod);
       const size_t sw = sig_words();
       for(size_t i = sw; i > 0; --i) {
-         remainder = redc_mod.vartime_mod_2to1(remainder, word_at(i - 1));
+         remainder = redc_mod.mod_2to1(remainder, word_at(i - 1));
       }
    }
 
@@ -19826,12 +21883,8 @@ BigInt operator*(const BigInt& x, word y) {
    const size_t x_sw = x.sig_words();
 
    BigInt z = BigInt::with_capacity(x_sw + 1);
-
-   if(x_sw > 0 && y > 0) {
-      bigint_linmul3(z.mutable_data(), x._data(), x_sw, y);
-      z.set_sign(x.sign());
-   }
-
+   bigint_linmul3(z.mutable_data(), x._data(), x_sw, y);
+   z.set_sign(x.sign());
    return z;
 }
 
@@ -19845,7 +21898,7 @@ BigInt operator/(const BigInt& x, const BigInt& y) {
 
    BigInt q;
    BigInt r;
-   vartime_divide(x, y, q, r);
+   ct_divide(x, y, q, r);
    return q;
 }
 
@@ -19883,7 +21936,7 @@ BigInt operator%(const BigInt& n, const BigInt& mod) {
 
    BigInt q;
    BigInt r;
-   vartime_divide(n, mod, q, r);
+   ct_divide(n, mod, q, r);
    return r;
 }
 
@@ -19904,10 +21957,10 @@ word operator%(const BigInt& n, word mod) {
    if(n.signum() >= 0 && is_power_of_2(mod)) {
       remainder = (n.word_at(0) & (mod - 1));
    } else {
-      const divide_precomp redc_mod(mod);
+      const auto redc_mod = divide_precomp<word>::setup_vartime(mod);
       const size_t sw = n.sig_words();
       for(size_t i = sw; i > 0; --i) {
-         remainder = redc_mod.vartime_mod_2to1(remainder, n.word_at(i - 1));
+         remainder = redc_mod.mod_2to1(remainder, n.word_at(i - 1));
       }
    }
 
@@ -19983,7 +22036,7 @@ void BigInt::randomize(RandomNumberGenerator& rng, size_t bitsize, bool set_high
    if(bitsize == 0) {
       clear();
    } else {
-      secure_vector<uint8_t> array = rng.random_vec(round_up(bitsize, 8) / 8);
+      secure_vector<uint8_t> array = rng.random_vec(ceil_tobytes(bitsize));
 
       // Always cut unwanted bits
       if(bitsize % 8 > 0) {
@@ -20047,9 +22100,12 @@ BigInt BigInt::random_integer(RandomNumberGenerator& rng, const BigInt& min, con
 namespace Botan {
 
 BigInt::BigInt(uint64_t n) {
+   // Preallocate so that set_word_at does not branch on the value of n
    if constexpr(sizeof(word) == 8) {
+      m_data.grow_to(1);
       m_data.set_word_at(0, static_cast<word>(n));
    } else {
+      m_data.grow_to(2);
       m_data.set_word_at(1, static_cast<word>(n >> 32));
       m_data.set_word_at(0, static_cast<word>(n));
    }
@@ -20321,7 +22377,7 @@ void BigInt::clear_bit(size_t n) {
 }
 
 size_t BigInt::bytes() const {
-   return round_up(bits(), 8) / 8;
+   return ceil_tobytes(bits());
 }
 
 size_t BigInt::top_bits_free() const {
@@ -20458,7 +22514,9 @@ void BigInt::assign_from_bytes(std::span<const uint8_t> bytes) {
    const size_t full_words = length / sizeof(word);
    const size_t extra_bytes = length % sizeof(word);
 
-   secure_vector<word> reg((round_up(full_words + (extra_bytes > 0 ? 1 : 0), 8)));
+   const size_t total_words = full_words + (extra_bytes > 0 ? 1 : 0);
+
+   secure_vector<word> reg(8 * ceil_division<size_t>(total_words, 8));
 
    for(size_t i = 0; i != full_words; ++i) {
       reg[i] = load_be<word>(bytes.last<sizeof(word)>());
@@ -20592,7 +22650,7 @@ void BigInt::_const_time_unpoison() const {
 }  // namespace Botan
 /*
 * Division Algorithms
-* (C) 1999-2007,2012,2018,2021 Jack Lloyd
+* (C) 1999-2007,2012,2018,2021,2026 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
@@ -20619,23 +22677,147 @@ void sign_fixup(const BigInt& x, const BigInt& y, BigInt& q, BigInt& r) {
    }
 }
 
-inline bool division_check_vartime(word q, word y2, word y1, word x3, word x2, word x1) {
-   /*
-   Compute (y3,y2,y1) = (y2,y1) * q
-   and return true if (y3,y2,y1) > (x3,x2,x1)
-   */
-
+/*
+* Computes (y3,y2,y1) = (y2,y1) * q and returns a mask which is set
+* if (y3,y2,y1) > (x3,x2,x1)
+*/
+inline CT::Mask<word> division_check_ct(word q, word y2, word y1, word x3, word x2, word x1) {
    word y3 = 0;
    y1 = word_madd2(q, y1, &y3);
    y2 = word_madd2(q, y2, &y3);
 
-   if(x3 != y3) {
-      return (y3 > x3);
+   const auto gt3 = CT::Mask<word>::is_gt(y3, x3);
+   const auto eq3 = CT::Mask<word>::is_equal(y3, x3);
+   const auto gt2 = CT::Mask<word>::is_gt(y2, x2);
+   const auto eq2 = CT::Mask<word>::is_equal(y2, x2);
+   const auto gt1 = CT::Mask<word>::is_gt(y1, x1);
+
+   return gt3 | (eq3 & (gt2 | (eq2 & gt1)));
+}
+
+/*
+* Word-serial constant time unsigned division
+*
+* Sets q = |x| / |y| and r = |x| % |y|, using schoolbook long division
+* (HAC Algorithm 14.20) with a quotient digit estimate from a
+* precomputed reciprocal of the normalized divisor, and with the digit
+* selection, corrections, and add-back all computed as masked updates.
+*
+* All control flow and memory indexing depends only on the word lengths
+* of x and y, which are treated as public. The normalization shift
+* depends on the bit length of y's top word, but is used only as a
+* shift count or mask input, never for control flow or indexing.
+*/
+void ct_divide_impl(BigInt& q_out, BigInt& r_out, const BigInt& x, const BigInt& y) {
+   constexpr size_t WB = WordInfo<word>::bits;
+
+   const size_t x_words = x.sig_words();
+   const size_t y_words = y.sig_words();
+   BOTAN_ASSERT_NOMSG(y_words > 0);
+
+   if(x_words < y_words) {
+      // Here |x| < |y| so q = 0 and r = |x|
+      r_out = x.abs();
+      q_out = BigInt::zero();
+      return;
    }
-   if(x2 != y2) {
-      return (y2 > x2);
+
+   const size_t r_words = x_words + 1;
+   const size_t q_words = x_words - y_words + 1;
+
+   // The number of leading zero bits of y, in [0,WB)
+   const word s = static_cast<word>(WB) - static_cast<word>(high_bit(CT::value_barrier(y._data()[y_words - 1])));
+   const auto s_mask = CT::Mask<word>::expand(s);
+   const word s_comp = s_mask.if_set_return(static_cast<word>(WB) - s);
+
+   secure_vector<word> yn(y_words);
+   secure_vector<word> rw(r_words);
+   secure_vector<word> qw(q_words);
+
+   // Normalize: yn = |y| << s (which sets the top bit of yn) and rw = |x| << s;
+   // shifting y stays within y_words words, shifting x adds at most one word
+   word carry = 0;
+   for(size_t i = 0; i != y_words; ++i) {
+      const word w = y._data()[i];
+      yn[i] = (w << s) | carry;
+      carry = s_mask.if_set_return(w >> s_comp);
    }
-   return (y1 > x1);
+
+   carry = 0;
+   for(size_t i = 0; i != x_words; ++i) {
+      const word w = x._data()[i];
+      rw[i] = (w << s) | carry;
+      carry = s_mask.if_set_return(w >> s_comp);
+   }
+   rw[x_words] = carry;
+
+   const auto div_by_yn = divide_precomp<word>::setup(CT::value_barrier(yn[y_words - 1]));
+
+   if(y_words == 1) {
+      /*
+      * 2/1 word-serial division. The initial remainder is the shift-out
+      * carry, which is less than 2^s and so less than the divisor.
+      */
+      word r = rw[x_words];
+      for(size_t i = x_words; i > 0; --i) {
+         const auto [qi, ri] = div_by_yn.divmod_2to1_ct(r, rw[i - 1]);
+         qw[i - 1] = qi;
+         r = ri;
+      }
+
+      rw[0] = r >> s;
+   } else {
+      const word yn1 = yn[y_words - 1];
+      const word yn2 = yn[y_words - 2];
+
+      for(size_t i = q_words; i > 0; --i) {
+         const size_t j = i - 1;  // current window is rw[j ... j + y_words]
+
+         const word u2 = rw[j + y_words];
+         const word u1 = rw[j + y_words - 1];
+         const word u0 = rw[j + y_words - 2];
+
+         /*
+         * Estimate the quotient digit from the top two words of the window.
+         * The window invariant gives u2 <= yn1; if u2 == yn1 the 2/1
+         * division precondition does not hold, and instead the digit
+         * estimate is the maximum word value.
+         */
+         const auto top_eq = CT::Mask<word>::is_equal(u2, yn1);
+         const word q_est = div_by_yn.divmod_2to1_ct(u2, u1).first;
+         word qhat = top_eq.select(WordInfo<word>::max, q_est);
+
+         // Per HAC 14.23, this correction is required at most twice
+         qhat -= division_check_ct(qhat, yn1, yn2, u2, u1, u0).if_set_return(1);
+         qhat -= division_check_ct(qhat, yn1, yn2, u2, u1, u0).if_set_return(1);
+
+         // Subtract qhat * yn from the window
+         const word bw = bigint_submul(&rw[j], yn.data(), y_words, qhat);
+         word borrow = 0;
+         rw[j + y_words] = word_sub(u2, bw, &borrow);
+
+         // If the digit was still one too large, the subtraction
+         // underflowed; add back and decrement the digit
+         const word cb = bigint_cnd_add(borrow, &rw[j], yn.data(), y_words);
+         rw[j + y_words] += cb;
+         qhat -= borrow;
+
+         qw[j] = qhat;
+      }
+
+      // The remainder is in rw[0:y_words], still shifted left by s, and
+      // rw[y_words] is zero
+      for(size_t i = 0; i != y_words; ++i) {
+         rw[i] = (rw[i] >> s) | s_mask.if_set_return(CT::value_barrier(rw[i + 1]) << s_comp);
+      }
+   }
+
+   BigInt q = BigInt::_from_words(qw);
+   rw.resize(y_words);
+   BigInt r = BigInt::_from_words(rw);
+
+   r_out = std::move(r);
+   q_out = std::move(q);
 }
 
 }  // namespace
@@ -20645,33 +22827,13 @@ void ct_divide(const BigInt& x, const BigInt& y, BigInt& q_out, BigInt& r_out) {
       throw Invalid_Argument("ct_divide: cannot divide by zero");
    }
 
-   const size_t x_words = x.sig_words();
-   const size_t y_words = y.sig_words();
-
-   const size_t x_bits = x.bits();
-
-   const size_t r_words = y_words + 1;
-
-   BigInt q = BigInt::with_capacity(x_words);
-   BigInt r = BigInt::with_capacity(r_words);
-   BigInt t = BigInt::with_capacity(r_words);  // a temporary
-
-   for(size_t i = 0; i != x_bits; ++i) {
-      const size_t b = x_bits - 1 - i;
-      const bool x_b = x.get_bit(b);
-
-      bigint_shl1(r.mutable_data(), r_words, r_words, 1);
-      r.conditionally_set_bit(0, x_b);
-
-      const bool r_gte_y = bigint_sub3(t.mutable_data(), r._data(), r_words, y._data(), y_words) == 0;
-
-      q.conditionally_set_bit(b, r_gte_y);
-      bigint_cnd_swap(static_cast<word>(r_gte_y), r.mutable_data(), t.mutable_data(), r_words);
-   }
+   BigInt q;
+   BigInt r;
+   ct_divide_impl(q, r, x, y);
 
    sign_fixup(x, y, q, r);
-   r_out = r;
-   q_out = q;
+   r_out = std::move(r);
+   q_out = std::move(q);
 }
 
 BigInt ct_divide_pow2k(size_t k, const BigInt& y) {
@@ -20679,38 +22841,9 @@ BigInt ct_divide_pow2k(size_t k, const BigInt& y) {
    BOTAN_ARG_CHECK(y.signum() >= 0, "Negative divisor not supported");
    BOTAN_ARG_CHECK(k > 1, "Invalid k");
 
-   const size_t x_bits = k + 1;
-   const size_t y_bits = y.bits();
-
-   if(x_bits < y_bits) {
-      return BigInt::zero();
-   }
-
-   BOTAN_ASSERT_NOMSG(y_bits >= 1);
-   const size_t x_words = (x_bits + WordInfo<word>::bits - 1) / WordInfo<word>::bits;
-   const size_t y_words = y.sig_words();
-
-   BigInt q = BigInt::with_capacity(x_words);
-   BigInt r = BigInt::with_capacity(y_words + 1);
-   BigInt t = BigInt::with_capacity(y_words + 1);  // a temporary
-
-   r.set_bit(y_bits - 1);
-   for(size_t i = y_bits - 1; i != x_bits; ++i) {
-      const size_t b = x_bits - 1 - i;
-
-      if(i >= y_bits) {
-         bigint_shl1(r.mutable_data(), r.size(), r.size(), 1);
-      }
-
-      const bool r_gte_y = bigint_sub3(t.mutable_data(), r._data(), r.size(), y._data(), y_words) == 0;
-
-      q.conditionally_set_bit(b, r_gte_y);
-
-      bigint_cnd_swap(static_cast<word>(r_gte_y), r.mutable_data(), t.mutable_data(), y_words + 1);
-   }
-
-   // No need for sign fixup
-
+   BigInt q;
+   BigInt r;
+   ct_divide_impl(q, r, BigInt::power_of_2(k), y);
    return q;
 }
 
@@ -20720,24 +22853,21 @@ void ct_divide_word(const BigInt& x, word y, BigInt& q_out, word& r_out) {
    }
 
    const size_t x_words = x.sig_words();
-   const size_t x_bits = x.bits();
 
-   BigInt q = BigInt::with_capacity(x_words);
+   // The divisor is public here; setup is variable time in it
+   const auto div_y = divide_precomp<word>::setup_vartime(y);
+
+   secure_vector<word> qw(x_words);
    word r = 0;
 
-   for(size_t i = 0; i != x_bits; ++i) {
-      const size_t b = x_bits - 1 - i;
-      const bool x_b = x.get_bit(b);
-
-      const auto r_carry = CT::Mask<word>::expand_top_bit(r);
-
-      r <<= 1;
-      r += static_cast<word>(x_b);
-
-      const auto r_gte_y = CT::Mask<word>::is_gte(r, y) | r_carry;
-      q.conditionally_set_bit(b, r_gte_y.as_bool());
-      r = r_gte_y.select(r - y, r);
+   // Each step depends on r < y, which holds since r is a remainder mod y
+   for(size_t i = x_words; i > 0; --i) {
+      const auto [qi, ri] = div_y.divmod_2to1_vartime(r, x._data()[i - 1]);
+      qw[i - 1] = qi;
+      r = ri;
    }
+
+   BigInt q = BigInt::_from_words(qw);
 
    if(x.signum() < 0) {
       q.flip_sign();
@@ -20748,7 +22878,7 @@ void ct_divide_word(const BigInt& x, word y, BigInt& q_out, word& r_out) {
    }
 
    r_out = r;
-   q_out = q;
+   q_out = std::move(q);
 }
 
 BigInt ct_divide_word(const BigInt& x, word y) {
@@ -20763,21 +22893,12 @@ word ct_mod_word(const BigInt& x, word y) {
    BOTAN_ARG_CHECK(x.signum() >= 0, "The argument x must be non-negative");
    BOTAN_ARG_CHECK(y != 0, "Cannot divide by zero");
 
-   const size_t x_bits = x.bits();
+   // The divisor is public here; setup is variable time in it
+   const auto div_y = divide_precomp<word>::setup_vartime(y);
 
    word r = 0;
-
-   for(size_t i = 0; i != x_bits; ++i) {
-      const size_t b = x_bits - 1 - i;
-      const bool x_b = x.get_bit(b);
-
-      const auto r_carry = CT::Mask<word>::expand_top_bit(r);
-
-      r <<= 1;
-      r += static_cast<word>(x_b);
-
-      const auto r_gte_y = CT::Mask<word>::is_gte(r, y) | r_carry;
-      r = r_gte_y.select(r - y, r);
+   for(size_t i = x.sig_words(); i > 0; --i) {
+      r = div_y.mod_2to1(r, x._data()[i - 1]);
    }
 
    return r;
@@ -20788,25 +22909,9 @@ BigInt ct_modulo(const BigInt& x, const BigInt& y) {
       throw Invalid_Argument("ct_modulo requires y > 0");
    }
 
-   const size_t y_words = y.sig_words();
-   const size_t r_words = y_words + 1;
-
-   const size_t x_bits = x.bits();
-
-   BigInt r = BigInt::with_capacity(r_words);
-   BigInt t = BigInt::with_capacity(r_words);
-
-   for(size_t i = 0; i != x_bits; ++i) {
-      const size_t b = x_bits - 1 - i;
-      const bool x_b = x.get_bit(b);
-
-      bigint_shl1(r.mutable_data(), r_words, r_words, 1);
-      r.conditionally_set_bit(0, x_b);
-
-      const bool r_gte_y = bigint_sub3(t.mutable_data(), r._data(), r_words, y._data(), y_words) == 0;
-
-      bigint_cnd_swap(static_cast<word>(r_gte_y), r.mutable_data(), t.mutable_data(), r_words);
-   }
+   BigInt q;
+   BigInt r;
+   ct_divide_impl(q, r, x, y);
 
    if(x.signum() < 0) {
       if(r.signum() != 0) {
@@ -20815,198 +22920,6 @@ BigInt ct_modulo(const BigInt& x, const BigInt& y) {
    }
 
    return r;
-}
-
-BigInt vartime_divide_pow2k(size_t k, const BigInt& y_arg) {
-   constexpr size_t WB = WordInfo<word>::bits;
-
-   BOTAN_ARG_CHECK(y_arg.signum() != 0, "Cannot divide by zero");
-   BOTAN_ARG_CHECK(y_arg.signum() >= 0, "Negative divisor not supported");
-   BOTAN_ARG_CHECK(k > 1, "Invalid k");
-
-   BigInt y = y_arg;
-
-   const size_t y_words = y.sig_words();
-
-   BOTAN_ASSERT_NOMSG(y_words > 0);
-
-   // Calculate shifts needed to normalize y with high bit set
-   const size_t shifts = y.top_bits_free();
-
-   if(shifts > 0) {
-      y <<= shifts;
-   }
-
-   BigInt r;
-   r.set_bit(k + shifts);  // (2^k) << shifts
-
-   // we know y has not changed size, since we only shifted up to set high bit
-   const size_t t = y_words - 1;
-   const size_t n = std::max(y_words, r.sig_words()) - 1;
-
-   BOTAN_ASSERT_NOMSG(n >= t);
-
-   BigInt q = BigInt::zero();
-   q.grow_to(n - t + 1);
-
-   word* q_words = q.mutable_data();
-
-   BigInt shifted_y = y << (WB * (n - t));
-
-   // Set q_{n-t} to number of times r > shifted_y
-   secure_vector<word> ws;
-   q_words[n - t] = r.reduce_below(shifted_y, ws);
-
-   const word y_t0 = y.word_at(t);
-   const word y_t1 = y.word_at(t - 1);
-   BOTAN_DEBUG_ASSERT((y_t0 >> (WB - 1)) == 1);
-
-   const divide_precomp div_y_t0(y_t0);
-
-   for(size_t i = n; i != t; --i) {
-      const word x_i0 = r.word_at(i);
-      const word x_i1 = r.word_at(i - 1);
-      const word x_i2 = r.word_at(i - 2);
-
-      word qit = (x_i0 == y_t0) ? WordInfo<word>::max : div_y_t0.vartime_div_2to1(x_i0, x_i1);
-
-      // Per HAC 14.23, this operation is required at most twice
-      for(size_t j = 0; j != 2; ++j) {
-         if(division_check_vartime(qit, y_t0, y_t1, x_i0, x_i1, x_i2)) {
-            BOTAN_ASSERT_NOMSG(qit > 0);
-            qit--;
-         } else {
-            break;
-         }
-      }
-
-      shifted_y >>= WB;
-      // Now shifted_y == y << (WB * (i-t-1))
-
-      /*
-      * Special case qit == 0 and qit == 1 which occurs relatively often here due to a
-      * combination of the fixed 2^k and in many cases the typical structure of
-      * public moduli (as this function is called by Barrett_Reduction::for_public_modulus).
-      *
-      * Over the test suite, about 5% of loop iterations have qit == 1 and 10% have qit == 0
-      */
-
-      if(qit != 0) {
-         if(qit == 1) {
-            r -= shifted_y;
-         } else {
-            r -= qit * shifted_y;
-         }
-
-         if(r.signum() < 0) {
-            BOTAN_ASSERT_NOMSG(qit > 0);
-            qit--;
-            r += shifted_y;
-            BOTAN_ASSERT_NOMSG(r.signum() >= 0);
-         }
-      }
-
-      q_words[i - t - 1] = qit;
-   }
-
-   return q;
-}
-
-/*
-* Solve x = q * y + r
-*
-* See Handbook of Applied Cryptography algorithm 14.20
-*/
-void vartime_divide(const BigInt& x, const BigInt& y_arg, BigInt& q_out, BigInt& r_out) {
-   constexpr size_t WB = WordInfo<word>::bits;
-
-   if(y_arg.is_zero()) {
-      throw Invalid_Argument("vartime_divide: cannot divide by zero");
-   }
-
-   const size_t y_words = y_arg.sig_words();
-
-   BOTAN_ASSERT_NOMSG(y_words > 0);
-
-   BigInt y = y_arg;
-
-   BigInt r = x;
-   BigInt q = BigInt::zero();
-   secure_vector<word> ws;
-
-   r.set_sign(BigInt::Positive);
-   y.set_sign(BigInt::Positive);
-
-   // Calculate shifts needed to normalize y with high bit set
-   const size_t shifts = y.top_bits_free();
-
-   if(shifts > 0) {
-      y <<= shifts;
-      r <<= shifts;
-   }
-
-   // we know y has not changed size, since we only shifted up to set high bit
-   const size_t t = y_words - 1;
-   const size_t n = std::max(y_words, r.sig_words()) - 1;  // r may have changed size however
-
-   BOTAN_ASSERT_NOMSG(n >= t);
-
-   q.grow_to(n - t + 1);
-
-   word* q_words = q.mutable_data();
-
-   BigInt shifted_y = y << (WB * (n - t));
-
-   // Set q_{n-t} to number of times r > shifted_y
-   q_words[n - t] = r.reduce_below(shifted_y, ws);
-
-   const word y_t0 = y.word_at(t);
-   const word y_t1 = y.word_at(t - 1);
-   BOTAN_DEBUG_ASSERT((y_t0 >> (WB - 1)) == 1);
-
-   const divide_precomp div_y_t0(y_t0);
-
-   for(size_t i = n; i != t; --i) {
-      const word x_i0 = r.word_at(i);
-      const word x_i1 = r.word_at(i - 1);
-      const word x_i2 = r.word_at(i - 2);
-
-      word qit = (x_i0 == y_t0) ? WordInfo<word>::max : div_y_t0.vartime_div_2to1(x_i0, x_i1);
-
-      // Per HAC 14.23, this operation is required at most twice
-      for(size_t j = 0; j != 2; ++j) {
-         if(division_check_vartime(qit, y_t0, y_t1, x_i0, x_i1, x_i2)) {
-            BOTAN_ASSERT_NOMSG(qit > 0);
-            qit--;
-         } else {
-            break;
-         }
-      }
-
-      shifted_y >>= WB;
-      // Now shifted_y == y << (WB * (i-t-1))
-
-      if(qit != 0) {
-         r -= qit * shifted_y;
-         if(r.signum() < 0) {
-            BOTAN_ASSERT_NOMSG(qit > 0);
-            qit--;
-            r += shifted_y;
-            BOTAN_ASSERT_NOMSG(r.signum() >= 0);
-         }
-      }
-
-      q_words[i - t - 1] = qit;
-   }
-
-   if(shifts > 0) {
-      r >>= shifts;
-   }
-
-   sign_fixup(x, y_arg, q, r);
-
-   r_out = r;
-   q_out = q;
 }
 
 }  // namespace Botan
@@ -21215,18 +23128,18 @@ std::unique_ptr<BlockCipher> BlockCipher::create(std::string_view algo, std::str
    }
 #endif
 
-   const SCAN_Name req(algo);
+   const AlgorithmSpec req(algo);
 
 #if defined(BOTAN_HAS_GOST_28147_89)
-   if(req.algo_name() == "GOST-28147-89") {
-      return std::make_unique<GOST_28147_89>(req.arg(0, "R3411_94_TestParam"));
+   if(auto m = req.match("GOST-28147-89({params:str=R3411_94_TestParam})")) {
+      return std::make_unique<GOST_28147_89>(m->str("params"));
    }
 #endif
 
 #if defined(BOTAN_HAS_CASCADE)
-   if(req.algo_name() == "Cascade" && req.arg_count() == 2) {
-      auto c1 = BlockCipher::create(req.arg(0));
-      auto c2 = BlockCipher::create(req.arg(1));
+   if(auto m = req.match("Cascade({cipher1},{cipher2})")) {
+      auto c1 = BlockCipher::create(m->str("cipher1"));
+      auto c2 = BlockCipher::create(m->str("cipher2"));
 
       if(c1 && c2) {
          return std::make_unique<Cascade_Cipher>(std::move(c1), std::move(c2));
@@ -21235,13 +23148,12 @@ std::unique_ptr<BlockCipher> BlockCipher::create(std::string_view algo, std::str
 #endif
 
 #if defined(BOTAN_HAS_LION)
-   if(req.algo_name() == "Lion" && req.arg_count_between(2, 3)) {
-      auto hash = HashFunction::create(req.arg(0));
-      auto stream = StreamCipher::create(req.arg(1));
+   if(auto m = req.match("Lion({hash},{stream},{block_size:int=1024})")) {
+      auto hash = HashFunction::create(m->str("hash"));
+      auto stream = StreamCipher::create(m->str("stream"));
 
       if(hash && stream) {
-         const size_t block_size = req.arg_as_integer(2, 1024);
-         return std::make_unique<Lion>(std::move(hash), std::move(stream), block_size);
+         return std::make_unique<Lion>(std::move(hash), std::move(stream), m->integer("block_size"));
       }
    }
 #endif
@@ -21591,6 +23503,7 @@ Certificate_Store_In_SQL::Certificate_Store_In_SQL(std::shared_ptr<SQL_Database>
    const auto blob = DB::Column_Type::Blob;
    const auto integer = DB::Column_Type::Integer;
 
+   BOTAN_ARG_CHECK(m_database != nullptr, "Database must not be null");
    BOTAN_ARG_CHECK(m_database->is_valid_table_name(m_db_cert_table), "Invalid table name");
    BOTAN_ARG_CHECK(m_database->is_valid_table_name(m_db_keys_table), "Invalid table name");
    BOTAN_ARG_CHECK(m_database->is_valid_table_name(m_db_crls_table), "Invalid table name");
@@ -21698,7 +23611,7 @@ std::optional<X509_CRL> Certificate_Store_In_SQL::find_crl_for(const X509_Certif
 
 std::vector<X509_DN> Certificate_Store_In_SQL::all_subjects() const {
    std::vector<X509_DN> ret;
-   auto stmt = m_database->select("subject_dn", m_db_cert_table);
+   const auto stmt = m_database->select("subject_dn", m_db_cert_table);
 
    while(stmt->step()) {
       BER_Decoder dec(stmt->get_blob(0), BER_Decoder::Limits::DER());
@@ -21716,7 +23629,7 @@ bool Certificate_Store_In_SQL::insert_cert(const X509_Certificate& cert) {
    const std::vector<uint8_t> dn_encoding = cert.subject_dn().BER_encode();
    const std::vector<uint8_t> cert_encoding = cert.BER_encode();
 
-   auto stmt =
+   const auto stmt =
       m_database->upsert(m_db_cert_table, {"fingerprint", "subject_dn", "key_id", "priv_fingerprint", "certificate"});
 
    stmt->bind(1, cert.fingerprint("SHA-256"));
@@ -21730,7 +23643,7 @@ bool Certificate_Store_In_SQL::insert_cert(const X509_Certificate& cert) {
 }
 
 bool Certificate_Store_In_SQL::contains(const X509_Certificate& cert) const {
-   auto stmt = m_database->select("1", m_db_cert_table, "fingerprint = ?1");
+   const auto stmt = m_database->select("1", m_db_cert_table, "fingerprint = ?1");
    stmt->bind(1, cert.fingerprint("SHA-256"));
    return stmt->step();
 }
@@ -21740,7 +23653,7 @@ bool Certificate_Store_In_SQL::remove_cert(const X509_Certificate& cert) {
       return false;
    }
 
-   auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_cert_table));
+   const auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_cert_table));
 
    stmt->bind(1, cert.fingerprint("SHA-256"));
    stmt->spin();
@@ -21750,7 +23663,7 @@ bool Certificate_Store_In_SQL::remove_cert(const X509_Certificate& cert) {
 
 // Private key handling
 std::shared_ptr<const Private_Key> Certificate_Store_In_SQL::find_key(const X509_Certificate& cert) const {
-   auto stmt =
+   const auto stmt =
       m_database->new_statement(fmt("SELECT key FROM {} JOIN {} ON {}.fingerprint = {}.priv_fingerprint "
                                     "WHERE {}.fingerprint = ?1",
                                     m_db_keys_table,
@@ -21770,8 +23683,8 @@ std::shared_ptr<const Private_Key> Certificate_Store_In_SQL::find_key(const X509
 }
 
 std::vector<X509_Certificate> Certificate_Store_In_SQL::find_certs_for_key(const Private_Key& key) const {
-   auto fprint = key.fingerprint_private("SHA-256");
-   auto stmt = m_database->select("certificate", m_db_cert_table, "priv_fingerprint = ?1");
+   const auto fprint = key.fingerprint_private("SHA-256");
+   const auto stmt = m_database->select("certificate", m_db_cert_table, "priv_fingerprint = ?1");
 
    stmt->bind(1, fprint);
 
@@ -21791,15 +23704,15 @@ bool Certificate_Store_In_SQL::insert_key(const X509_Certificate& cert, const Pr
    }
 
    auto pkcs8 = PKCS8::BER_encode(key, m_rng, m_password);
-   auto fprint = key.fingerprint_private("SHA-256");
+   const auto fprint = key.fingerprint_private("SHA-256");
 
-   auto stmt1 = m_database->upsert(m_db_keys_table, {"fingerprint", "key"});
+   const auto stmt1 = m_database->upsert(m_db_keys_table, {"fingerprint", "key"});
 
    stmt1->bind(1, fprint);
    stmt1->bind(2, pkcs8.data(), pkcs8.size());
    stmt1->spin();
 
-   auto stmt2 =
+   const auto stmt2 =
       m_database->new_statement(fmt("UPDATE {} SET priv_fingerprint = ?1 WHERE fingerprint = ?2", m_db_cert_table));
 
    stmt2->bind(1, fprint);
@@ -21810,8 +23723,8 @@ bool Certificate_Store_In_SQL::insert_key(const X509_Certificate& cert, const Pr
 }
 
 void Certificate_Store_In_SQL::remove_key(const Private_Key& key) {
-   auto fprint = key.fingerprint_private("SHA-256");
-   auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_keys_table));
+   const auto fprint = key.fingerprint_private("SHA-256");
+   const auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_keys_table));
 
    stmt->bind(1, fprint);
    stmt->spin();
@@ -21822,7 +23735,7 @@ void Certificate_Store_In_SQL::revoke_cert(const X509_Certificate& cert, CRL_Cod
    // TODO(Botan4) require that time be valid
    insert_cert(cert);
 
-   auto stmt1 = m_database->upsert(m_db_crls_table, {"fingerprint", "reason", "time"});
+   const auto stmt1 = m_database->upsert(m_db_crls_table, {"fingerprint", "reason", "time"});
 
    stmt1->bind(1, cert.fingerprint("SHA-256"));
    stmt1->bind(2, static_cast<uint32_t>(code));
@@ -21840,7 +23753,7 @@ void Certificate_Store_In_SQL::revoke_cert(const X509_Certificate& cert, CRL_Cod
 void Certificate_Store_In_SQL::revoke_cert(const X509_Certificate& cert, CRL_Code code) {
    insert_cert(cert);
 
-   auto stmt1 = m_database->upsert(m_db_crls_table, {"fingerprint", "reason", "time"});
+   const auto stmt1 = m_database->upsert(m_db_crls_table, {"fingerprint", "reason", "time"});
 
    stmt1->bind(1, cert.fingerprint("SHA-256"));
    stmt1->bind(2, static_cast<uint32_t>(code));
@@ -21850,14 +23763,14 @@ void Certificate_Store_In_SQL::revoke_cert(const X509_Certificate& cert, CRL_Cod
 }
 
 void Certificate_Store_In_SQL::affirm_cert(const X509_Certificate& cert) {
-   auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_crls_table));
+   const auto stmt = m_database->new_statement(fmt("DELETE FROM {} WHERE fingerprint = ?1", m_db_crls_table));
 
    stmt->bind(1, cert.fingerprint("SHA-256"));
    stmt->spin();
 }
 
 std::vector<X509_CRL> Certificate_Store_In_SQL::generate_crls() const {
-   auto stmt =
+   const auto stmt =
       m_database->new_statement(fmt("SELECT certificate,reason,time FROM {} JOIN {} ON {}.fingerprint = "
                                     "{}.fingerprint",
                                     m_db_crls_table,
@@ -21867,11 +23780,11 @@ std::vector<X509_CRL> Certificate_Store_In_SQL::generate_crls() const {
 
    std::map<X509_DN, std::vector<CRL_Entry>> crls;
    while(stmt->step()) {
-      auto cert = X509_Certificate(stmt->get_blob(0));
-      auto code = static_cast<CRL_Code>(stmt->get_size_t(1));
-      auto ent = CRL_Entry(cert, code);
+      const auto cert = X509_Certificate(stmt->get_blob(0));
+      const auto code = static_cast<CRL_Code>(stmt->get_size_t(1));
+      const auto ent = CRL_Entry(cert, code);
 
-      auto i = crls.find(cert.issuer_dn());
+      const auto i = crls.find(cert.issuer_dn());
       if(i == crls.end()) {
          crls.insert(std::make_pair(cert.issuer_dn(), std::vector<CRL_Entry>({ent})));
       } else {
@@ -21943,7 +23856,7 @@ std::optional<std::string> check_and_canonicalize_dns_name(std::string_view name
    }
 
    // DNS names do not start with or end with a dot
-   if(name.starts_with(".") || name.ends_with(".")) {
+   if(name.starts_with('.') || name.ends_with('.')) {
       return {};
    }
 
@@ -22323,12 +24236,34 @@ void* open_shared_library(const std::string& library) {
 Dynamically_Loaded_Library::Dynamically_Loaded_Library(std::string_view library) :
       m_lib_name(library), m_lib(open_shared_library(m_lib_name)) {}
 
+Dynamically_Loaded_Library::Dynamically_Loaded_Library(Dynamically_Loaded_Library&& other) noexcept :
+      m_lib_name(std::move(other.m_lib_name)), m_lib(std::exchange(other.m_lib, nullptr)) {}
+
+Dynamically_Loaded_Library& Dynamically_Loaded_Library::operator=(Dynamically_Loaded_Library&& other) noexcept {
+   if(this != &other) {
+      close();
+      m_lib_name = std::move(other.m_lib_name);
+      m_lib = std::exchange(other.m_lib, nullptr);
+   }
+   return *this;
+}
+
 Dynamically_Loaded_Library::~Dynamically_Loaded_Library() {
+   close();
+}
+
+void Dynamically_Loaded_Library::close() {
+   if(m_lib == nullptr) {
+      return;
+   }
+
 #if defined(BOTAN_TARGET_OS_HAS_POSIX1)
    ::dlclose(m_lib);
 #elif defined(BOTAN_TARGET_OS_HAS_WIN32)
    ::FreeLibrary(reinterpret_cast<HMODULE>(m_lib));
 #endif
+
+   m_lib = nullptr;
 }
 
 void* Dynamically_Loaded_Library::resolve_symbol(const std::string& symbol) const {
@@ -22340,6 +24275,10 @@ void* Dynamically_Loaded_Library::resolve_symbol(const std::string& symbol) cons
 }
 
 void* Dynamically_Loaded_Library::resolve_symbol_internal(const std::string& symbol) const {
+   if(m_lib == nullptr) {
+      throw Invalid_State("Dynamically_Loaded_Library: library handle was moved from");
+   }
+
    // NOLINTNEXTLINE(*-const-correctness) bug in clang-tidy
    void* addr = nullptr;
 #if defined(BOTAN_TARGET_OS_HAS_POSIX1)
@@ -22412,8 +24351,8 @@ bool EC_AffinePoint::operator==(const EC_AffinePoint& other) const {
       return false;
    }
 
-   auto a_is_id = this->is_identity();
-   auto b_is_id = other.is_identity();
+   const auto a_is_id = this->is_identity();
+   const auto b_is_id = other.is_identity();
 
    if(a_is_id || b_is_id) {
       return (a_is_id == b_is_id);
@@ -22454,6 +24393,18 @@ std::optional<EC_AffinePoint> EC_AffinePoint::from_bigint_xy(const EC_Group& gro
    y.serialize_to(std::span{sec1}.last(fe_bytes));
 
    return EC_AffinePoint::deserialize_uncompressed(group, sec1);
+}
+
+std::pair<BigInt, BigInt> EC_AffinePoint::to_bigint_xy() const {
+   std::vector<uint8_t> x_bytes(m_point->field_element_bytes());
+   std::vector<uint8_t> y_bytes(m_point->field_element_bytes());
+   m_point->serialize_x_to(x_bytes);
+   m_point->serialize_y_to(y_bytes);
+   return std::make_pair(BigInt::from_bytes(x_bytes), BigInt::from_bytes(y_bytes));
+}
+
+EC_Group EC_AffinePoint::group() const {
+   return EC_Group(inner().group());
 }
 
 size_t EC_AffinePoint::field_element_bytes() const {
@@ -22521,8 +24472,9 @@ std::optional<EC_AffinePoint> EC_AffinePoint::deserialize(const EC_Group& group,
          // TODO(Botan4) remove this
          const bool hdr_y_is_even = bytes[0] == 0x06;
          const bool y_is_even = (bytes.back() & 0x01) == 0;
+         const size_t expected_len = 1 + 2 * group.get_p_bytes();
 
-         if(hdr_y_is_even == y_is_even) {
+         if(hdr_y_is_even == y_is_even && bytes.size() == expected_len) {
             std::vector<uint8_t> sec1(bytes.begin(), bytes.end());
             sec1[0] = 0x04;
             return EC_AffinePoint::deserialize_uncompressed(group, sec1);
@@ -22635,6 +24587,14 @@ EC_AffinePoint EC_AffinePoint::_from_inner(std::unique_ptr<EC_AffinePoint_Data> 
 
 const std::shared_ptr<const EC_Group_Data>& EC_AffinePoint::_group() const {
    return inner().group();
+}
+
+void EC_AffinePoint::_const_time_poison() const {
+   inner()._const_time_poison();
+}
+
+void EC_AffinePoint::_const_time_unpoison() const {
+   inner()._const_time_unpoison();
 }
 
 }  // namespace Botan
@@ -22776,6 +24736,11 @@ class EC_Group_Data_Map final {
             }
          }();
 
+         if(new_group->source() != EC_Group_Source::Builtin) {
+            BOTAN_ARG_CHECK(EC_Group::verify_generator_order(new_group),
+                            "EC_Group generator does not have the claimed order");
+         }
+
          m_registered_curves.push_back(new_group);
          return new_group;
       }
@@ -22846,6 +24811,10 @@ class EC_Group_Data_Map final {
          * TODO(Botan4) remove this; throw an exception instead
          */
          auto new_group = EC_Group_Data::create(p, a, b, g_x, g_y, order, cofactor, OID(), source);
+
+         BOTAN_ARG_CHECK(EC_Group::verify_generator_order(new_group),
+                         "EC_Group generator does not have the claimed order");
+
          m_registered_curves.push_back(new_group);
          return new_group;
       }
@@ -22899,13 +24868,13 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
                                                                               EC_Group_Source source) {
    BER_Decoder dec(der, BER_Decoder::Limits::DER());
 
-   auto next_obj_type = dec.peek_next_object().type_tag();
+   const auto next_obj_type = dec.peek_next_object().type_tag();
 
    if(next_obj_type == ASN1_Type::ObjectId) {
       OID oid;
       dec.decode(oid).verify_end();
 
-      auto data = ec_group_data().lookup(oid);
+      const auto data = ec_group_data().lookup(oid);
       if(!data) {
          throw Decoding_Error(fmt("Unknown namedCurve OID '{}'", oid.to_string()));
       }
@@ -22952,6 +24921,9 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
       }
 
       // B must be > 0
+      //
+      // Technically this is not true but we have historically rejected this and
+      // nobody has noted it as an issue, so it is retained.
       if(b.signum() <= 0 || b >= p) {
          throw Decoding_Error("Invalid ECC b parameter");
       }
@@ -22960,7 +24932,11 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
          throw Decoding_Error("Invalid ECC group order");
       }
 
-      if(auto data = ec_group_data().lookup_from_params(p, a, b, base_pt, order, cofactor)) {
+      if(p == order) {
+         throw Decoding_Error("Anomalous elliptic curves are not supported");
+      }
+
+      if(const auto data = ec_group_data().lookup_from_params(p, a, b, base_pt, order, cofactor)) {
          return std::make_pair(data, true);
       }
 
@@ -22970,14 +24946,23 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
       It can all be removed and replaced with a throw
       */
 
-      auto mod_p = Barrett_Reduction::for_public_modulus(p);
-      if(!is_bailie_psw_probable_prime(p, mod_p)) {
+      const auto mod_p = Barrett_Reduction::for_public_modulus(p);
+      if(!is_bailie_psw_probable_prime_vartime(p)) {
          throw Decoding_Error("ECC p parameter is not a prime");
       }
 
-      auto mod_order = Barrett_Reduction::for_public_modulus(order);
-      if(!is_bailie_psw_probable_prime(order, mod_order)) {
+      if(!is_bailie_psw_probable_prime_vartime(order)) {
          throw Decoding_Error("Invalid ECC order parameter");
+      }
+
+      if((p - cofactor * order).abs().bits() > (p.bits() / 2) + 1) {
+         throw Decoding_Error("Invalid ECC Hasse bound");
+      }
+
+      const auto discriminant = mod_p.reduce(mod_p.multiply(BigInt::from_s32(4), mod_p.cube(a)) +
+                                             mod_p.multiply(BigInt::from_s32(27), mod_p.square(b)));
+      if(discriminant == 0) {
+         throw Decoding_Error("Invalid ECC curve discriminant");
       }
 
       const size_t p_bytes = p.bytes();
@@ -23014,8 +24999,8 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
       }();
 
       // TODO(Botan4) we can remove this check since we'll only accept pre-registered groups
-      auto y2 = mod_p.square(g_y);
-      auto x3_ax_b = mod_p.reduce(mod_p.cube(g_x) + mod_p.multiply(a, g_x) + b);
+      const auto y2 = mod_p.square(g_y);
+      const auto x3_ax_b = mod_p.reduce(mod_p.cube(g_x) + mod_p.multiply(a, g_x) + b);
       if(y2 != x3_ax_b) {
          throw Decoding_Error("Invalid ECC base point");
       }
@@ -23026,7 +25011,12 @@ std::pair<std::shared_ptr<EC_Group_Data>, bool> EC_Group::DER_decode_EC_group(st
       * Applications that need persistent custom groups should register them
       * via the relevant EC_Group constructor
       */
-      auto data = EC_Group_Data::create(p, a, b, g_x, g_y, order, cofactor, OID(), source);
+      const auto data = EC_Group_Data::create(p, a, b, g_x, g_y, order, cofactor, OID(), source);
+
+      if(!EC_Group::verify_generator_order(data)) {
+         throw Decoding_Error("ECC generator does not have the claimed order");
+      }
+
       return std::make_pair(data, true);
    } else if(next_obj_type == ASN1_Type::Null) {
       throw Decoding_Error("Decoding ImplicitCA ECC parameters is not supported");
@@ -23045,7 +25035,28 @@ EC_Group::EC_Group(const EC_Group&) = default;
 EC_Group& EC_Group::operator=(const EC_Group&) = default;
 
 // Internal constructor
-EC_Group::EC_Group(std::shared_ptr<EC_Group_Data>&& data) : m_data(std::move(data)) {}
+EC_Group::EC_Group(std::shared_ptr<const EC_Group_Data> data) : m_data(std::move(data)) {}
+
+//static
+bool EC_Group::verify_generator_order(std::shared_ptr<const EC_Group_Data> data) {
+   const EC_Group group(std::move(data));
+
+#if defined(BOTAN_HAS_LEGACY_EC_POINT)
+   if(group.engine() == EC_Group_Engine::Legacy) {
+      return (group.get_base_point() * group.get_order()).is_zero();
+   }
+#endif
+
+   auto g_pt = EC_AffinePoint::from_bigint_xy(group, group.get_g_x(), group.get_g_y());
+   if(!g_pt) {
+      return false;
+   }
+
+   Null_RNG null_rng;
+   const auto neg_one = EC_Scalar::one(group).negate();
+   const auto n_minus_one_g = EC_AffinePoint::g_mul(neg_one, null_rng);
+   return n_minus_one_g == g_pt->negate();
+}
 
 //static
 bool EC_Group::supports_named_group(std::string_view name) {
@@ -23135,7 +25146,7 @@ EC_Group::EC_Group(std::string_view str) {
          // OK try it as PEM ...
          const auto der = PEM_Code::decode_check_label(str, "EC PARAMETERS");
 
-         auto data = DER_decode_EC_group(der, EC_Group_Source::ExternalSource);
+         const auto data = DER_decode_EC_group(der, EC_Group_Source::ExternalSource);
          this->m_data = data.first;
          this->m_explicit_encoding = data.second;
       }
@@ -23165,11 +25176,16 @@ EC_Group::EC_Group(const BigInt& p,
    BOTAN_ARG_CHECK(base_x >= 0 && base_x < p, "EC_Group base_x is invalid");
    BOTAN_ARG_CHECK(base_y >= 0 && base_y < p, "EC_Group base_y is invalid");
 
-   auto mod_p = Barrett_Reduction::for_public_modulus(p);
-   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime(p, mod_p), "EC_Group p is not prime");
+   BOTAN_ARG_CHECK(cofactor >= 1 && cofactor < 16, "EC_Group cofactor is invalid");
 
-   auto mod_order = Barrett_Reduction::for_public_modulus(order);
-   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime(order, mod_order), "EC_Group order is not prime");
+   const auto mod_p = Barrett_Reduction::for_public_modulus(p);
+   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime_vartime(p), "EC_Group p is not prime");
+
+   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime_vartime(order), "EC_Group order is not prime");
+
+   BOTAN_ARG_CHECK(p != order, "Anomalous elliptic curves are not supported");
+
+   BOTAN_ARG_CHECK((p - cofactor * order).abs().bits() <= (p.bits() / 2) + 1, "Hasse bound invalid");
 
    // Check that 4*a^3 + 27*b^2 != 0
    const auto discriminant = mod_p.reduce(mod_p.multiply(BigInt::from_s32(4), mod_p.cube(a)) +
@@ -23177,8 +25193,8 @@ EC_Group::EC_Group(const BigInt& p,
    BOTAN_ARG_CHECK(discriminant != 0, "EC_Group discriminant is invalid");
 
    // Check that the generator (base_x,base_y) is on the curve; y^2 = x^3 + a*x + b
-   auto y2 = mod_p.square(base_y);
-   auto x3_ax_b = mod_p.reduce(mod_p.cube(base_x) + mod_p.multiply(a, base_x) + b);
+   const auto y2 = mod_p.square(base_y);
+   const auto x3_ax_b = mod_p.reduce(mod_p.cube(base_x) + mod_p.multiply(a, base_x) + b);
    BOTAN_ARG_CHECK(y2 == x3_ax_b, "EC_Group generator is not on the curve");
 
    if(oid.has_value()) {
@@ -23196,7 +25212,17 @@ EC_Group::EC_Group(const OID& oid,
                    const BigInt& b,
                    const BigInt& base_x,
                    const BigInt& base_y,
-                   const BigInt& order) {
+                   const BigInt& order) :
+      EC_Group(std::move(EC_Group::register_custom_group(oid, p, a, b, base_x, base_y, order).m_data)) {}
+
+//static
+EC_Group EC_Group::register_custom_group(const OID& oid,
+                                         const BigInt& p,
+                                         const BigInt& a,
+                                         const BigInt& b,
+                                         const BigInt& base_x,
+                                         const BigInt& base_y,
+                                         const BigInt& order) {
    BOTAN_ARG_CHECK(oid.has_value(), "An OID is required for creating an EC_Group");
 
    // TODO(Botan4) remove this and require 192 bits minimum
@@ -23236,11 +25262,12 @@ EC_Group::EC_Group(const OID& oid,
    BOTAN_ARG_CHECK(base_y >= 0 && base_y < p, "EC_Group base_y is invalid");
    BOTAN_ARG_CHECK(p.bits() == order.bits(), "EC_Group p and order must have the same number of bits");
 
-   auto mod_p = Barrett_Reduction::for_public_modulus(p);
-   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime(p, mod_p), "EC_Group p is not prime");
+   const auto mod_p = Barrett_Reduction::for_public_modulus(p);
+   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime_vartime(p), "EC_Group p is not prime");
 
-   auto mod_order = Barrett_Reduction::for_public_modulus(order);
-   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime(order, mod_order), "EC_Group order is not prime");
+   BOTAN_ARG_CHECK(is_bailie_psw_probable_prime_vartime(order), "EC_Group order is not prime");
+
+   BOTAN_ARG_CHECK(p != order, "Anomalous elliptic curves are not supported");
 
    // This catches someone "ignoring" a cofactor and just trying to
    // provide the subgroup order
@@ -23252,18 +25279,18 @@ EC_Group::EC_Group(const OID& oid,
    BOTAN_ARG_CHECK(discriminant != 0, "EC_Group discriminant is invalid");
 
    // Check that the generator (base_x,base_y) is on the curve; y^2 = x^3 + a*x + b
-   auto y2 = mod_p.square(base_y);
-   auto x3_ax_b = mod_p.reduce(mod_p.cube(base_x) + mod_p.multiply(a, base_x) + b);
+   const auto y2 = mod_p.square(base_y);
+   const auto x3_ax_b = mod_p.reduce(mod_p.cube(base_x) + mod_p.multiply(a, base_x) + b);
    BOTAN_ARG_CHECK(y2 == x3_ax_b, "EC_Group generator is not on the curve");
 
    const BigInt cofactor(1);
 
-   m_data =
-      ec_group_data().lookup_or_create(p, a, b, base_x, base_y, order, cofactor, oid, EC_Group_Source::ExternalSource);
+   return EC_Group(
+      ec_group_data().lookup_or_create(p, a, b, base_x, base_y, order, cofactor, oid, EC_Group_Source::ExternalSource));
 }
 
 EC_Group::EC_Group(std::span<const uint8_t> der) {
-   auto data = DER_decode_EC_group(der, EC_Group_Source::ExternalSource);
+   const auto data = DER_decode_EC_group(der, EC_Group_Source::ExternalSource);
    m_data = data.first;
    m_explicit_encoding = data.second;
 }
@@ -23441,9 +25468,8 @@ bool EC_Group::operator==(const EC_Group& other) const {
 }
 
 bool EC_Group::verify_group(RandomNumberGenerator& rng, bool strong) const {
-   const bool is_builtin = source() == EC_Group_Source::Builtin;
-
-   if(is_builtin && !strong) {
+   // Trusted parameters, assumed correct
+   if(source() == EC_Group_Source::Builtin) {
       return true;
    }
 
@@ -23459,6 +25485,9 @@ bool EC_Group::verify_group(RandomNumberGenerator& rng, bool strong) const {
    if(p <= 3 || order <= 0) {
       return false;
    }
+   if(p == order) {
+      return false;
+   }
    if(a < 0 || a >= p) {
       return false;
    }
@@ -23466,21 +25495,21 @@ bool EC_Group::verify_group(RandomNumberGenerator& rng, bool strong) const {
       return false;
    }
 
-   const size_t test_prob = 128;
-   const bool is_randomly_generated = is_builtin;
+   const size_t test_prob = strong ? 128 : 12;  // matching bounds used elsewhere
+   const bool is_randomly_generated = false;
 
    //check if field modulus is prime
-   if(!is_prime(p, rng, test_prob, is_randomly_generated)) {
+   if(!is_prime_vartime(p, rng, test_prob, is_randomly_generated)) {
       return false;
    }
 
    //check if order is prime
-   if(!is_prime(order, rng, test_prob, is_randomly_generated)) {
+   if(!is_prime_vartime(order, rng, test_prob, is_randomly_generated)) {
       return false;
    }
 
    //compute the discriminant: 4*a^3 + 27*b^2 which must be nonzero
-   auto mod_p = Barrett_Reduction::for_public_modulus(p);
+   const auto mod_p = Barrett_Reduction::for_public_modulus(p);
 
    const BigInt discriminant = mod_p.reduce(mod_p.multiply(BigInt::from_s32(4), mod_p.cube(a)) +
                                             mod_p.multiply(BigInt::from_s32(27), mod_p.square(b)));
@@ -23503,14 +25532,8 @@ bool EC_Group::verify_group(RandomNumberGenerator& rng, bool strong) const {
       return false;
    }
 
-   // Check that the generator has the claimed order: [order]G == identity,
-   auto g_pt = EC_AffinePoint::from_bigint_xy(*this, get_g_x(), get_g_y());
-   if(!g_pt) {
-      return false;
-   }
-   const auto neg_one = EC_Scalar::one(*this).negate();
-   const auto n_minus_one_g = EC_AffinePoint::g_mul(neg_one, rng);
-   if(n_minus_one_g != g_pt->negate()) {
+   // Check that the generator has the claimed order: [order]G == identity
+   if(!EC_Group::verify_generator_order(m_data)) {
       return false;
    }
 
@@ -23615,7 +25638,7 @@ EC_Group_Data::EC_Group_Data(const BigInt& p,
       m_order_is_less_than_p(m_order < p),
       m_source(source) {
    // Verify the generator (x, y) satisfies y^2 = x^3 + a*x + b (mod p)
-   auto mod_p = Barrett_Reduction::for_public_modulus(p);
+   const auto mod_p = Barrett_Reduction::for_public_modulus(p);
    const BigInt y2 = mod_p.square(g_y);
    const BigInt x3_ax_b = mod_p.reduce(mod_p.cube(g_x) + mod_p.multiply(a, g_x) + b);
    if(y2 != x3_ax_b) {
@@ -23628,8 +25651,25 @@ EC_Group_Data::EC_Group_Data(const BigInt& p,
       der.encode(m_oid);
 
       if(const auto name = m_oid.registered_name()) {
-         // returns nullptr if unknown or not supported
-         m_pcurve = PCurve::PrimeOrderCurve::for_named_curve(*name);
+         if(auto pcurve = PCurve::PrimeOrderCurve::for_named_curve(*name)) {
+            const bool same_params = [&]() {
+               if(m_source == EC_Group_Source::Builtin) {
+                  return true;
+               }
+
+               if(const auto group_oid = OID::from_name(*name)) {
+                  if(const auto group_info = EC_Group::EC_group_info(*group_oid)) {
+                     return group_info->params_match(p, a, b, g_x, g_y, order, cofactor);
+                  }
+               }
+
+               return false;
+            }();
+
+            if(same_params) {
+               m_pcurve = std::move(pcurve);
+            }
+         }
       }
       if(m_pcurve) {
          m_engine = EC_Group_Engine::Optimized;
@@ -23890,7 +25930,7 @@ std::unique_ptr<EC_Scalar_Data> EC_Group_Data::gk_x_mod_order(const EC_Scalar_Da
                                                               RandomNumberGenerator& rng) const {
    if(m_pcurve) {
       const auto& k = EC_Scalar_Data_PC::checked_ref(scalar);
-      auto gk_x_mod_order = m_pcurve->base_point_mul_x_mod_order(k.value(), rng);
+      const auto gk_x_mod_order = m_pcurve->base_point_mul_x_mod_order(k.value(), rng);
       return std::make_unique<EC_Scalar_Data_PC>(shared_from_this(), gk_x_mod_order);
    } else {
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
@@ -24072,7 +26112,7 @@ std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::point_hash_to_curve_ro(std::
                                                                            std::span<const uint8_t> input,
                                                                            std::span<const uint8_t> domain_sep) const {
    if(m_pcurve && m_pcurve->supports_hash_to_curve()) {
-      auto pt = m_pcurve->hash_to_curve_ro(h2c_expand_message(hash_fn, order_bits(), input, domain_sep));
+      const auto pt = m_pcurve->hash_to_curve_ro(h2c_expand_message(hash_fn, order_bits(), input, domain_sep));
       return std::make_unique<EC_AffinePoint_Data_PC>(shared_from_this(), m_pcurve->point_to_affine(pt));
    } else {
       throw Not_Implemented("Hash to curve is not implemented for this curve");
@@ -24139,8 +26179,8 @@ std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::mul_px_qy(const EC_AffinePoi
 
       const auto order = group->order() * group->cofactor();  // See #3800
 
-      auto px = p_mul.mul(EC_Scalar_Data_BN::checked_ref(x).value(), rng, order, ws);
-      auto qy = q_mul.mul(EC_Scalar_Data_BN::checked_ref(y).value(), rng, order, ws);
+      const auto px = p_mul.mul(EC_Scalar_Data_BN::checked_ref(x).value(), rng, order, ws);
+      const auto qy = q_mul.mul(EC_Scalar_Data_BN::checked_ref(y).value(), rng, order, ws);
 
       auto px_qy = px + qy;
 
@@ -24159,8 +26199,8 @@ std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::mul_px_qy(const EC_AffinePoi
 std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::affine_add(const EC_AffinePoint_Data& p,
                                                                const EC_AffinePoint_Data& q) const {
    if(m_pcurve) {
-      auto pt = m_pcurve->point_add(EC_AffinePoint_Data_PC::checked_ref(p).value(),
-                                    EC_AffinePoint_Data_PC::checked_ref(q).value());
+      const auto pt = m_pcurve->point_add(EC_AffinePoint_Data_PC::checked_ref(p).value(),
+                                          EC_AffinePoint_Data_PC::checked_ref(q).value());
 
       return std::make_unique<EC_AffinePoint_Data_PC>(shared_from_this(), m_pcurve->point_to_affine(pt));
    } else {
@@ -24175,7 +26215,7 @@ std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::affine_add(const EC_AffinePo
 
 std::unique_ptr<EC_AffinePoint_Data> EC_Group_Data::affine_neg(const EC_AffinePoint_Data& p) const {
    if(m_pcurve) {
-      auto pt = m_pcurve->point_negate(EC_AffinePoint_Data_PC::checked_ref(p).value());
+      const auto pt = m_pcurve->point_negate(EC_AffinePoint_Data_PC::checked_ref(p).value());
       return std::make_unique<EC_AffinePoint_Data_PC>(shared_from_this(), pt);
    } else {
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
@@ -24994,6 +27034,14 @@ EC_Scalar EC_Scalar::_from_inner(std::unique_ptr<EC_Scalar_Data> inner) {
    return EC_Scalar(std::move(inner));
 }
 
+void EC_Scalar::_const_time_poison() const {
+   m_scalar->_const_time_poison();
+}
+
+void EC_Scalar::_const_time_unpoison() const {
+   m_scalar->_const_time_unpoison();
+}
+
 EC_Scalar::EC_Scalar(std::unique_ptr<EC_Scalar_Data> scalar) : m_scalar(std::move(scalar)) {
    BOTAN_ASSERT_NONNULL(m_scalar);
 }
@@ -25022,6 +27070,10 @@ EC_Scalar& EC_Scalar::operator=(EC_Scalar&& other) noexcept {
 }
 
 EC_Scalar::~EC_Scalar() = default;
+
+EC_Group EC_Scalar::group() const {
+   return EC_Group(inner().group());
+}
 
 size_t EC_Scalar::bytes() const {
    return m_scalar->bytes();
@@ -25226,20 +27278,50 @@ EC_PublicKey_Data::EC_PublicKey_Data(const EC_Group& group, std::span<const uint
 
 EC_PublicKey_Data::EC_PublicKey_Data(EC_Group group, EC_AffinePoint pt) :
       m_group(std::move(group)), m_point(std::move(pt)) {
+   // Checking that the point lies on the curve is done in the deserialization
+   // of EC_AffinePoint.
+   if(m_point.is_identity()) {
+      throw Decoding_Error("ECC public key cannot be point at infinity");
+   }
+
+   if(m_point._group() != m_group._data()) {
+      if(m_point.group() != m_group) {
+         throw Decoding_Error("ECC public key point is not an element of the specified group");
+      }
+
+      // Same curve but a distinct EC_Group_Data (eg an unregistered explicit
+      // group decoded twice); point arithmetic requires a shared representation
+      if(auto rebound = EC_AffinePoint::deserialize_uncompressed(m_group, m_point.serialize_uncompressed())) {
+         m_point = std::move(rebound).value();
+      } else {
+         throw Decoding_Error("ECC public key point is not an element of the specified group");
+      }
+   }
+
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
    m_legacy_point = m_point.to_legacy_point();
 #endif
-
-   // Checking that the point lies on the curve is done in the deserialization
-   // of EC_AffinePoint.
-   BOTAN_ARG_CHECK(!m_point.is_identity(), "ECC public key cannot be point at infinity");
 }
 
 EC_PrivateKey_Data::EC_PrivateKey_Data(EC_Group group, EC_Scalar x) :
       m_group(std::move(group)), m_scalar(std::move(x)), m_legacy_x(m_scalar.to_bigint()) {
+   if(m_scalar.group()._data() != m_group._data()) {
+      if(m_scalar.group() != m_group) {
+         throw Decoding_Error("ECC private key scalar is not an element of the specified group");
+      }
+
+      if(auto rebound = EC_Scalar::deserialize(m_group, m_scalar.serialize<secure_vector<uint8_t>>())) {
+         m_scalar = std::move(rebound).value();
+      } else {
+         throw Decoding_Error("ECC private key scalar is not an element of the specified group");
+      }
+   }
+
    // Checking that the scalar is lower than the group order is ensured in the
    // deserialization of the EC_Scalar or during the random generation respectively.
-   BOTAN_ARG_CHECK(m_scalar.is_nonzero(), "ECC private key cannot be zero");
+   if(m_scalar.is_zero()) {
+      throw Decoding_Error("ECC private key cannot be zero");
+   }
 }
 
 namespace {
@@ -25280,12 +27362,12 @@ EC_PrivateKey_Data::~EC_PrivateKey_Data() {
 
 std::shared_ptr<EC_PublicKey_Data> EC_PrivateKey_Data::public_key(RandomNumberGenerator& rng,
                                                                   bool with_modular_inverse) const {
-   auto public_point = [&] {
-      if(with_modular_inverse) {
-         return EC_AffinePoint::g_mul(m_scalar.invert(), rng);
-      } else {
-         return EC_AffinePoint::g_mul(m_scalar, rng);
-      }
+   const auto public_point = [&] {
+      const auto scope = CT::scoped_poison(m_scalar);
+      auto pt =
+         with_modular_inverse ? EC_AffinePoint::g_mul(m_scalar.invert(), rng) : EC_AffinePoint::g_mul(m_scalar, rng);
+      CT::unpoison(pt);
+      return pt;
    };
 
    return std::make_shared<EC_PublicKey_Data>(m_group, public_point());
@@ -25378,14 +27460,14 @@ const EC_Point& EC_PublicKey::public_point() const {
 }
 #endif
 
-const EC_AffinePoint& EC_PublicKey::_public_ec_point() const {
+const EC_AffinePoint& EC_PublicKey::public_ec_point() const {
    BOTAN_STATE_CHECK(m_public_key != nullptr);
    return m_public_key->public_key();
 }
 
-bool EC_PublicKey::check_key(RandomNumberGenerator& rng, bool /*strong*/) const {
+bool EC_PublicKey::check_key(RandomNumberGenerator& rng, bool strong) const {
    // We already checked when deserializing that the point was on the curve
-   return domain().verify_group(rng) && !_public_ec_point().is_identity();
+   return domain().verify_group(rng, strong) && !public_ec_point().is_identity();
 }
 
 AlgorithmIdentifier EC_PublicKey::algorithm_identifier() const {
@@ -25393,7 +27475,7 @@ AlgorithmIdentifier EC_PublicKey::algorithm_identifier() const {
 }
 
 std::vector<uint8_t> EC_PublicKey::raw_public_key_bits() const {
-   return _public_ec_point().serialize(point_encoding());
+   return public_ec_point().serialize(point_encoding());
 }
 
 std::vector<uint8_t> EC_PublicKey::public_key_bits() const {
@@ -25503,23 +27585,25 @@ EC_PrivateKey::EC_PrivateKey(const AlgorithmIdentifier& alg_id,
    if(!key_parameters.empty()) {
       if(group) {
          if(EC_Group(key_parameters) != *group) {
-            throw Invalid_Argument(
-               "Domain parameters supplied AlgorithmIdentifier does not match the ECC private key's domain parameters in EC_PrivateKey construction");
+            throw Decoding_Error("ECPrivateKey parameters do not match the AlgorithmIdentifier parameters");
          }
       } else {
          group = std::make_unique<EC_Group>(key_parameters);
       }
    }
    if(!group) {
-      throw Invalid_Argument("Domain parameters are not supplied in EC_PrivateKey construction");
+      throw Decoding_Error("ECPrivateKey has no domain parameters");
    }
 
    m_private_key = std::make_shared<EC_PrivateKey_Data>(*group, private_key_bits);
+   m_public_key = m_private_key->public_key(with_modular_inverse);
 
-   if(public_key_bits.empty()) {
-      m_public_key = m_private_key->public_key(with_modular_inverse);
-   } else {
-      m_public_key = std::make_shared<EC_PublicKey_Data>(*group, public_key_bits);
+   // If the encoding carried a public key it must agree with the derived one
+   if(!public_key_bits.empty()) {
+      const EC_PublicKey_Data encoded_public_key(*group, public_key_bits);
+      if(encoded_public_key.public_key() != m_public_key->public_key()) {
+         throw Decoding_Error("ECPrivateKey public key does not match the private key");
+      }
    }
 
    m_domain_encoding = default_encoding_for(domain());
@@ -25536,8 +27620,8 @@ bool EC_PrivateKey::check_key(RandomNumberGenerator& rng, bool strong) const {
 
    // Verify that the public key is consistent with the private key.
    // For ECKCDSA/ECGDSA the derivation is g^(x^-1), for all others it is g^x.
-   auto expected = m_private_key->public_key(m_with_modular_inverse);
-   return expected->public_key() == _public_ec_point();
+   const auto expected = m_private_key->public_key(m_with_modular_inverse);
+   return expected->public_key() == public_ec_point();
 }
 
 const BigInt& EC_PublicKey::get_int_field(std::string_view field) const {
@@ -25654,7 +27738,7 @@ std::unique_ptr<Private_Key> ECDSA_PublicKey::generate_another(RandomNumberGener
 }
 
 uint8_t ECDSA_PublicKey::recovery_param(const std::vector<uint8_t>& msg, const BigInt& r, const BigInt& s) const {
-   const auto this_key = this->_public_ec_point().serialize_compressed();
+   const auto this_key = this->public_ec_point().serialize_compressed();
 
    for(uint8_t v = 0; v != 4; ++v) {
       try {
@@ -25672,7 +27756,7 @@ uint8_t ECDSA_PublicKey::recovery_param(const std::vector<uint8_t>& msg, const B
 }
 
 std::unique_ptr<Public_Key> ECDSA_PrivateKey::public_key() const {
-   return std::make_unique<ECDSA_PublicKey>(domain(), _public_ec_point());
+   return std::make_unique<ECDSA_PublicKey>(domain(), public_ec_point());
 }
 
 bool ECDSA_PrivateKey::check_key(RandomNumberGenerator& rng, bool strong) const {
@@ -25694,14 +27778,22 @@ namespace {
 */
 class ECDSA_Signature_Operation final : public PK_Ops::Signature_with_Hash {
    public:
-      ECDSA_Signature_Operation(const ECDSA_PrivateKey& ecdsa, std::string_view padding, RandomNumberGenerator& rng) :
-            PK_Ops::Signature_with_Hash(padding),
+      ECDSA_Signature_Operation(const ECDSA_PrivateKey& ecdsa,
+                                const PK_Signature_Options_Reader& options,
+                                RandomNumberGenerator& rng) :
+            PK_Ops::Signature_with_Hash(options),
             m_group(ecdsa.domain()),
             m_x(ecdsa._private_key()),
             m_b(EC_Scalar::random(m_group, rng)) {
 #if defined(BOTAN_HAS_RFC6979_GENERATOR)
-         m_rfc6979 = std::make_unique<RFC6979_Nonce_Generator>(
-            this->rfc6979_hash_function(), m_group.get_order_bits(), ecdsa._private_key());
+         if(options.using_deterministic_signature()) {
+            m_rfc6979 = std::make_unique<RFC6979_Nonce_Generator>(
+               this->rfc6979_hash_function(), m_group.get_order_bits(), ecdsa._private_key());
+         }
+#else
+         if(options.using_deterministic_signature()) {
+            throw Not_Implemented("Deterministic ECDSA signatures require RFC 6979 support");
+         }
 #endif
       }
 
@@ -25731,11 +27823,14 @@ AlgorithmIdentifier ECDSA_Signature_Operation::algorithm_identifier() const {
 std::vector<uint8_t> ECDSA_Signature_Operation::raw_sign(std::span<const uint8_t> msg, RandomNumberGenerator& rng) {
    const auto m = EC_Scalar::from_bytes_with_trunc(m_group, msg);
 
+   const auto scope = CT::scoped_poison(m_x, m_b);
+
 #if defined(BOTAN_HAS_RFC6979_GENERATOR)
-   const auto k = m_rfc6979->nonce_for(m_group, m);
+   const auto k = m_rfc6979 ? m_rfc6979->nonce_for(m_group, m) : EC_Scalar::random(m_group, rng);
 #else
    const auto k = EC_Scalar::random(m_group, rng);
 #endif
+   CT::poison(k);
 
    /*
    * Blind the inputs
@@ -25769,6 +27864,8 @@ std::vector<uint8_t> ECDSA_Signature_Operation::raw_sign(std::span<const uint8_t
    // Generate the next blinding value via modular squaring
    m_b.square_self();
 
+   CT::unpoison_all(r, s);
+
    // With overwhelming probability, a bug rather than actual zero r/s
    if(r.is_zero() || s.is_zero()) {
       throw Internal_Error("During ECDSA signature generated zero r/s");
@@ -25782,8 +27879,8 @@ std::vector<uint8_t> ECDSA_Signature_Operation::raw_sign(std::span<const uint8_t
 */
 class ECDSA_Verification_Operation final : public PK_Ops::Verification_with_Hash {
    public:
-      ECDSA_Verification_Operation(const ECDSA_PublicKey& ecdsa, std::string_view padding) :
-            PK_Ops::Verification_with_Hash(padding), m_group(ecdsa.domain()), m_gy_mul(ecdsa._public_ec_point()) {}
+      ECDSA_Verification_Operation(const ECDSA_PublicKey& ecdsa, const PK_Signature_Options_Reader& options) :
+            PK_Ops::Verification_with_Hash(options), m_group(ecdsa.domain()), m_gy_mul(ecdsa.public_ec_point()) {}
 
       ECDSA_Verification_Operation(const ECDSA_PublicKey& ecdsa, const AlgorithmIdentifier& alg_id) :
             /*
@@ -25800,7 +27897,7 @@ class ECDSA_Verification_Operation final : public PK_Ops::Verification_with_Hash
             */
             PK_Ops::Verification_with_Hash(alg_id, "ECDSA", true),
             m_group(ecdsa.domain()),
-            m_gy_mul(ecdsa._public_ec_point()) {}
+            m_gy_mul(ecdsa.public_ec_point()) {}
 
       bool verify(std::span<const uint8_t> msg, std::span<const uint8_t> sig) override;
 
@@ -25828,13 +27925,11 @@ bool ECDSA_Verification_Operation::verify(std::span<const uint8_t> msg, std::spa
 
 }  // namespace
 
-std::unique_ptr<PK_Ops::Verification> ECDSA_PublicKey::create_verification_op(std::string_view params,
-                                                                              std::string_view provider) const {
-   if(provider == "base" || provider.empty()) {
-      return std::make_unique<ECDSA_Verification_Operation>(*this, params);
-   }
+std::unique_ptr<PK_Ops::Verification> ECDSA_PublicKey::_create_verification_op(
+   const PK_Signature_Options_Reader& options) const {
+   require_software_provider(options, algo_name());
 
-   throw Provider_Not_Found(algo_name(), provider);
+   return std::make_unique<ECDSA_Verification_Operation>(*this, options);
 }
 
 std::unique_ptr<PK_Ops::Verification> ECDSA_PublicKey::create_x509_verification_op(
@@ -25846,14 +27941,11 @@ std::unique_ptr<PK_Ops::Verification> ECDSA_PublicKey::create_x509_verification_
    throw Provider_Not_Found(algo_name(), provider);
 }
 
-std::unique_ptr<PK_Ops::Signature> ECDSA_PrivateKey::create_signature_op(RandomNumberGenerator& rng,
-                                                                         std::string_view params,
-                                                                         std::string_view provider) const {
-   if(provider == "base" || provider.empty()) {
-      return std::make_unique<ECDSA_Signature_Operation>(*this, params, rng);
-   }
+std::unique_ptr<PK_Ops::Signature> ECDSA_PrivateKey::_create_signature_op(
+   RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const {
+   require_software_provider(options, algo_name());
 
-   throw Provider_Not_Found(algo_name(), provider);
+   return std::make_unique<ECDSA_Signature_Operation>(*this, options, rng);
 }
 
 }  // namespace Botan
@@ -25970,69 +28062,6 @@ std::optional<SmtpUtf8Mailbox> SmtpUtf8Mailbox::from_string(std::string_view add
 
    return {};
 }
-
-}  // namespace Botan
-/*
-* (C) 1999-2008 Jack Lloyd
-*
-* Botan is released under the Simplified BSD License (see license.txt)
-*/
-
-
-
-#if defined(BOTAN_HAS_EME_OAEP)
-#endif
-
-#if defined(BOTAN_HAS_EME_PKCS1)
-#endif
-
-#if defined(BOTAN_HAS_EME_RAW)
-#endif
-
-namespace Botan {
-
-std::unique_ptr<EncryptionPaddingScheme> EncryptionPaddingScheme::create(std::string_view algo_spec) {
-#if defined(BOTAN_HAS_EME_RAW)
-   if(algo_spec == "Raw") {
-      return std::make_unique<EME_Raw>();
-   }
-#endif
-
-#if defined(BOTAN_HAS_EME_PKCS1)
-   // TODO(Botan4) Remove all but "PKCS1v15"
-   if(algo_spec == "PKCS1v15" || algo_spec == "EME-PKCS1-v1_5") {
-      return std::make_unique<EME_PKCS1v15>();
-   }
-#endif
-
-#if defined(BOTAN_HAS_EME_OAEP)
-   const SCAN_Name req(algo_spec);
-
-   // TODO(Botan4) Remove all but "OAEP"
-   if(req.algo_name() == "OAEP" || req.algo_name() == "EME-OAEP" || req.algo_name() == "EME1") {
-      if(req.arg_count() == 1 || ((req.arg_count() == 2 || req.arg_count() == 3) && req.arg(1) == "MGF1")) {
-         if(auto hash = HashFunction::create(req.arg(0))) {
-            return std::make_unique<OAEP>(std::move(hash), req.arg(2, ""));
-         }
-      } else if(req.arg_count() == 2 || req.arg_count() == 3) {
-         auto mgf_params = parse_algorithm_name(req.arg(1));
-
-         if(mgf_params.size() == 2 && mgf_params[0] == "MGF1") {
-            auto hash = HashFunction::create(req.arg(0));
-            auto mgf1_hash = HashFunction::create(mgf_params[1]);
-
-            if(hash && mgf1_hash) {
-               return std::make_unique<OAEP>(std::move(hash), std::move(mgf1_hash), req.arg(2, ""));
-            }
-         }
-      }
-   }
-#endif
-
-   throw Algorithm_Not_Found(algo_spec);
-}
-
-EncryptionPaddingScheme::~EncryptionPaddingScheme() = default;
 
 }  // namespace Botan
 /*
@@ -26232,53 +28261,53 @@ std::unique_ptr<HashFunction> HashFunction::create(std::string_view algo_spec, s
    }
 #endif
 
-   const SCAN_Name req(algo_spec);
+   const AlgorithmSpec req(algo_spec);
 
 #if defined(BOTAN_HAS_SKEIN_512)
-   if(req.algo_name() == "Skein-512") {
-      return std::make_unique<Skein_512>(req.arg_as_integer(0, 512), req.arg(1, ""));
+   if(auto m = req.match("Skein-512({bits:int=512},{personalization:str=})")) {
+      return std::make_unique<Skein_512>(m->integer("bits"), m->str("personalization"));
    }
 #endif
 
 #if defined(BOTAN_HAS_BLAKE2B)
-   if(req.algo_name() == "Blake2b" || req.algo_name() == "BLAKE2b") {
-      return std::make_unique<BLAKE2b>(req.arg_as_integer(0, 512));
+   if(auto m = req.match("BLAKE2b|Blake2b({bits:int=512})")) {
+      return std::make_unique<BLAKE2b>(m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_BLAKE2S)
-   if(req.algo_name() == "Blake2s" || req.algo_name() == "BLAKE2s") {
-      return std::make_unique<BLAKE2s>(req.arg_as_integer(0, 256));
+   if(auto m = req.match("BLAKE2s|Blake2s({bits:int=256})")) {
+      return std::make_unique<BLAKE2s>(m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_KECCAK)
-   if(req.algo_name() == "Keccak-1600") {
-      return std::make_unique<Keccak_1600>(req.arg_as_integer(0, 512));
+   if(auto m = req.match("Keccak-1600({bits:int=512})")) {
+      return std::make_unique<Keccak_1600>(m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_SHA3)
-   if(req.algo_name() == "SHA-3") {
-      return std::make_unique<SHA_3>(req.arg_as_integer(0, 512));
+   if(auto m = req.match("SHA-3({bits:int=512})")) {
+      return std::make_unique<SHA_3>(m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_SHAKE)
-   if(req.algo_name() == "SHAKE-128" && req.arg_count() == 1) {
-      return std::make_unique<SHAKE_128>(req.arg_as_integer(0));
+   if(auto m = req.match("SHAKE-128({bits:int})")) {
+      return std::make_unique<SHAKE_128>(m->integer("bits"));
    }
-   if(req.algo_name() == "SHAKE-256" && req.arg_count() == 1) {
-      return std::make_unique<SHAKE_256>(req.arg_as_integer(0));
+   if(auto m = req.match("SHAKE-256({bits:int})")) {
+      return std::make_unique<SHAKE_256>(m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_PARALLEL_HASH)
-   if(req.algo_name() == "Parallel") {
+   if(auto m = req.match("Parallel({hash}...)")) {
       std::vector<std::unique_ptr<HashFunction>> hashes;
 
-      for(size_t i = 0; i != req.arg_count(); ++i) {
-         auto h = HashFunction::create(req.arg(i));
+      for(const auto& hash_spec : m->rest("hash")) {
+         auto h = HashFunction::create(hash_spec.to_string());
          if(!h) {
             return nullptr;
          }
@@ -26290,26 +28319,28 @@ std::unique_ptr<HashFunction> HashFunction::create(std::string_view algo_spec, s
 #endif
 
 #if defined(BOTAN_HAS_TRUNCATED_HASH)
-   if(req.algo_name() == "Truncated" && req.arg_count() == 2) {
-      auto hash = HashFunction::create(req.arg(0));
+   if(auto m = req.match("Truncated({hash},{bits:int})")) {
+      auto hash = HashFunction::create(m->str("hash"));
       if(!hash) {
          return nullptr;
       }
 
-      return std::make_unique<Truncated_Hash>(std::move(hash), req.arg_as_integer(1));
+      return std::make_unique<Truncated_Hash>(std::move(hash), m->integer("bits"));
    }
 #endif
 
 #if defined(BOTAN_HAS_COMB4P)
-   if(req.algo_name() == "Comb4P" && req.arg_count() == 2) {
-      auto h1 = HashFunction::create(req.arg(0));
-      auto h2 = HashFunction::create(req.arg(1));
+   if(auto m = req.match("Comb4P({hash1},{hash2})")) {
+      auto h1 = HashFunction::create(m->str("hash1"));
+      auto h2 = HashFunction::create(m->str("hash2"));
 
       if(h1 && h2) {
          return std::make_unique<Comb4P>(std::move(h1), std::move(h2));
       }
    }
 #endif
+
+   BOTAN_UNUSED(req);
 
    return nullptr;
 }
@@ -26588,11 +28619,11 @@ void HMAC::key_schedule(std::span<const uint8_t> key) {
          access key[i % length] but avoiding division due to variable
          time computation on some processors.
          */
-         auto needs_reduction = CT::Mask<size_t>::is_lte(key.size(), i_mod_length);
+         const auto needs_reduction = CT::Mask<size_t>::is_lte(key.size(), i_mod_length);
          i_mod_length = needs_reduction.select(0, i_mod_length);
          const uint8_t kb = key[i_mod_length];
 
-         auto in_range = CT::Mask<size_t>::is_lt(i, key.size());
+         const auto in_range = CT::Mask<size_t>::is_lt(i, key.size());
          m_ikey[i] = static_cast<uint8_t>(in_range.if_set_return(kb));
          i_mod_length += 1;
       }
@@ -26758,6 +28789,8 @@ void HMAC_DRBG::clear_state() {
 
    std::fill(m_V.begin(), m_V.end(), 0x01);
    m_mac->set_key(std::vector<uint8_t>(m_V.size(), 0x00));
+
+   std::fill(m_T.begin(), m_T.end(), 0x00);
 }
 
 std::string HMAC_DRBG::name() const {
@@ -26904,6 +28937,8 @@ std::optional<uint32_t> string_to_ipv4(std::string_view str) {
 
 }  // namespace
 
+IPv4Address::IPv4Address(std::span<const uint8_t, 4> ip) : m_ip(load_be<uint32_t>(ip)) {}
+
 //static
 std::optional<IPv4Address> IPv4Address::from_string(std::string_view str) {
    if(auto ipv4 = string_to_ipv4(str)) {
@@ -26936,7 +28971,7 @@ std::string IPv4Address::to_string() const {
 
    for(size_t i = 0; i != 4; ++i) {
       if(i > 0) {
-         str += ".";
+         str += '.';
       }
       str += std::to_string(addr[i]);
    }
@@ -27016,6 +29051,10 @@ bool IPv4Subnet::contains(const IPv4Address& ip) const {
    return (ip & IPv4Address::netmask(m_prefix_length)) == m_address;
 }
 
+IPv4Address IPv4Subnet::last_address() const {
+   return IPv4Address(m_address.address() | ~IPv4Address::netmask(m_prefix_length).address());
+}
+
 std::string IPv4Subnet::to_string() const {
    return fmt("{}/{}", m_address.to_string(), static_cast<size_t>(m_prefix_length));
 }
@@ -27064,7 +29103,7 @@ std::optional<IPv6Address> IPv6Address::from_string(std::string_view str) {
    size_t post_count = 0;
    bool seen_double_colon = false;
 
-   auto hex_value = [](char c) -> std::optional<uint8_t> {
+   const auto hex_value = [](char c) -> std::optional<uint8_t> {
       if(c >= '0' && c <= '9') {
          return c - '0';
       } else if(c >= 'a' && c <= 'f') {
@@ -27246,7 +29285,7 @@ std::string IPv6Address::to_string() const {
    std::string out;
    out.reserve(39);
 
-   auto append_group = [&](uint16_t group) {
+   const auto append_group = [&](uint16_t group) {
       bool started = false;
       // Write each nibble omitting leading 0s
       for(int s = 12; s >= 0; s -= 4) {
@@ -27378,6 +29417,15 @@ bool IPv6Subnet::contains(const IPv6Address& ip) const {
    return (ip & IPv6Address::netmask(m_prefix_length)) == m_address;
 }
 
+IPv6Address IPv6Subnet::last_address() const {
+   auto last = m_address.to_bytes();
+   const auto mask = IPv6Address::netmask(m_prefix_length).to_bytes();
+   for(size_t i = 0; i != 16; ++i) {
+      last[i] |= static_cast<uint8_t>(~mask[i]);
+   }
+   return IPv6Address(last);
+}
+
 std::string IPv6Subnet::to_string() const {
    return fmt("{}/{}", m_address.to_string(), static_cast<size_t>(m_prefix_length));
 }
@@ -27452,32 +29500,32 @@ std::unique_ptr<KDF> kdf_create_mac_or_hash(std::string_view nm, ParamTs&&... pa
 }  // namespace
 
 std::unique_ptr<KDF> KDF::create(std::string_view algo_spec, std::string_view provider) {
-   const SCAN_Name req(algo_spec);
+   const AlgorithmSpec req(algo_spec);
 
 #if defined(BOTAN_HAS_HKDF)
-   if(req.algo_name() == "HKDF" && req.arg_count() == 1) {
+   if(auto m = req.match("HKDF({prf})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<HKDF>(req.arg(0));
+         return kdf_create_mac_or_hash<HKDF>(m->str("prf"));
       }
    }
 
-   if(req.algo_name() == "HKDF-Extract" && req.arg_count() == 1) {
+   if(auto m = req.match("HKDF-Extract({prf})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<HKDF_Extract>(req.arg(0));
+         return kdf_create_mac_or_hash<HKDF_Extract>(m->str("prf"));
       }
    }
 
-   if(req.algo_name() == "HKDF-Expand" && req.arg_count() == 1) {
+   if(auto m = req.match("HKDF-Expand({prf})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<HKDF_Expand>(req.arg(0));
+         return kdf_create_mac_or_hash<HKDF_Expand>(m->str("prf"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_KDF2)
-   if(req.algo_name() == "KDF2" && req.arg_count() == 1) {
+   if(auto m = req.match("KDF2({hash})")) {
       if(provider.empty() || provider == "base") {
-         if(auto hash = HashFunction::create(req.arg(0))) {
+         if(auto hash = HashFunction::create(m->str("hash"))) {
             return std::make_unique<KDF2>(std::move(hash));
          }
       }
@@ -27485,9 +29533,9 @@ std::unique_ptr<KDF> KDF::create(std::string_view algo_spec, std::string_view pr
 #endif
 
 #if defined(BOTAN_HAS_KDF1_18033)
-   if(req.algo_name() == "KDF1-18033" && req.arg_count() == 1) {
+   if(auto m = req.match("KDF1-18033({hash})")) {
       if(provider.empty() || provider == "base") {
-         if(auto hash = HashFunction::create(req.arg(0))) {
+         if(auto hash = HashFunction::create(m->str("hash"))) {
             return std::make_unique<KDF1_18033>(std::move(hash));
          }
       }
@@ -27495,9 +29543,9 @@ std::unique_ptr<KDF> KDF::create(std::string_view algo_spec, std::string_view pr
 #endif
 
 #if defined(BOTAN_HAS_KDF1)
-   if(req.algo_name() == "KDF1" && req.arg_count() == 1) {
+   if(auto m = req.match("KDF1({hash})")) {
       if(provider.empty() || provider == "base") {
-         if(auto hash = HashFunction::create(req.arg(0))) {
+         if(auto hash = HashFunction::create(m->str("hash"))) {
             return std::make_unique<KDF1>(std::move(hash));
          }
       }
@@ -27505,57 +29553,55 @@ std::unique_ptr<KDF> KDF::create(std::string_view algo_spec, std::string_view pr
 #endif
 
 #if defined(BOTAN_HAS_TLS_V12_PRF)
-   if(req.algo_name() == "TLS-12-PRF" && req.arg_count() == 1) {
+   if(auto m = req.match("TLS-12-PRF({prf})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<TLS_12_PRF>(req.arg(0));
+         return kdf_create_mac_or_hash<TLS_12_PRF>(m->str("prf"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_X942_PRF)
-   if(req.algo_name() == "X9.42-PRF" && req.arg_count() == 1) {
+   if(auto m = req.match("X9.42-PRF({kek:str})")) {
       if(provider.empty() || provider == "base") {
-         return std::make_unique<X942_PRF>(req.arg(0));
+         return std::make_unique<X942_PRF>(m->str("kek"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_SP800_108)
-   if(req.algo_name() == "SP800-108-Counter" && req.arg_count_between(1, 3)) {
+   if(auto m = req.match("SP800-108-Counter({prf},{r:int=32},{L:int=32})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<SP800_108_Counter>(
-            req.arg(0), req.arg_as_integer(1, 32), req.arg_as_integer(2, 32));
+         return kdf_create_mac_or_hash<SP800_108_Counter>(m->str("prf"), m->integer("r"), m->integer("L"));
       }
    }
 
-   if(req.algo_name() == "SP800-108-Feedback" && req.arg_count_between(1, 3)) {
+   if(auto m = req.match("SP800-108-Feedback({prf},{r:int=32},{L:int=32})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<SP800_108_Feedback>(
-            req.arg(0), req.arg_as_integer(1, 32), req.arg_as_integer(2, 32));
+         return kdf_create_mac_or_hash<SP800_108_Feedback>(m->str("prf"), m->integer("r"), m->integer("L"));
       }
    }
 
-   if(req.algo_name() == "SP800-108-Pipeline" && req.arg_count_between(1, 3)) {
+   if(auto m = req.match("SP800-108-Pipeline({prf},{r:int=32},{L:int=32})")) {
       if(provider.empty() || provider == "base") {
-         return kdf_create_mac_or_hash<SP800_108_Pipeline>(
-            req.arg(0), req.arg_as_integer(1, 32), req.arg_as_integer(2, 32));
+         return kdf_create_mac_or_hash<SP800_108_Pipeline>(m->str("prf"), m->integer("r"), m->integer("L"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_SP800_56A)
-   if(req.algo_name() == "SP800-56A" && req.arg_count() == 1) {
+   if(auto m = req.match("SP800-56A({fn})")) {
       if(provider.empty() || provider == "base") {
-         if(auto hash = HashFunction::create(req.arg(0))) {
+         const auto fn = m->str("fn");
+         if(auto hash = HashFunction::create(fn)) {
             return std::make_unique<SP800_56C_One_Step_Hash>(std::move(hash));
          }
-         if(req.arg(0) == "KMAC-128") {
+         if(fn == "KMAC-128") {
             return std::make_unique<SP800_56C_One_Step_KMAC128>();
          }
-         if(req.arg(0) == "KMAC-256") {
+         if(fn == "KMAC-256") {
             return std::make_unique<SP800_56C_One_Step_KMAC256>();
          }
-         if(auto mac = MessageAuthenticationCode::create(req.arg(0))) {
+         if(auto mac = MessageAuthenticationCode::create(fn)) {
             return std::make_unique<SP800_56C_One_Step_HMAC>(std::move(mac));
          }
       }
@@ -27563,15 +29609,16 @@ std::unique_ptr<KDF> KDF::create(std::string_view algo_spec, std::string_view pr
 #endif
 
 #if defined(BOTAN_HAS_SP800_56C)
-   if(req.algo_name() == "SP800-56C" && req.arg_count() == 1) {
+   if(auto m = req.match("SP800-56C({prf})")) {
       if(provider.empty() || provider == "base") {
-         std::unique_ptr<KDF> exp(kdf_create_mac_or_hash<SP800_108_Feedback>(req.arg(0), 32, 32));
+         const auto prf = m->str("prf");
+         std::unique_ptr<KDF> exp(kdf_create_mac_or_hash<SP800_108_Feedback>(prf, 32, 32));
          if(exp) {
-            if(auto mac = MessageAuthenticationCode::create(fmt("HMAC({})", req.arg(0)))) {
+            if(auto mac = MessageAuthenticationCode::create(fmt("HMAC({})", prf))) {
                return std::make_unique<SP800_56C_Two_Step>(std::move(mac), std::move(exp));
             }
 
-            if(auto mac = MessageAuthenticationCode::create(req.arg(0))) {
+            if(auto mac = MessageAuthenticationCode::create(prf)) {
                return std::make_unique<SP800_56C_Two_Step>(std::move(mac), std::move(exp));
             }
          }
@@ -27718,20 +29765,20 @@ namespace Botan {
 
 std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std::string_view algo_spec,
                                                                              std::string_view provider) {
-   const SCAN_Name req(algo_spec);
+   const AlgorithmSpec req(algo_spec);
 
 #if defined(BOTAN_HAS_BLAKE2BMAC)
-   if(req.algo_name() == "Blake2b" || req.algo_name() == "BLAKE2b") {
+   if(auto m = req.match("BLAKE2b|Blake2b({bits:int=512})")) {
       if(provider.empty() || provider == "base") {
-         return std::make_unique<BLAKE2bMAC>(req.arg_as_integer(0, 512));
+         return std::make_unique<BLAKE2bMAC>(m->integer("bits"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_GMAC)
-   if(req.algo_name() == "GMAC" && req.arg_count() == 1) {
+   if(auto m = req.match("GMAC({cipher})")) {
       if(provider.empty() || provider == "base") {
-         if(auto bc = BlockCipher::create(req.arg(0))) {
+         if(auto bc = BlockCipher::create(m->str("cipher"))) {
             return std::make_unique<GMAC>(std::move(bc));
          }
       }
@@ -27739,9 +29786,9 @@ std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std
 #endif
 
 #if defined(BOTAN_HAS_HMAC)
-   if(req.algo_name() == "HMAC" && req.arg_count() == 1) {
+   if(auto m = req.match("HMAC({hash})")) {
       if(provider.empty() || provider == "base") {
-         if(auto hash = HashFunction::create(req.arg(0))) {
+         if(auto hash = HashFunction::create(m->str("hash"))) {
             return std::make_unique<HMAC>(std::move(hash));
          }
       }
@@ -27749,7 +29796,7 @@ std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std
 #endif
 
 #if defined(BOTAN_HAS_POLY1305)
-   if(req.algo_name() == "Poly1305" && req.arg_count() == 0) {
+   if(req.matches("Poly1305")) {
       if(provider.empty() || provider == "base") {
          return std::make_unique<Poly1305>();
       }
@@ -27757,17 +29804,17 @@ std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std
 #endif
 
 #if defined(BOTAN_HAS_SIPHASH)
-   if(req.algo_name() == "SipHash") {
+   if(auto m = req.match("SipHash({c:int=2},{d:int=4})")) {
       if(provider.empty() || provider == "base") {
-         return std::make_unique<SipHash>(req.arg_as_integer(0, 2), req.arg_as_integer(1, 4));
+         return std::make_unique<SipHash>(m->integer("c"), m->integer("d"));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_CMAC)
-   if((req.algo_name() == "CMAC" || req.algo_name() == "OMAC") && req.arg_count() == 1) {
+   if(auto m = req.match("CMAC|OMAC({cipher})")) {
       if(provider.empty() || provider == "base") {
-         if(auto bc = BlockCipher::create(req.arg(0))) {
+         if(auto bc = BlockCipher::create(m->str("cipher"))) {
             return std::make_unique<CMAC>(std::move(bc));
          }
       }
@@ -27775,7 +29822,7 @@ std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std
 #endif
 
 #if defined(BOTAN_HAS_ANSI_X919_MAC)
-   if(req.algo_name() == "X9.19-MAC") {
+   if(req.matches("X9.19-MAC")) {
       if(provider.empty() || provider == "base") {
          return std::make_unique<ANSI_X919_MAC>();
       }
@@ -27783,23 +29830,15 @@ std::unique_ptr<MessageAuthenticationCode> MessageAuthenticationCode::create(std
 #endif
 
 #if defined(BOTAN_HAS_KMAC)
-   if(req.algo_name() == "KMAC-128") {
+   if(auto m = req.match("KMAC-128({bits:int})")) {
       if(provider.empty() || provider == "base") {
-         if(req.arg_count() != 1) {
-            throw Invalid_Argument(
-               "invalid algorithm specification for KMAC-128: need exactly one argument for output bit length");
-         }
-         return std::make_unique<KMAC128>(req.arg_as_integer(0));
+         return std::make_unique<KMAC128>(m->integer("bits"));
       }
    }
 
-   if(req.algo_name() == "KMAC-256") {
+   if(auto m = req.match("KMAC-256({bits:int})")) {
       if(provider.empty() || provider == "base") {
-         if(req.arg_count() != 1) {
-            throw Invalid_Argument(
-               "invalid algorithm specification for KMAC-256: need exactly one argument for output bit length");
-         }
-         return std::make_unique<KMAC256>(req.arg_as_integer(0));
+         return std::make_unique<KMAC256>(m->integer("bits"));
       }
    }
 #endif
@@ -27889,7 +29928,7 @@ void BlockCipherModePaddingMethod::add_padding(std::span<uint8_t> buffer, size_t
    BOTAN_ASSERT_NOMSG(buffer.size() % BS == 0);
    BOTAN_ASSERT_NOMSG(buffer.size() >= BS);
 
-   auto poison = CT::scoped_poison(last_byte_pos, buffer);
+   const auto poison = CT::scoped_poison(last_byte_pos, buffer);
    apply_padding(buffer.last(BS), last_byte_pos);
 }
 
@@ -27898,7 +29937,7 @@ size_t BlockCipherModePaddingMethod::unpad(std::span<const uint8_t> last_block) 
       return last_block.size();
    }
 
-   auto poison = CT::scoped_poison(last_block);
+   const auto poison = CT::scoped_poison(last_block);
    return CT::driveby_unpoison(remove_padding(last_block));
 }
 
@@ -27917,7 +29956,7 @@ void PKCS7_Padding::apply_padding(std::span<uint8_t> last_block, size_t padding_
    const uint8_t start_pos = static_cast<uint8_t>(padding_start_pos);
    const uint8_t padding_len = BS - start_pos;
    for(uint8_t i = 0; i < BS; ++i) {
-      auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
+      const auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
       last_block[i] = needs_padding.select(padding_len, last_block[i]);
    }
 }
@@ -27964,7 +30003,7 @@ void ANSI_X923_Padding::apply_padding(std::span<uint8_t> last_block, size_t padd
    const uint8_t start_pos = static_cast<uint8_t>(padding_start_pos);
    const uint8_t padding_len = BS - start_pos;
    for(uint8_t i = 0; i != BS - 1; ++i) {
-      auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
+      const auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
       last_block[i] = needs_padding.select(0, last_block[i]);
    }
 
@@ -28004,8 +30043,8 @@ void OneAndZeros_Padding::apply_padding(std::span<uint8_t> last_block, size_t pa
    ...
    */
    for(size_t i = 0; i != last_block.size(); ++i) {
-      auto needs_80 = CT::Mask<uint8_t>(CT::Mask<size_t>::is_equal(i, padding_start_pos));
-      auto needs_00 = CT::Mask<uint8_t>(CT::Mask<size_t>::is_gt(i, padding_start_pos));
+      const auto needs_80 = CT::Mask<uint8_t>(CT::Mask<size_t>::is_equal(i, padding_start_pos));
+      const auto needs_00 = CT::Mask<uint8_t>(CT::Mask<size_t>::is_gt(i, padding_start_pos));
       last_block[i] = needs_00.select(0x00, needs_80.select(0x80, last_block[i]));
    }
 }
@@ -28049,7 +30088,7 @@ void ESP_Padding::apply_padding(std::span<uint8_t> last_block, size_t padding_st
 
    uint8_t pad_ctr = 0x01;
    for(uint8_t i = 0; i != BS; ++i) {
-      auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
+      const auto needs_padding = CT::Mask<uint8_t>::is_gte(i, start_pos);
       last_block[i] = needs_padding.select(pad_ctr, last_block[i]);
       pad_ctr = needs_padding.select(pad_ctr + 1, pad_ctr);
    }
@@ -28132,8 +30171,11 @@ std::unique_ptr<Cipher_Mode> Cipher_Mode::create(std::string_view algo,
       return nullptr;
    }
 
+   const AlgorithmSpec spec(algo, AlgorithmSpec::Syntax::CipherMode);
+
 #if defined(BOTAN_HAS_STREAM_CIPHER)
-   if(auto sc = StreamCipher::create(algo)) {
+   // Stream ciphers such as CTR and OFB are also accepted in mode form, eg "AES-128/CTR-BE"
+   if(auto sc = StreamCipher::create(spec.canonical_form())) {
       return std::make_unique<Stream_Cipher_Mode>(std::move(sc));
    }
 #endif
@@ -28144,60 +30186,19 @@ std::unique_ptr<Cipher_Mode> Cipher_Mode::create(std::string_view algo,
    }
 #endif
 
-   if(algo.find('/') != std::string::npos) {
-      const std::vector<std::string> algo_parts = split_on(algo, '/');
-      if(algo_parts.size() < 2) {
-         return std::unique_ptr<Cipher_Mode>();
-      }
-      const std::string_view cipher_name = algo_parts[0];
-      const std::vector<std::string> mode_info = parse_algorithm_name(algo_parts[1]);
-
-      if(mode_info.empty()) {
-         return std::unique_ptr<Cipher_Mode>();
-      }
-
-      std::ostringstream mode_name;
-
-      mode_name << mode_info[0] << '(' << cipher_name;
-      for(size_t i = 1; i < mode_info.size(); ++i) {
-         mode_name << ',' << mode_info[i];
-      }
-      for(size_t i = 2; i < algo_parts.size(); ++i) {
-         mode_name << ',' << algo_parts[i];
-      }
-      mode_name << ')';
-
-      return Cipher_Mode::create(mode_name.str(), direction, provider);
-   }
-
 #if defined(BOTAN_HAS_BLOCK_CIPHER)
-
-   const SCAN_Name spec(algo);
-
-   if(spec.arg_count() == 0) {
-      return std::unique_ptr<Cipher_Mode>();
-   }
-
-   auto bc = BlockCipher::create(spec.arg(0), provider);
-
-   if(!bc) {
-      return std::unique_ptr<Cipher_Mode>();
-   }
-
    #if defined(BOTAN_HAS_MODE_CBC)
-   if(spec.algo_name() == "CBC") {
-      const std::string padding = spec.arg(1, "PKCS7");
+   if(auto m = spec.match("CBC({cipher},{padding:str=PKCS7})")) {
+      if(auto bc = BlockCipher::create(m->str("cipher"), provider)) {
+         const auto padding = m->str("padding");
 
-      if(padding == "CTS") {
-         if(direction == Cipher_Dir::Encryption) {
-            return std::make_unique<CTS_Encryption>(std::move(bc));
-         } else {
-            return std::make_unique<CTS_Decryption>(std::move(bc));
-         }
-      } else {
-         auto pad = BlockCipherModePaddingMethod::create(padding);
-
-         if(pad) {
+         if(padding == "CTS") {
+            if(direction == Cipher_Dir::Encryption) {
+               return std::make_unique<CTS_Encryption>(std::move(bc));
+            } else {
+               return std::make_unique<CTS_Decryption>(std::move(bc));
+            }
+         } else if(auto pad = BlockCipherModePaddingMethod::create(padding)) {
             if(direction == Cipher_Dir::Encryption) {
                return std::make_unique<CBC_Encryption>(std::move(bc), std::move(pad));
             } else {
@@ -28209,27 +30210,33 @@ std::unique_ptr<Cipher_Mode> Cipher_Mode::create(std::string_view algo,
    #endif
 
    #if defined(BOTAN_HAS_MODE_XTS)
-   if(spec.algo_name() == "XTS") {
-      if(direction == Cipher_Dir::Encryption) {
-         return std::make_unique<XTS_Encryption>(std::move(bc));
-      } else {
-         return std::make_unique<XTS_Decryption>(std::move(bc));
+   if(auto m = spec.match("XTS({cipher})")) {
+      if(auto bc = BlockCipher::create(m->str("cipher"), provider)) {
+         if(direction == Cipher_Dir::Encryption) {
+            return std::make_unique<XTS_Encryption>(std::move(bc));
+         } else {
+            return std::make_unique<XTS_Decryption>(std::move(bc));
+         }
       }
    }
    #endif
 
    #if defined(BOTAN_HAS_MODE_CFB)
-   if(spec.algo_name() == "CFB") {
-      const size_t feedback_bits = spec.arg_as_integer(1, 8 * bc->block_size());
-      if(direction == Cipher_Dir::Encryption) {
-         return std::make_unique<CFB_Encryption>(std::move(bc), feedback_bits);
-      } else {
-         return std::make_unique<CFB_Decryption>(std::move(bc), feedback_bits);
+   if(auto m = spec.match("CFB({cipher},{feedback_bits:int?})")) {
+      if(auto bc = BlockCipher::create(m->str("cipher"), provider)) {
+         const size_t feedback_bits = m->has("feedback_bits") ? m->integer("feedback_bits") : 8 * bc->block_size();
+         if(direction == Cipher_Dir::Encryption) {
+            return std::make_unique<CFB_Encryption>(std::move(bc), feedback_bits);
+         } else {
+            return std::make_unique<CFB_Decryption>(std::move(bc), feedback_bits);
+         }
       }
    }
    #endif
 
 #endif
+
+   BOTAN_UNUSED(spec);
 
    return std::unique_ptr<Cipher_Mode>();
 }
@@ -28239,7 +30246,7 @@ std::vector<std::string> Cipher_Mode::providers(std::string_view algo_spec) {
    const std::vector<std::string>& possible = {"base", "commoncrypto"};
    std::vector<std::string> providers;
    for(auto&& prov : possible) {
-      auto mode = Cipher_Mode::create(algo_spec, Cipher_Dir::Encryption, prov);
+      const auto mode = Cipher_Mode::create(algo_spec, Cipher_Dir::Encryption, prov);
       if(mode) {
          providers.push_back(prov);  // available
       }
@@ -28251,12 +30258,15 @@ std::vector<std::string> Cipher_Mode::providers(std::string_view algo_spec) {
 /*
 * Comba Multiplication and Squaring
 *
-* This file was automatically generated by ./src/scripts/dev_tools/gen_mp_comba.py on 2026-04-24
+* This file was automatically generated by ./src/scripts/dev_tools/gen_mp_comba.py on 2026-10-13
 * All manual changes will be lost. Edit the script instead.
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
 
+
+#if defined(BOTAN_HAS_MP_MULX)
+#endif
 
 namespace Botan {
 
@@ -28264,6 +30274,12 @@ namespace Botan {
 * Comba 4x4 Squaring
 */
 void bigint_comba_sqr4(word z[8], const word x[4]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_sqr4(z, x);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], x[0]);
@@ -28290,6 +30306,12 @@ void bigint_comba_sqr4(word z[8], const word x[4]) {
 * Comba 4x4 Multiplication
 */
 void bigint_comba_mul4(word z[8], const word x[4], const word y[4]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_mul4(z, x, y);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], y[0]);
@@ -28322,6 +30344,12 @@ void bigint_comba_mul4(word z[8], const word x[4], const word y[4]) {
 * Comba 6x6 Squaring
 */
 void bigint_comba_sqr6(word z[12], const word x[6]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_sqr6(z, x);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], x[0]);
@@ -28363,6 +30391,12 @@ void bigint_comba_sqr6(word z[12], const word x[6]) {
 * Comba 6x6 Multiplication
 */
 void bigint_comba_mul6(word z[12], const word x[6], const word y[6]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_mul6(z, x, y);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], y[0]);
@@ -28540,6 +30574,12 @@ void bigint_comba_mul7(word z[14], const word x[7], const word y[7]) {
 * Comba 8x8 Squaring
 */
 void bigint_comba_sqr8(word z[16], const word x[8]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_sqr8(z, x);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], x[0]);
@@ -28600,6 +30640,12 @@ void bigint_comba_sqr8(word z[16], const word x[8]) {
 * Comba 8x8 Multiplication
 */
 void bigint_comba_mul8(word z[16], const word x[8], const word y[8]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_mul8(z, x, y);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], y[0]);
@@ -28688,6 +30734,12 @@ void bigint_comba_mul8(word z[16], const word x[8], const word y[8]) {
 * Comba 9x9 Squaring
 */
 void bigint_comba_sqr9(word z[18], const word x[9]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_sqr9(z, x);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], x[0]);
@@ -28759,6 +30811,12 @@ void bigint_comba_sqr9(word z[18], const word x[9]) {
 * Comba 9x9 Multiplication
 */
 void bigint_comba_mul9(word z[18], const word x[9], const word y[9]) {
+#if defined(BOTAN_HAS_MP_MULX)
+   if(CPUID::has(CPUID::Feature::BMI, CPUID::Feature::ADX)) {
+      return bigint_mulx_mul9(z, x, y);
+   }
+#endif
+
    word3<word> accum;
 
    accum.mul(x[0], y[0]);
@@ -30689,6 +32747,9 @@ void bigint_sqr(word z[], size_t z_size, const word x[], size_t x_size, size_t x
 
 
 
+#if defined(BOTAN_HAS_MP_MULX)
+#endif
+
 namespace Botan {
 
 namespace {
@@ -30812,6 +32873,38 @@ void bigint_monty_redc_generic(
    */
 
    bigint_monty_maybe_sub(p_size, r, w1, ws, p);
+}
+
+void bigint_monty_mul(
+   word z[], const word x[], const word y[], const word p[], size_t p_size, word p_dash, word ws[], size_t ws_size) {
+   BOTAN_ARG_CHECK(ws_size >= 4 * p_size && p_size > 0, "Invalid workspace for Montgomery multiplication");
+
+#if defined(BOTAN_HAS_MP_MULX)
+   if(use_mulx_monty(p_size)) {
+      return bigint_mulx_monty_mul(z, x, y, p, p_size, p_dash, ws);
+   }
+#endif
+
+   word* prod = ws;
+   word* mul_ws = ws + 2 * p_size;
+   bigint_mul(prod, 2 * p_size, x, p_size, p_size, y, p_size, p_size, mul_ws, 2 * p_size);
+   bigint_monty_redc(z, prod, p, p_size, p_dash, mul_ws, 2 * p_size);
+}
+
+void bigint_monty_sqr(word z[], const word x[], const word p[], size_t p_size, word p_dash, word ws[], size_t ws_size) {
+   BOTAN_ARG_CHECK(ws_size >= 4 * p_size && p_size > 0, "Invalid workspace for Montgomery squaring");
+
+   word* prod = ws;
+
+#if defined(BOTAN_HAS_MP_MULX)
+   if(use_mulx_monty(p_size)) {
+      return bigint_mulx_monty_sqr(z, x, p, p_size, p_dash, ws);
+   }
+#endif
+
+   word* mul_ws = ws + 2 * p_size;
+   bigint_sqr(prod, 2 * p_size, x, p_size, p_size, mul_ws, 2 * p_size);
+   bigint_monty_redc(z, prod, p, p_size, p_dash, mul_ws, 2 * p_size);
 }
 
 }  // namespace Botan
@@ -33318,13 +35411,7 @@ Barrett_Reduction Barrett_Reduction::for_secret_modulus(const BigInt& mod) {
 }
 
 Barrett_Reduction Barrett_Reduction::for_public_modulus(const BigInt& mod) {
-   BOTAN_ARG_CHECK(mod.signum() > 0, "Modulus must be positive");
-
-   const size_t mod_words = mod.sig_words();
-
-   // Compute mu = floor(2^{2k} / m)
-   const size_t mu_bits = 2 * WordInfo<word>::bits * mod_words;
-   return Barrett_Reduction(mod, vartime_divide_pow2k(mu_bits, mod), mod_words);
+   return Barrett_Reduction::for_secret_modulus(mod);
 }
 
 namespace {
@@ -33352,14 +35439,12 @@ BigInt barrett_reduce(
       ws.resize(2 * (mod_words + 2));
    }
 
-   CT::poison(x_words);
-
    /*
    * Following the notation of Handbook of Applied Cryptography
    * Algorithm 14.42 "Barrett modular reduction", page 604
    * <https://cacr.uwaterloo.ca/hac/about/chap14.pdf>
    *
-   * Using `mu` for μ in the code
+   * Using `mu` for µ in the code
    */
 
    // Compute q1 = floor(x / 2^(k - 1)) which is equivalent to ignoring the low (k-1) words
@@ -33369,7 +35454,7 @@ BigInt barrett_reduce(
 
    copy_mem(r.data(), x_words.data() + (mod_words - 1), mod_words + 1);
 
-   // Now compute q2 = q1 * μ
+   // Now compute q2 = q1 * µ
 
    // We allocate more size than required since this allows Karatsuba more often;
    // just `mu_words + (mod_words + 1)` is sufficient
@@ -33417,7 +35502,7 @@ BigInt barrett_reduce(
    CT::Mask<word>::is_equal(static_cast<word>(relative_size), 1).select_n(r.data(), ws.data(), r.data(), mod_words + 2);
 
    /*
-   * Per HAC Note 14.44 (ii) "step 4 is repeated at most twice since 0 ≤ r < 3m"
+   * Per HAC Note 14.44 (ii) "step 4 is repeated at most twice since 0 <= r < 3m"
    */
    const size_t bound = 2;
 
@@ -33427,17 +35512,12 @@ BigInt barrett_reduce(
       CT::Mask<word>::is_zero(borrow).select_n(r.data(), ws.data(), r.data(), mod_words + 1);
    }
 
-   CT::unpoison(q2);
-   CT::unpoison(r);
-   CT::unpoison(ws);
-   CT::unpoison(x_words);
-
    return BigInt::_from_words(r);
 }
 
 CT::Choice acceptable_barrett_input(const BigInt& x, const BigInt& modulus) {
-   auto x_is_positive = CT::Choice::from_int(static_cast<uint32_t>(x.signum() >= 0));
-   auto x_lt_mod = bigint_ct_is_lt(x._data(), x.size(), modulus._data(), modulus.sig_words()).as_choice();
+   const auto x_is_positive = CT::Choice::from_int(static_cast<uint32_t>(x.signum() >= 0));
+   const auto x_lt_mod = bigint_ct_is_lt(x._data(), x.size(), modulus._data(), modulus.sig_words()).as_choice();
    return x_is_positive && x_lt_mod;
 }
 
@@ -33581,7 +35661,7 @@ bool generate_dsa_primes(RandomNumberGenerator& rng,
    q.set_bit(qbits - 1);
    q.set_bit(0);
 
-   if(!is_prime(q, rng, 128, true)) {
+   if(!is_prime_vartime(q, rng, 128, true)) {
       return false;
    }
 
@@ -33607,7 +35687,7 @@ bool generate_dsa_primes(RandomNumberGenerator& rng,
          // Variable time division is OK here since DSA primes are public anyway
          p = X - ((X % q2) - 1);
 
-         if(p.bits() == pbits && is_prime(p, rng, 128, true)) {
+         if(p.bits() == pbits && is_prime_vartime(p, rng, 128, true)) {
             return true;
          }
       }
@@ -33647,11 +35727,9 @@ namespace {
 class Prime_Sieve final {
    public:
       Prime_Sieve(const BigInt& init_value, size_t sieve_size, word step, bool check_2p1) :
-            m_sieve(std::min(sieve_size, PRIME_TABLE_SIZE)), m_step(step), m_check_2p1(check_2p1) {
-         for(size_t i = 0; i != m_sieve.size(); ++i) {
-            m_sieve[i] = ct_mod_word(init_value, PRIMES[i]);
-         }
-      }
+            m_sieve(mod_small_primes(init_value, std::min(sieve_size, PRIME_TABLE_SIZE))),
+            m_step(step),
+            m_check_2p1(check_2p1) {}
 
       size_t sieve_size() const { return m_sieve.size(); }
 
@@ -33680,6 +35758,15 @@ class Prime_Sieve final {
          }
 
          return passes.as_bool();
+      }
+
+      // Add r to the sieved value, in constant time with respect to r
+      void add(uint64_t r) {
+         const auto r_mod = mod_small_primes(r, m_sieve.size());
+         for(size_t i = 0; i != m_sieve.size(); ++i) {
+            const word next = m_sieve[i] + r_mod[i];
+            m_sieve[i] = next - CT::Mask<word>::is_gte(next, PRIMES[i]).if_set_return(PRIMES[i]);
+         }
       }
 
    private:
@@ -33770,15 +35857,14 @@ BigInt random_prime_with_sieve(RandomNumberGenerator& rng,
 
          BOTAN_DEBUG_ASSERT(no_small_multiples(p, sieve));
 
-         auto mod_p = Barrett_Reduction::for_secret_modulus(p);
-         const Montgomery_Params monty_p(p, mod_p);
+         const Montgomery_Params monty_p(p);
 
          if(coprime > 1) {
             /*
             First do a single M-R iteration to quickly eliminate most non-primes,
             before doing the coprimality check which is expensive
             */
-            if(!is_miller_rabin_probable_prime(p, mod_p, monty_p, rng, 1)) {
+            if(!is_miller_rabin_probable_prime(p, monty_p, rng, 1)) {
                continue;
             }
 
@@ -33795,11 +35881,11 @@ BigInt random_prime_with_sieve(RandomNumberGenerator& rng,
             break;
          }
 
-         if(!is_miller_rabin_probable_prime(p, mod_p, monty_p, rng, mr_trials)) {
+         if(!is_miller_rabin_probable_prime(p, monty_p, rng, mr_trials)) {
             continue;
          }
 
-         if(prob > 32 && !is_lucas_probable_prime(p, mod_p)) {
+         if(prob > 32 && !is_lucas_probable_prime(p, monty_p)) {
             continue;
          }
 
@@ -33892,7 +35978,7 @@ BigInt generate_rsa_prime(RandomNumberGenerator& keygen_rng,
    while(true) {
       BigInt p(keygen_rng, bits);
 
-      auto scope = CT::scoped_poison(p);
+      const auto scope = CT::scoped_poison(p);
 
       /*
       Force high two bits so multiplication always results in expected n bit integer
@@ -33911,6 +35997,21 @@ BigInt generate_rsa_prime(RandomNumberGenerator& keygen_rng,
 
       Prime_Sieve sieve(p, bits, step, false);
 
+      /*
+      * Which candidates pass the sieve and are then rejected is visible to a side
+      * channel, and their offsets from the final prime would reveal its residues
+      * modulo the sieve primes. After each rejection, skip ahead by a secret random
+      * multiple of the step so that these offsets are unknown.
+      */
+      const auto skip_ahead = [&]() {
+         // Always 64 bits so that the output does not depend on the word size
+         uint64_t r = load_le<uint64_t>(keygen_rng.random_array<8>());
+         CT::poison(r);
+         r *= step;
+         p += BigInt::from_u64(r);
+         sieve.add(r);
+      };
+
       for(size_t attempt = 0; attempt <= MAX_ATTEMPTS; ++attempt) {
          p += step;
 
@@ -33920,15 +36021,15 @@ BigInt generate_rsa_prime(RandomNumberGenerator& keygen_rng,
 
          BOTAN_DEBUG_ASSERT(no_small_multiples(p, sieve));
 
-         auto mod_p = Barrett_Reduction::for_secret_modulus(p);
-         const Montgomery_Params monty_p(p, mod_p);
+         const Montgomery_Params monty_p(p);
 
          /*
          * Do a single primality test first before checking coprimality, since
          * currently a single Miller-Rabin test is faster than computing gcd,
          * and this eliminates almost all wasted gcd computations.
          */
-         if(!is_miller_rabin_probable_prime(p, mod_p, monty_p, prime_test_rng, 1)) {
+         if(!is_miller_rabin_probable_prime(p, monty_p, prime_test_rng, 1)) {
+            skip_ahead();
             continue;
          }
 
@@ -33936,6 +36037,7 @@ BigInt generate_rsa_prime(RandomNumberGenerator& keygen_rng,
          * Check if p - 1 and coprime are relatively prime.
          */
          if(gcd(p - 1, coprime) > 1) {
+            skip_ahead();
             continue;
          }
 
@@ -33943,9 +36045,11 @@ BigInt generate_rsa_prime(RandomNumberGenerator& keygen_rng,
             break;
          }
 
-         if(is_miller_rabin_probable_prime(p, mod_p, monty_p, prime_test_rng, mr_trials)) {
+         if(is_miller_rabin_probable_prime(p, monty_p, prime_test_rng, mr_trials)) {
             return p;
          }
+
+         skip_ahead();
       }
    }
 }
@@ -33994,7 +36098,7 @@ BigInt inverse_mod_odd_modulus(const BigInt& n, const BigInt& mod) {
    BOTAN_ASSERT_NOMSG(n.signum() >= 0);
    BOTAN_ASSERT_NOMSG(mod.signum() > 0);
    BOTAN_ASSERT_NOMSG(n < mod);
-   BOTAN_ASSERT_NOMSG(mod >= 3 && mod.is_odd());
+   BOTAN_ASSERT_NOMSG(mod >= 3 && CT::driveby_unpoison(mod.is_odd()));
 
    /*
    This uses a modular inversion algorithm designed by Niels Möller
@@ -34036,9 +36140,7 @@ BigInt inverse_mod_odd_modulus(const BigInt& n, const BigInt& mod) {
    copy_mem(mp1o2, mod._data(), std::min(mod.size(), mod_words));
    bigint_shr1(mp1o2, mod_words, 1);
    const word carry = bigint_add2(mp1o2, mod_words, u_w, 1);
-   BOTAN_ASSERT_NOMSG(carry == 0);
-
-   CT::poison(tmp_mem.data(), tmp_mem.size());
+   BOTAN_ASSERT_NOMSG(CT::driveby_unpoison(carry == 0));
 
    // Only n.bits() + mod.bits() iterations are required, but avoid leaking the size of n
    const size_t execs = 2 * mod.bits();
@@ -34092,8 +36194,6 @@ BigInt inverse_mod_odd_modulus(const BigInt& n, const BigInt& mod) {
    */
    clear_mem(&tmp_mem[mod_words], 4 * mod_words);
 
-   CT::unpoison(tmp_mem.data(), tmp_mem.size());
-
    BigInt r;
    r.swap_reg(tmp_mem);
    return r;
@@ -34121,15 +36221,16 @@ BigInt inverse_mod_pow2(const BigInt& a1, size_t k) {
 
    const size_t a_words = a.sig_words();
 
-   X.grow_to(round_up(k, WordInfo<word>::bits) / WordInfo<word>::bits);
-   b.grow_to(a_words);
-
    /*
    Hide the exact value of k. k is anyway known to word length
    granularity because of the length of a, so no point in doing more
    than this.
    */
-   const size_t iter = round_up(k, WordInfo<word>::bits);
+   const size_t k_words = ceil_division(k, WordInfo<word>::bits);
+   const size_t iter = k_words * WordInfo<word>::bits;
+
+   X.grow_to(k_words);
+   b.grow_to(a_words);
 
    for(size_t i = 0; i != iter; ++i) {
       const bool b0 = b.get_bit(0);
@@ -34141,7 +36242,6 @@ BigInt inverse_mod_pow2(const BigInt& a1, size_t k) {
 
    X.mask_bits(k);
 
-   CT::unpoison(X);
    return X;
 }
 
@@ -34254,7 +36354,7 @@ BigInt inverse_mod_secret_prime(const BigInt& x, const BigInt& p) {
    BOTAN_ARG_CHECK(p.signum() > 0, "Modulus must be positive");
    BOTAN_ARG_CHECK(x.signum() > 0, "Input must be positive");
    BOTAN_ARG_CHECK(x < p, "Input must be less than modulus");
-   BOTAN_ARG_CHECK(p.is_odd() && p > 1, "Primes are odd integers greater than 1");
+   BOTAN_ARG_CHECK(CT::driveby_unpoison(p.is_odd()) && p > 1, "Primes are odd integers greater than 1");
 
    // TODO possibly use FLT, or the algorithm presented for this case in
    // Handbook of Elliptic and Hyperelliptic Curve Cryptography
@@ -34292,7 +36392,7 @@ uint64_t barrett_mod_65537(uint64_t x) {
    const uint64_t q = (x * c) >> s;
    const uint64_t r = x - q * mod;
 
-   auto r_gt_mod = CT::Mask<uint64_t>::is_gte(r, mod);
+   const auto r_gt_mod = CT::Mask<uint64_t>::is_gte(r, mod);
    return r - r_gt_mod.if_set_return(mod);
 }
 
@@ -34309,13 +36409,14 @@ word inverse_mod_65537(word x) {
 
 }  // namespace
 
-BigInt compute_rsa_secret_exponent(const BigInt& e, const BigInt& phi_n, const BigInt& p, const BigInt& q) {
-   /*
-   * Both p - 1 and q - 1 are chosen to be relatively prime to e. Thus
-   * phi(n), the least common multiple of p - 1 and q - 1, is also
-   * relatively prime to e.
-   */
-   BOTAN_DEBUG_ASSERT(gcd(e, phi_n) == 1);
+std::optional<BigInt> compute_rsa_secret_exponent(const BigInt& e,
+                                                  const BigInt& phi_n,
+                                                  const BigInt& p,
+                                                  const BigInt& q) {
+   BOTAN_ARG_CHECK(e > 0 && phi_n > 0, "RSA exponent and lcm(p-1, q-1) must be positive");
+
+   // TODO possibly do something else taking advantage of the special structure here
+   BOTAN_UNUSED(p, q);
 
    if(e == 65537) {
       /*
@@ -34332,20 +36433,25 @@ BigInt compute_rsa_secret_exponent(const BigInt& e, const BigInt& phi_n, const B
       constexpr word e_w = 65537;
 
       const word phi_mod_e = ct_mod_word(phi_n, e_w);
-      const word inv_phi_mod_e = inverse_mod_65537(phi_mod_e);
-      BOTAN_DEBUG_ASSERT((inv_phi_mod_e * phi_mod_e) % e_w == 1);
-      const word neg_inv_phi_mod_e = (e_w - inv_phi_mod_e);
-      return ct_divide_word((phi_n * neg_inv_phi_mod_e) + 1, e_w);
-   } else {
-      // TODO possibly do something else taking advantage of the special structure here
 
-      BOTAN_UNUSED(p, q);
-      if(auto d = inverse_mod_general(e, phi_n)) {
-         return *d;
-      } else {
-         throw Internal_Error("Failed to compute RSA secret exponent");
+      // If e divides phi_n there is no inverse, which the general path below reports
+      if(CT::driveby_unpoison(phi_mod_e != 0)) {
+         const word inv_phi_mod_e = inverse_mod_65537(phi_mod_e);
+         BOTAN_DEBUG_ASSERT((inv_phi_mod_e * phi_mod_e) % e_w == 1);
+         const word neg_inv_phi_mod_e = (e_w - inv_phi_mod_e);
+         return ct_divide_word((phi_n * neg_inv_phi_mod_e) + 1, e_w);
       }
    }
+
+   // inverse_mod_general requires its argument to be reduced
+   const BigInt e_mod_phi = ct_modulo(e, phi_n);
+
+   if(e_mod_phi.is_zero()) {
+      return std::nullopt;
+   }
+
+   CT::unpoison_all(e_mod_phi, phi_n);
+   return inverse_mod_general(e_mod_phi, phi_n);
 }
 
 BigInt inverse_mod(const BigInt& n, const BigInt& mod) {
@@ -34398,13 +36504,18 @@ bool ranges_overlap(const word* a, size_t na, const word* b, size_t nb) {
 }  // namespace
 
 Montgomery_Params::Data::Data(const BigInt& p, const Barrett_Reduction& mod_p) {
-   if(p.is_even() || p < 3) {
+   if(CT::driveby_unpoison(p.is_even()) || p < 3) {
       throw Invalid_Argument("Montgomery_Params invalid modulus");
    }
 
    m_p = p;
+   m_p_bits = m_p.bits();
    m_p_words = m_p.sig_words();
    m_p_dash = monty_inverse(m_p.word_at(0));
+
+   // floor(2^(bits(p) - 1 + WB) / p), derived from Barrett's floor(2^(2*WB*p_words) / p)
+   m_p_top_mu =
+      (mod_p.mu() >> (2 * WordInfo<word>::bits * m_p_words - (m_p_bits - 1 + WordInfo<word>::bits))).word_at(0);
 
    const BigInt r = BigInt::power_of_2(m_p_words * WordInfo<word>::bits);
 
@@ -34594,7 +36705,7 @@ Montgomery_Int Montgomery_Int::one(const Montgomery_Params& params) {
 
 Montgomery_Int Montgomery_Int::from_wide_int(const Montgomery_Params& params, const BigInt& x) {
    secure_vector<word> ws;
-   auto redc_x = params.mul(params.redc(x, ws), params.R3(), ws);
+   const auto redc_x = params.mul(params.redc(x, ws), params.R3(), ws);
    return Montgomery_Int(params, redc_x, false);
 }
 
@@ -34683,16 +36794,14 @@ Montgomery_Int Montgomery_Int::mul(const Montgomery_Int& other, secure_vector<wo
    const size_t p_size = m_params.p_words();
    BOTAN_ASSERT_NOMSG(m_v.size() == p_size && other.m_v.size() == p_size);
 
-   if(ws.size() < 2 * p_size) {
-      ws.resize(2 * p_size);
+   if(ws.size() < 4 * p_size) {
+      ws.resize(4 * p_size);
    }
 
-   secure_vector<word> z(2 * p_size);
+   secure_vector<word> z(p_size);
 
-   bigint_mul(z.data(), z.size(), m_v.data(), p_size, p_size, other.m_v.data(), p_size, p_size, ws.data(), ws.size());
-
-   bigint_monty_redc_inplace(z.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
-   z.resize(p_size);  // truncate off high zero words
+   bigint_monty_mul(
+      z.data(), m_v.data(), other.m_v.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
 
    return Montgomery_Int(m_params, std::move(z));
 }
@@ -34706,25 +36815,12 @@ Montgomery_Int& Montgomery_Int::mul_by(std::span<const word> other, secure_vecto
    const size_t p_size = m_params.p_words();
    BOTAN_ASSERT_NOMSG(m_v.size() == p_size && other.size() == p_size);
 
-   if(ws.size() < 2 * p_size) {
-      ws.resize(2 * p_size);
+   if(ws.size() < 4 * p_size) {
+      ws.resize(4 * p_size);
    }
 
-   auto do_mul_by = [&](std::span<word> z) {
-      bigint_mul(z.data(), z.size(), m_v.data(), p_size, p_size, other.data(), p_size, p_size, ws.data(), ws.size());
-
-      bigint_monty_redc_inplace(z.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
-
-      copy_mem(m_v, z.first(p_size));
-   };
-
-   if(p_size <= MontgomeryUseStackLimit) {
-      std::array<word, 2 * MontgomeryUseStackLimit> z{};
-      do_mul_by(z);
-   } else {
-      secure_vector<word> z(2 * p_size);
-      do_mul_by(z);
-   }
+   bigint_monty_mul(
+      m_v.data(), m_v.data(), other.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
 
    return (*this);
 }
@@ -34733,29 +36829,142 @@ Montgomery_Int& Montgomery_Int::square_this_n_times(secure_vector<word>& ws, siz
    const size_t p_size = m_params.p_words();
    BOTAN_ASSERT_NOMSG(m_v.size() == p_size);
 
-   if(ws.size() < 2 * p_size) {
-      ws.resize(2 * p_size);
+   if(ws.size() < 4 * p_size) {
+      ws.resize(4 * p_size);
    }
 
-   auto do_sqr_n = [&](std::span<word> z) {
-      for(size_t i = 0; i != n; ++i) {
-         bigint_sqr(z.data(), 2 * p_size, m_v.data(), p_size, p_size, ws.data(), ws.size());
-
-         bigint_monty_redc_inplace(z.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
-
-         copy_mem(m_v, std::span{z}.first(p_size));
-      }
-   };
-
-   if(p_size <= MontgomeryUseStackLimit) {
-      std::array<word, 2 * MontgomeryUseStackLimit> z{};
-      do_sqr_n(z);
-   } else {
-      secure_vector<word> z(2 * p_size);
-      do_sqr_n(z);
+   for(size_t i = 0; i != n; ++i) {
+      bigint_monty_sqr(m_v.data(), m_v.data(), m_params.p()._data(), p_size, m_params.p_dash(), ws.data(), ws.size());
    }
 
    return (*this);
+}
+
+void Montgomery_Int::add_mod_p(std::span<const word> other) {
+   const size_t p_size = m_params.p_words();
+   BOTAN_ASSERT_NOMSG(m_v.size() == p_size && other.size() == p_size);
+
+   const auto do_add = [&](std::span<word> t) {
+      const word carry = bigint_add3(t.data(), m_v.data(), p_size, other.data(), p_size);
+      bigint_monty_maybe_sub(p_size, m_v.data(), carry, t.data(), m_params.p()._data());
+   };
+
+   if(p_size <= MontgomeryUseStackLimit) {
+      std::array<word, MontgomeryUseStackLimit> t{};
+      do_add(std::span{t}.first(p_size));
+   } else {
+      secure_vector<word> t(p_size);
+      do_add(t);
+   }
+}
+
+Montgomery_Int& Montgomery_Int::operator+=(const Montgomery_Int& other) {
+   BOTAN_STATE_CHECK(other.m_params == m_params);
+   this->add_mod_p(other.m_v);
+   return (*this);
+}
+
+Montgomery_Int& Montgomery_Int::operator-=(const Montgomery_Int& other) {
+   BOTAN_STATE_CHECK(other.m_params == m_params);
+
+   const size_t p_size = m_params.p_words();
+   BOTAN_ASSERT_NOMSG(m_v.size() == p_size && other.m_v.size() == p_size);
+
+   const word borrow = bigint_sub2(m_v.data(), p_size, other.m_v.data(), p_size);
+   bigint_cnd_add(borrow, m_v.data(), m_params.p()._data(), p_size);
+
+   return (*this);
+}
+
+Montgomery_Int& Montgomery_Int::mul_by_word(word d) {
+   constexpr size_t WB = WordInfo<word>::bits;
+
+   BOTAN_ARG_CHECK(!CT::Mask<word>::expand(d >> (WB - 2)).as_bool(), "Multiplier too large");
+
+   const size_t p_size = m_params.p_words();
+   BOTAN_ASSERT_NOMSG(m_v.size() == p_size);
+
+   const word* p = m_params.p()._data();
+
+   const auto do_mul = [&](std::span<word> t) {
+      // t = x*d, which is less than d*p < 2^(bits(p) - 2 + WB)
+      bigint_linmul3(t.data(), m_v.data(), p_size, d);
+
+      /*
+      * Estimate q = floor(t/p) as floor(T*mu / 2^(WB+1)), where T is the WB bits
+      * of t starting at bit bits(p) - 2 and mu = floor(2^(bits(p) - 1 + WB) / p).
+      * The estimate is never too high, and is low by at most one.
+      */
+      const size_t pos = m_params.p_bits() - 2;
+      const size_t pos_word = pos / WB;
+      const size_t pos_bit = pos % WB;
+      const word T = (t[pos_word] >> pos_bit) | ((t[pos_word + 1] << 1) << (WB - 1 - pos_bit));
+
+      word q = 0;
+      word_madd2(T, m_params.p_top_mu(), &q);
+      q >>= 1;
+
+      // Now t - q*p < 2*p
+      const word t_hi = t[p_size] - bigint_submul(t.data(), p, p_size, q);
+      bigint_monty_maybe_sub(p_size, m_v.data(), t_hi, t.data(), p);
+   };
+
+   if(p_size <= MontgomeryUseStackLimit) {
+      std::array<word, MontgomeryUseStackLimit + 1> t{};
+      do_mul(std::span{t}.first(p_size + 1));
+   } else {
+      secure_vector<word> t(p_size + 1);
+      do_mul(t);
+   }
+
+   return (*this);
+}
+
+Montgomery_Int& Montgomery_Int::div2() {
+   const size_t p_size = m_params.p_words();
+   BOTAN_ASSERT_NOMSG(m_v.size() == p_size);
+   constexpr size_t WB = WordInfo<word>::bits;
+
+   // If odd, add p (also odd) to make the value even; the sum is below 2p
+   const word carry = bigint_cnd_add(m_v[0] & 1, m_v.data(), m_params.p()._data(), p_size);
+
+   for(size_t i = 0; i != p_size - 1; ++i) {
+      m_v[i] = (m_v[i] >> 1) | (m_v[i + 1] << (WB - 1));
+   }
+   m_v[p_size - 1] = (m_v[p_size - 1] >> 1) | (carry << (WB - 1));
+
+   return (*this);
+}
+
+void Montgomery_Int::ct_cond_negate(bool predicate) {
+   const size_t p_size = m_params.p_words();
+   BOTAN_ASSERT_NOMSG(m_v.size() == p_size);
+
+   // The negation of zero is zero, not p
+   const auto negate = CT::Mask<word>::expand_bool(predicate) & ~CT::all_zeros(m_v.data(), p_size);
+
+   const auto do_negate = [&](std::span<word> t) {
+      bigint_sub3(t.data(), m_params.p()._data(), p_size, m_v.data(), p_size);
+      negate.select_n(m_v.data(), t.data(), m_v.data(), p_size);
+   };
+
+   if(p_size <= MontgomeryUseStackLimit) {
+      std::array<word, MontgomeryUseStackLimit> t{};
+      do_negate(std::span{t}.first(p_size));
+   } else {
+      secure_vector<word> t(p_size);
+      do_negate(t);
+   }
+}
+
+void Montgomery_Int::ct_cond_assign(bool predicate, const Montgomery_Int& other) {
+   BOTAN_STATE_CHECK(other.m_params == m_params);
+   BOTAN_ASSERT_NOMSG(m_v.size() == other.m_v.size());
+   CT::conditional_assign_mem(static_cast<word>(predicate), m_v.data(), other.m_v.data(), m_v.size());
+}
+
+bool Montgomery_Int::is_zero() const {
+   return CT::all_zeros(m_v.data(), m_v.size()).as_bool();
 }
 
 Montgomery_Int Montgomery_Int::square(secure_vector<word>& ws) const {
@@ -34775,15 +36984,20 @@ Montgomery_Int Montgomery_Int::square(secure_vector<word>& ws) const {
 
 
 
+#if defined(BOTAN_HAS_MONTY_EXP_AVX512)
+#endif
+
 namespace Botan {
 
-class Montgomery_Exponentiation_State final {
+namespace {
+
+class Montgomery_Exponentiation_Generic final : public Montgomery_Exponentiation_State {
    public:
-      Montgomery_Exponentiation_State(const Montgomery_Int& g, size_t window_bits, bool const_time);
+      Montgomery_Exponentiation_Generic(const Montgomery_Int& g, size_t window_bits);
 
-      Montgomery_Int exponentiation(const BigInt& k, size_t max_k_bits) const;
+      Montgomery_Int exponentiation(const BigInt& k, size_t max_k_bits) const override;
 
-      Montgomery_Int exponentiation_vartime(const BigInt& k) const;
+      Montgomery_Int exponentiation_vartime(const BigInt& k) const override;
 
    private:
       Montgomery_Params m_params;
@@ -34791,14 +37005,8 @@ class Montgomery_Exponentiation_State final {
       size_t m_window_bits;
 };
 
-Montgomery_Exponentiation_State::Montgomery_Exponentiation_State(const Montgomery_Int& g,
-                                                                 size_t window_bits,
-                                                                 bool const_time) :
-      m_params(g._params()), m_window_bits(window_bits == 0 ? 4 : window_bits) {
-   if(m_window_bits < 1 || m_window_bits > 12) {  // really even 8 is too large ...
-      throw Invalid_Argument("Invalid window bits for Montgomery exponentiation");
-   }
-
+Montgomery_Exponentiation_Generic::Montgomery_Exponentiation_Generic(const Montgomery_Int& g, size_t window_bits) :
+      m_params(g._params()), m_window_bits(window_bits) {
    const size_t window_size = (static_cast<size_t>(1) << m_window_bits);
 
    m_g.reserve(window_size);
@@ -34816,13 +37024,7 @@ Montgomery_Exponentiation_State::Montgomery_Exponentiation_State(const Montgomer
          m_g.push_back(m_g[1].mul(m_g[i - 1], ws));
       }
    }
-
-   if(const_time) {
-      CT::poison_range(m_g);
-   }
 }
-
-namespace {
 
 void const_time_lookup(secure_vector<word>& output, const std::vector<Montgomery_Int>& g, size_t nibble) {
    BOTAN_ASSERT_NOMSG(g.size() % 2 == 0);  // actually a power of 2
@@ -34847,9 +37049,7 @@ void const_time_lookup(secure_vector<word>& output, const std::vector<Montgomery
    }
 }
 
-}  // namespace
-
-Montgomery_Int Montgomery_Exponentiation_State::exponentiation(const BigInt& scalar, size_t max_k_bits) const {
+Montgomery_Int Montgomery_Exponentiation_Generic::exponentiation(const BigInt& scalar, size_t max_k_bits) const {
    BOTAN_ARG_CHECK(scalar.signum() >= 0, "Invalid scalar for Montgomery exponentiation");
    BOTAN_DEBUG_ASSERT(scalar.bits() <= max_k_bits);
    // TODO add a const-time implementation of above assert and use it in release builds
@@ -34872,11 +37072,10 @@ Montgomery_Int Montgomery_Exponentiation_State::exponentiation(const BigInt& sca
       x.mul_by(e_bits, ws);
    }
 
-   CT::unpoison(x);
    return x;
 }
 
-Montgomery_Int Montgomery_Exponentiation_State::exponentiation_vartime(const BigInt& scalar) const {
+Montgomery_Int Montgomery_Exponentiation_Generic::exponentiation_vartime(const BigInt& scalar) const {
    const size_t exp_nibbles = (scalar.bits() + m_window_bits - 1) / m_window_bits;
 
    secure_vector<word> ws(2 * m_params.p_words());
@@ -34896,23 +37095,37 @@ Montgomery_Int Montgomery_Exponentiation_State::exponentiation_vartime(const Big
       }
    }
 
-   CT::unpoison(x);
    return x;
 }
 
-std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Int& g,
-                                                                        size_t window_bits,
-                                                                        bool const_time) {
-   return std::make_shared<const Montgomery_Exponentiation_State>(g, window_bits, const_time);
+}  // namespace
+
+std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Int& g, size_t window_bits) {
+   if(window_bits == 0) {
+      window_bits = 4;
+   }
+
+   if(window_bits < 1 || window_bits > 12) {  // really even 8 is too large ...
+      throw Invalid_Argument("Invalid window bits for Montgomery exponentiation");
+   }
+
+#if defined(BOTAN_HAS_MONTY_EXP_AVX512)
+   if(CPUID::has(CPUID::Feature::AVX512)) {
+      if(auto state = make_monty_exp_avx512(g, window_bits)) {
+         return state;
+      }
+   }
+#endif
+
+   return std::make_shared<const Montgomery_Exponentiation_Generic>(g, window_bits);
 }
 
 std::shared_ptr<const Montgomery_Exponentiation_State> monty_precompute(const Montgomery_Params& params,
                                                                         const BigInt& g,
-                                                                        size_t window_bits,
-                                                                        bool const_time) {
+                                                                        size_t window_bits) {
    BOTAN_ARG_CHECK(g.signum() >= 0 && g < params.p(), "Montgomery exponentiation base integer out of range");
    const Montgomery_Int monty_g(params, g);
-   return monty_precompute(monty_g, window_bits, const_time);
+   return monty_precompute(monty_g, window_bits);
 }
 
 Montgomery_Int monty_execute(const Montgomery_Exponentiation_State& precomputed_state,
@@ -34931,7 +37144,9 @@ Montgomery_Int monty_multi_exp(
       throw Invalid_Argument("multi_exponentiate exponents must be positive");
    }
 
-   const size_t z_bits = round_up(std::max(z1.bits(), z2.bits()), 2);
+   // The exponents are consumed two bits at a time
+   const size_t max_z1z2 = std::max(z1.bits(), z2.bits());
+   const size_t z_bits = 2 * ceil_division<size_t>(max_z1z2, 2);
 
    secure_vector<word> ws(2 * params_p.p_words());
 
@@ -35027,7 +37242,7 @@ BigInt sqrt_modulo_prime(const BigInt& a, const BigInt& p) {
       return BigInt::from_s32(-1);
    }
 
-   auto mod_p = Barrett_Reduction::for_public_modulus(p);
+   const auto mod_p = Barrett_Reduction::for_public_modulus(p);
    const Montgomery_Params monty_p(p, mod_p);
 
    // If p == 3 (mod 4) there is a simple solution
@@ -35235,10 +37450,10 @@ BigInt gcd(const BigInt& a, const BigInt& b) {
    secure_vector<word> ws(sz * 2);
    size_t factors_of_two = 0;
    for(size_t i = 0; i != loop_cnt; ++i) {
-      auto both_odd = CT::Mask<word>::expand_bool(u.is_odd()) & CT::Mask<word>::expand_bool(v.is_odd());
+      const auto both_odd = CT::Mask<word>::expand_bool(u.is_odd()) & CT::Mask<word>::expand_bool(v.is_odd());
 
       // Subtract the smaller from the larger if both are odd
-      auto u_gt_v = CT::Mask<word>::expand_bool(bigint_cmp(u._data(), u.size(), v._data(), v.size()) > 0);
+      const auto u_gt_v = CT::Mask<word>::expand_bool(bigint_cmp(u._data(), u.size(), v._data(), v.size()) > 0);
       bigint_sub_abs(tmp.mutable_data(), u._data(), v._data(), sz, ws.data());
       u.ct_cond_assign((u_gt_v & both_odd).as_bool(), tmp);
       v.ct_cond_assign((~u_gt_v & both_odd).as_bool(), tmp);
@@ -35306,7 +37521,7 @@ BigInt power_mod(const BigInt& base, const BigInt& exp, const BigInt& mod) {
       return BigInt::zero();
    }
 
-   auto reduce_mod = Barrett_Reduction::for_secret_modulus(mod);
+   const auto reduce_mod = Barrett_Reduction::for_secret_modulus(mod);
 
    const size_t exp_bits = exp.bits();
 
@@ -35331,45 +37546,60 @@ BigInt power_mod(const BigInt& base, const BigInt& exp, const BigInt& mod) {
    return accum;
 }
 
+/*
+* Bitwise integer square root, which brings down two bits of C per iteration.
+* The iteration count depends only on the size of C, so this is constant time
+* with respect to its value.
+*/
 BigInt is_perfect_square(const BigInt& C) {
    if(C < 1) {
       throw Invalid_Argument("is_perfect_square requires C >= 1");
    }
-   if(C == 1) {
-      return BigInt::one();
+
+   constexpr size_t WB = WordInfo<word>::bits;
+
+   // The root r is less than 2^(bits(C)/2), and the remainder at most 8*r + 3
+   const size_t n = C.sig_words() / 2 + 2;
+
+   secure_vector<word> c(C._data(), C._data() + C.sig_words());
+   secure_vector<word> r(n);
+   secure_vector<word> rem(n);
+   secure_vector<word> t(n);
+   secure_vector<word> u(n);
+
+   CT::poison(c);
+
+   for(size_t i = (C.bits() + 1) / 2; i > 0; --i) {
+      // Bring down the next two bits of C
+      bigint_shl1(rem.data(), n, n, 2);
+      rem[0] |= (c[(2 * i - 2) / WB] >> ((2 * i - 2) % WB)) & 3;
+
+      // If rem >= 4*r + 1 then the next bit of the root is set
+      copy_mem(t.data(), r.data(), n);
+      bigint_shl1(t.data(), n, n, 2);
+      t[0] |= 1;
+
+      const word next_bit = bigint_sub3(u.data(), rem.data(), n, t.data(), n) ^ 1;
+      CT::conditional_assign_mem(next_bit, rem.data(), u.data(), n);
+
+      bigint_shl1(r.data(), n, n, 1);
+      r[0] |= next_bit;
    }
 
-   const size_t n = C.bits();
-   const size_t m = (n + 1) / 2;
-   const BigInt B = C + BigInt::power_of_2(m);
+   // C is a perfect square iff the remainder is zero
+   (~CT::all_zeros(rem.data(), n)).if_set_zero_out(r.data(), n);
+   CT::unpoison(r);
 
-   BigInt X = BigInt::power_of_2(m) - 1;
-   BigInt X2 = (X * X);
-
-   for(;;) {
-      X = (X2 + C) / (2 * X);
-      X2 = (X * X);
-
-      if(X2 < B) {
-         break;
-      }
-   }
-
-   if(X2 == C) {
-      return X;
-   } else {
-      return BigInt::zero();
-   }
+   return BigInt::_from_words(r);
 }
 
-/*
-* Test for primality using Miller-Rabin
-*/
-bool is_prime(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_random) {
+namespace {
+
+bool is_prime_impl(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_random, bool vartime) {
    if(n == 2) {
       return true;
    }
-   if(n <= 1 || n.is_even()) {
+   if(n <= 1 || CT::driveby_unpoison(n.is_even())) {
       return false;
    }
 
@@ -35382,198 +37612,548 @@ bool is_prime(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_
       return std::binary_search(PRIMES, PRIMES + PRIME_TABLE_SIZE, num);
    }
 
-   auto mod_n = Barrett_Reduction::for_secret_modulus(n);
-   const Montgomery_Params monty_n(n, mod_n);
+   // Trial division, which is much cheaper than the Miller-Rabin setup below
+   const auto residues = mod_small_primes(n, std::min(n_bits, PRIME_TABLE_SIZE));
+
+   auto no_small_factor = CT::Mask<word>::set();
+   for(const word r : residues) {
+      // We've already checked above that n is not itself in the primes table, so any
+      // remainder of zero implies a factor rather than equality
+      no_small_factor &= CT::Mask<word>::expand(r);
+   }
+
+   if(!no_small_factor.as_bool()) {
+      return false;
+   }
+
+   const Montgomery_Params monty_n(n);
 
    if(rng.is_seeded()) {
       const size_t t = miller_rabin_test_iterations(n_bits, prob, is_random);
 
-      if(!is_miller_rabin_probable_prime(n, mod_n, monty_n, rng, t)) {
-         return false;
-      }
-
       if(is_random) {
-         return true;
+         return vartime ? is_miller_rabin_probable_prime_vartime(n, monty_n, rng, t)
+                        : is_miller_rabin_probable_prime(n, monty_n, rng, t);
       } else {
-         return is_lucas_probable_prime(n, mod_n);
+         return vartime ? is_miller_rabin_lucas_probable_prime_vartime(n, monty_n, rng, t)
+                        : is_miller_rabin_lucas_probable_prime(n, monty_n, rng, t);
       }
    } else {
-      return is_bailie_psw_probable_prime(n, mod_n);
+      return vartime ? is_bailie_psw_probable_prime_vartime(n, monty_n) : is_bailie_psw_probable_prime(n, monty_n);
    }
+}
+
+}  // namespace
+
+/*
+* Test for primality using Miller-Rabin
+*/
+bool is_prime(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_random) {
+   return is_prime_impl(n, rng, prob, is_random, false);
+}
+
+bool is_prime_vartime(const BigInt& n, RandomNumberGenerator& rng, size_t prob, bool is_random) {
+   return is_prime_impl(n, rng, prob, is_random, true);
 }
 
 }  // namespace Botan
 /*
-* (C) 2016,2018 Jack Lloyd
+* (C) 2016,2018,2026 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
 
 
+#include <tuple>
+
+#if defined(BOTAN_HAS_THREAD_UTILS) && !defined(BOTAN_HAS_VALGRIND)
+#endif
 
 namespace Botan {
 
-bool is_lucas_probable_prime(const BigInt& C, const Barrett_Reduction& mod_C) {
+namespace {
+
+/*
+* Jacobi symbol (a/n) for odd n and a < n, returned as masks for the symbol
+* being -1 or 0
+*
+* This is the binary algorithm run for a fixed number of iterations, so it is
+* constant time with respect to a. The value of n is public.
+*/
+std::pair<CT::Mask<word>, CT::Mask<word>> ct_jacobi_word(word a, word n) {
+   // Each iteration reduces the total bit length of a and n by at least one,
+   // ending with a == 0 and n == gcd(a, n)
+   const size_t iterations = 2 * high_bit(n);
+
+   word s = 0;  // the sign, in bit 1
+
+   for(size_t i = 0; i != iterations; ++i) {
+      const auto a_odd = CT::Mask<word>::expand_bit(a, 0);
+      const auto swap = a_odd & CT::Mask<word>::is_lt(a, n);
+
+      // (a/n) = -(n/a) if a and n are both 3 (mod 4)
+      s ^= swap.if_set_return(a & n & 2);
+      swap.conditional_swap(a, n);
+
+      a -= a_odd.if_set_return(n);
+      a >>= 1;
+
+      // (2/n) = -1 if n is 3 or 5 (mod 8)
+      s ^= (n ^ (n >> 1)) & 2;
+   }
+
+   const auto gcd_is_one = CT::Mask<word>::is_equal(n, 1);
+   return {gcd_is_one & CT::Mask<word>::expand(s), ~gcd_is_one};
+}
+
+/*
+* Search count entries of the sequence 5, -7, 9, -11, 13, ..., starting at
+* index first, for the first D with Jacobi symbol (D/C) != 1
+*
+* This is constant time with respect to C. Returns masks indicating if such
+* a D was found and if (D/C) == 0, along with the index of D.
+*/
+std::tuple<CT::Mask<word>, CT::Mask<word>, word> selfridge_search(const BigInt& C, size_t first, size_t count) {
+   auto found = CT::Mask<word>::cleared();
+   auto symbol_zero = CT::Mask<word>::cleared();
+   word index = 0;
+
+   for(size_t i = first; i != first + count; ++i) {
+      const word d = 5 + 2 * i;
+
+      // Every D in the sequence is 1 (mod 4), which implies (D/C) == (C/|D|)
+      const word r = ct_mod_word(C, d);
+      CT::poison(r);
+      const auto [minus_one, zero] = ct_jacobi_word(r, d);
+
+      const auto first_hit = ~found & (minus_one | zero);
+      index = first_hit.select(static_cast<word>(i), index);
+      symbol_zero |= first_hit & zero;
+      found |= first_hit;
+   }
+
+   return {found, symbol_zero, index};
+}
+
+/*
+* Lucas probable prime test, following FIPS 186-4 C.3.3 with all values
+* kept in Montgomery form
+*/
+bool lucas_test(const BigInt& C, const Montgomery_Params& monty_C, bool vartime) {
    BOTAN_ARG_CHECK(C.signum() >= 0, "Argument must be non-negative");
 
    if(C == 2 || C == 3 || C == 5 || C == 7 || C == 11 || C == 13) {
       return true;
    }
 
-   if(C <= 1 || C.is_even()) {
+   if(C <= 1 || CT::driveby_unpoison(C.is_even())) {
       return false;
    }
 
-   BigInt D = BigInt::from_word(5);
+   /*
+   * Find the first D in the sequence 5, -7, 9, -11, 13, ... with (D/C) == -1
+   *
+   * Which D is chosen depends on C, so the constant time variant checks a
+   * block of 256 values at once, revealing only which block contained D. For
+   * a random prime C, the first block fails with probability about 2^-96.
+   */
+   const size_t block = vartime ? 8 : 256;
 
-   for(;;) {
-      const int32_t j = jacobi(D, C);
-      if(j == 0) {
-         return false;
-      }
+   word D_index = 0;
+   for(size_t first = 0;; first += block) {
+      const auto [found, symbol_zero, index] = selfridge_search(C, first, block);
 
-      if(j == -1) {
+      if(found.as_bool()) {
+         if(symbol_zero.as_bool()) {
+            return false;
+         }
+         D_index = index;
          break;
       }
 
-      // Check 5, -7, 9, -11, 13, -15, 17, ...
-      if(D.signum() < 0) {
-         D.flip_sign();
-         D += 2;
-      } else {
-         D += 2;
-         D.flip_sign();
-      }
-
-      if(D == 17 && is_perfect_square(C).signum() != 0) {
+      // A perfect square has no D with (D/C) == -1
+      if(first == 0 && is_perfect_square(C).signum() != 0) {
          return false;
       }
    }
 
-   if(D.signum() < 0) {
-      D += C;
+   if(vartime) {
+      CT::unpoison(D_index);
    }
+
+   const word D = 5 + 2 * D_index;
+   const bool D_negative = (D_index % 2) == 1;
 
    const BigInt K = C + 1;
    const size_t K_bits = K.bits() - 1;
 
-   BigInt U = BigInt::one();
-   BigInt V = BigInt::one();
+   secure_vector<word> ws;
 
-   BigInt Ut;
-   BigInt Vt;
-   BigInt U2;
-   BigInt V2;
+   Montgomery_Int U = Montgomery_Int::one(monty_C);
+   Montgomery_Int V = U;
+   Montgomery_Int Ut = U;
+   Montgomery_Int Vt = U;
+   Montgomery_Int U2 = U;
+   Montgomery_Int V2 = U;
+   Montgomery_Int T = U;
+
+   // z += D*t, overwriting t
+   const auto add_D_times = [&](Montgomery_Int& z, Montgomery_Int& t) {
+      t.mul_by_word(D);
+      if(vartime) {
+         if(D_negative) {
+            z -= t;
+         } else {
+            z += t;
+         }
+      } else {
+         t.ct_cond_negate(D_negative);
+         z += t;
+      }
+   };
 
    for(size_t i = 0; i != K_bits; ++i) {
       const bool k_bit = K.get_bit(K_bits - 1 - i);
 
-      Ut = mod_C.multiply(U, V);
+      // U_temp = U V
+      Ut = U;
+      Ut.mul_by(V, ws);
 
-      Vt = mod_C.reduce(mod_C.square(V) + mod_C.multiply(D, mod_C.square(U)));
-      Vt.ct_cond_add(Vt.is_odd(), C);
-      Vt >>= 1;
-      Vt = mod_C.reduce(Vt);
+      // V_temp = (V^2 + D U^2) / 2
+      T = U;
+      T.square_this_n_times(ws, 1);
+      Vt = V;
+      Vt.square_this_n_times(ws, 1);
+      add_D_times(Vt, T);
+      Vt.div2();
 
-      U = Ut;
-      V = Vt;
+      if(!vartime || k_bit) {
+         // U_i = (U_temp + V_temp) / 2
+         U2 = Ut;
+         U2 += Vt;
+         U2.div2();
 
-      U2 = mod_C.reduce(Ut + Vt);
-      U2.ct_cond_add(U2.is_odd(), C);
-      U2 >>= 1;
+         // V_i = (V_temp + D U_temp) / 2
+         T = Ut;
+         V2 = Vt;
+         add_D_times(V2, T);
+         V2.div2();
+      }
 
-      V2 = mod_C.reduce(Vt + mod_C.multiply(Ut, D));
-      V2.ct_cond_add(V2.is_odd(), C);
-      V2 >>= 1;
-
-      U.ct_cond_assign(k_bit, U2);
-      V.ct_cond_assign(k_bit, V2);
+      if(vartime) {
+         if(k_bit) {
+            U = U2;
+            V = V2;
+         } else {
+            U = Ut;
+            V = Vt;
+         }
+      } else {
+         U = Ut;
+         V = Vt;
+         U.ct_cond_assign(k_bit, U2);
+         V.ct_cond_assign(k_bit, V2);
+      }
    }
 
-   return (U == 0);
+   return U.is_zero();
 }
 
-bool is_bailie_psw_probable_prime(const BigInt& n, const Barrett_Reduction& mod_n) {
-   if(n == 2) {
-      return true;
-   } else if(n <= 1 || n.is_even()) {
-      return false;
+/*
+* Window size for variable time exponentiation of an exponent of exp_bits
+*/
+size_t vartime_window_bits(size_t exp_bits) {
+   if(exp_bits <= 256) {
+      return 4;
+   } else if(exp_bits <= 1024) {
+      return 5;
+   } else if(exp_bits <= 2048) {
+      return 6;
+   } else {
+      return 7;
    }
-
-   const Montgomery_Params monty_n(n, mod_n);
-   const auto base = BigInt::from_word(2);
-   return passes_miller_rabin_test(n, mod_n, monty_n, base) && is_lucas_probable_prime(n, mod_n);
 }
 
-bool passes_miller_rabin_test(const BigInt& n,
-                              const Barrett_Reduction& mod_n,
-                              const Montgomery_Params& monty_n,
-                              const BigInt& a) {
-   if(n < 3 || n.is_even()) {
-      return false;
-   }
+/**
+* Precomputed values shared by all Miller-Rabin tests of a single n
+*/
+class Miller_Rabin_Test final {
+   public:
+      Miller_Rabin_Test(const BigInt& n, const Montgomery_Params& monty_n, bool vartime) :
+            m_monty_n(monty_n), m_vartime(vartime) {
+         BOTAN_ARG_CHECK(n >= 3 && CT::driveby_unpoison(n.is_odd()), "Invalid integer for Miller-Rabin test");
 
-   BOTAN_ASSERT_NOMSG(n > 1);
+         const size_t N = m_monty_n.p_words();
 
-   const BigInt n_minus_1 = n - 1;
-   /*
-   * This unpoison is not ideal but realistically there is no way to
-   * hide the number of loop iterations (below). The main user of
-   * secret primes is RSA and we always generate RSA primes such that
-   * p == 3 (mod 4), which means s is always 1.
-   */
-   const size_t s = CT::driveby_unpoison(low_zero_bits(n_minus_1));
-   const BigInt nm1_s = n_minus_1 >> s;
-   const size_t n_bits = n.bits();
+         const BigInt n_minus_1 = n - 1;
+         /*
+         * This unpoison is not ideal but realistically there is no way to
+         * hide the number of loop iterations (below). The main user of
+         * secret primes is RSA and we always generate RSA primes such that
+         * p == 3 (mod 4), which means s is always 1.
+         */
+         m_s = CT::driveby_unpoison(low_zero_bits(n_minus_1));
+         m_d = n_minus_1 >> m_s;
+         m_d_bits = m_d.bits();
 
-   const size_t powm_window = 4;
+         // 1 and -1 in Montgomery form
+         m_one.assign(m_monty_n.R1()._as_span().first(N).begin(), m_monty_n.R1()._as_span().first(N).end());
+         m_minus_one.resize(N);
+         bigint_sub3(m_minus_one.data(), n._data(), N, m_one.data(), N);
+      }
 
-   auto powm_a_n = monty_precompute(monty_n, a, powm_window);
+      /**
+      * Perform a single Miller-Rabin test with the specified base
+      */
+      bool passes(const BigInt& a) const {
+         Montgomery_Int y = [&]() {
+            if(m_vartime) {
+               const auto powm_a = monty_precompute(m_monty_n, a, vartime_window_bits(m_d_bits));
+               return monty_execute_vartime(*powm_a, m_d);
+            } else {
+               const auto powm_a = monty_precompute(m_monty_n, a, 4);
+               return monty_execute(*powm_a, m_d, m_d_bits);
+            }
+         }();
 
-   BigInt y = monty_execute(*powm_a_n, nm1_s, n_bits).value();
+         if(is_one(y) || is_minus_one(y)) {
+            return true;
+         }
 
-   if(y == 1 || y == n_minus_1) {
-      return true;
-   }
+         secure_vector<word> ws(2 * m_monty_n.p_words());
 
-   for(size_t i = 1; i != s; ++i) {
-      y = mod_n.square(y);
+         for(size_t i = 1; i != m_s; ++i) {
+            y.square_this_n_times(ws, 1);
 
-      if(y == 1) {  // found a non-trivial square root
+            if(is_one(y)) {  // found a non-trivial square root
+               return false;
+            }
+
+            /*
+            -1 is the trivial square root of unity, so ``a`` is not a
+            witness for this number - give up
+            */
+            if(is_minus_one(y)) {
+               return true;
+            }
+         }
+
          return false;
       }
 
-      /*
-      -1 is the trivial square root of unity, so ``a`` is not a
-      witness for this number - give up
-      */
-      if(y == n_minus_1) {
-         return true;
+   private:
+      bool is_one(const Montgomery_Int& y) const {
+         return CT::is_equal(y.repr().data(), m_one.data(), m_one.size()).as_bool();
       }
-   }
 
-   return false;
-}
+      bool is_minus_one(const Montgomery_Int& y) const {
+         return CT::is_equal(y.repr().data(), m_minus_one.data(), m_minus_one.size()).as_bool();
+      }
 
-bool is_miller_rabin_probable_prime(const BigInt& n,
-                                    const Barrett_Reduction& mod_n,
-                                    const Montgomery_Params& monty_n,
-                                    RandomNumberGenerator& rng,
-                                    size_t test_iterations) {
-   if(n < 3 || n.is_even()) {
+      Montgomery_Params m_monty_n;
+      bool m_vartime;
+      size_t m_s;
+      BigInt m_d;
+      size_t m_d_bits;
+      secure_vector<word> m_one;
+      secure_vector<word> m_minus_one;
+};
+
+bool miller_rabin_test(const BigInt& n,
+                       const Montgomery_Params& monty_n,
+                       RandomNumberGenerator& rng,
+                       size_t test_iterations,
+                       bool vartime) {
+   if(n < 3 || CT::driveby_unpoison(n.is_even())) {
       return false;
    }
+
+   const Miller_Rabin_Test mr(n, monty_n, vartime);
 
    for(size_t i = 0; i != test_iterations; ++i) {
       const BigInt a = BigInt::random_integer(rng, BigInt::from_word(2), n);
 
-      if(!passes_miller_rabin_test(n, mod_n, monty_n, a)) {
+      if(!mr.passes(a)) {
          return false;
       }
    }
 
    // Failed to find a counterexample
    return true;
+}
+
+#if defined(BOTAN_HAS_THREAD_UTILS) && !defined(BOTAN_HAS_VALGRIND)
+
+/*
+* Miller-Rabin tests per thread pool job
+*
+* The cost of a test grows roughly quadratically with the size of n, so
+* smaller n get more tests per job to keep each job worth dispatching.
+*/
+size_t miller_rabin_tests_per_job(size_t n_bits) {
+   constexpr size_t ref_bits = 1024;
+   constexpr size_t ref_tests = 8;
+   if(n_bits > ref_bits) {
+      return ref_tests;
+   } else {
+      return std::max(ref_tests, (ref_tests * ref_bits * ref_bits) / (n_bits * n_bits));
+   }
+}
+
+#endif
+
+bool miller_rabin_lucas_test(
+   const BigInt& n, const Montgomery_Params& monty_n, RandomNumberGenerator& rng, size_t t, bool vartime) {
+   if(n < 3 || CT::driveby_unpoison(n.is_even())) {
+      return false;
+   }
+   if(t == 0) {
+      t = 1;
+   }
+
+   const Miller_Rabin_Test mr(n, monty_n, vartime);
+
+   const auto random_base = [&]() { return BigInt::random_integer(rng, BigInt::from_word(2), n); };
+
+   // A single test first, since that alone rejects almost all composites
+   if(!mr.passes(random_base())) {
+      return false;
+   }
+   t -= 1;
+
+#if defined(BOTAN_HAS_THREAD_UTILS) && !defined(BOTAN_HAS_VALGRIND)
+   auto& pool = Thread_Pool::global_instance();
+   const size_t tests_per_job = miller_rabin_tests_per_job(n.bits());
+
+   // The Lucas test costs about as much as three Miller-Rabin tests
+   if(pool.worker_count() > 0 && t > 0 && t + 3 >= tests_per_job) {
+      // The jobs cannot share the RNG, so draw all of the bases here
+      std::vector<BigInt> bases;
+      bases.reserve(t);
+      for(size_t i = 0; i != t; ++i) {
+         bases.push_back(random_base());
+      }
+
+      // Split the tests into jobs of (nearly) equal size
+      const size_t job_tests = ceil_division(t, ceil_division(t, tests_per_job));
+      const size_t jobs = ceil_division(t, job_tests);
+
+      const auto passes_tests = [&](size_t from, size_t to) {
+         for(size_t i = from; i != to; ++i) {
+            if(!mr.passes(bases[i])) {
+               return false;
+            }
+         }
+         return true;
+      };
+
+      std::vector<Joining_Future<bool>> futures;
+      futures.reserve(jobs);
+
+      futures.push_back(pool.run([&]() { return lucas_test(n, monty_n, vartime); }));
+
+      // The first job runs in this thread, the rest in the pool
+      for(size_t j = 1; j < jobs; ++j) {
+         const size_t from = j * job_tests;
+         const size_t to = std::min(t, from + job_tests);
+         futures.push_back(pool.run([&, from, to]() { return passes_tests(from, to); }));
+      }
+
+      bool passes = passes_tests(0, std::min(t, job_tests));
+
+      // Collect every result, so that an exception from any job propagates
+      for(auto& future : futures) {
+         passes = future.get() && passes;
+      }
+
+      return passes;
+   }
+#endif
+
+   for(size_t i = 0; i != t; ++i) {
+      if(!mr.passes(random_base())) {
+         return false;
+      }
+   }
+
+   return lucas_test(n, monty_n, vartime);
+}
+
+bool bailie_psw_test(const BigInt& n, const Montgomery_Params& monty_n, bool vartime) {
+   if(n == 2) {
+      return true;
+   } else if(n <= 1 || CT::driveby_unpoison(n.is_even())) {
+      return false;
+   }
+
+   const Miller_Rabin_Test mr(n, monty_n, vartime);
+   return mr.passes(BigInt::from_word(2)) && lucas_test(n, monty_n, vartime);
+}
+
+}  // namespace
+
+bool is_lucas_probable_prime(const BigInt& n, const Montgomery_Params& monty_n) {
+   return lucas_test(n, monty_n, false);
+}
+
+bool is_lucas_probable_prime_vartime(const BigInt& n, const Montgomery_Params& monty_n) {
+   return lucas_test(n, monty_n, true);
+}
+
+bool is_bailie_psw_probable_prime(const BigInt& n, const Montgomery_Params& monty_n) {
+   return bailie_psw_test(n, monty_n, false);
+}
+
+bool is_bailie_psw_probable_prime_vartime(const BigInt& n, const Montgomery_Params& monty_n) {
+   return bailie_psw_test(n, monty_n, true);
+}
+
+bool is_bailie_psw_probable_prime(const BigInt& n) {
+   if(n == 2) {
+      return true;
+   } else if(n <= 1 || CT::driveby_unpoison(n.is_even())) {
+      return false;
+   }
+
+   return bailie_psw_test(n, Montgomery_Params(n), false);
+}
+
+bool is_bailie_psw_probable_prime_vartime(const BigInt& n) {
+   if(n == 2) {
+      return true;
+   } else if(n <= 1 || n.is_even()) {
+      return false;
+   }
+
+   return bailie_psw_test(n, Montgomery_Params(n), true);
+}
+
+bool is_miller_rabin_probable_prime(const BigInt& n,
+                                    const Montgomery_Params& monty_n,
+                                    RandomNumberGenerator& rng,
+                                    size_t test_iterations) {
+   return miller_rabin_test(n, monty_n, rng, test_iterations, false);
+}
+
+bool is_miller_rabin_probable_prime_vartime(const BigInt& n,
+                                            const Montgomery_Params& monty_n,
+                                            RandomNumberGenerator& rng,
+                                            size_t test_iterations) {
+   return miller_rabin_test(n, monty_n, rng, test_iterations, true);
+}
+
+bool is_miller_rabin_lucas_probable_prime(const BigInt& n,
+                                          const Montgomery_Params& monty_n,
+                                          RandomNumberGenerator& rng,
+                                          size_t test_iterations) {
+   return miller_rabin_lucas_test(n, monty_n, rng, test_iterations, false);
+}
+
+bool is_miller_rabin_lucas_probable_prime_vartime(const BigInt& n,
+                                                  const Montgomery_Params& monty_n,
+                                                  RandomNumberGenerator& rng,
+                                                  size_t test_iterations) {
+   return miller_rabin_lucas_test(n, monty_n, rng, test_iterations, true);
 }
 
 size_t miller_rabin_test_iterations(size_t n_bits, size_t prob, bool random) {
@@ -35631,9 +38211,10 @@ size_t miller_rabin_test_iterations(size_t n_bits, size_t prob, bool random) {
 */
 
 
+
 namespace Botan {
 
-const uint16_t PRIMES[PRIME_TABLE_SIZE + 1] = {
+constexpr uint16_t PRIMES[PRIME_TABLE_SIZE + 1] = {
    3,     5,     7,     11,    13,    17,    19,    23,    29,    31,    37,    41,    43,    47,    53,    59,
    61,    67,    71,    73,    79,    83,    89,    97,    101,   103,   107,   109,   113,   127,   131,   137,
    139,   149,   151,   157,   163,   167,   173,   179,   181,   191,   193,   197,   199,   211,   223,   227,
@@ -36044,7 +38625,126 @@ const uint16_t PRIMES[PRIME_TABLE_SIZE + 1] = {
    65179, 65183, 65203, 65213, 65239, 65257, 65267, 65269, 65287, 65293, 65309, 65323, 65327, 65353, 65357, 65371,
    65381, 65393, 65407, 65413, 65419, 65423, 65437, 65447, 65449, 65479, 65497, 65519, 65521, 0};
 
+namespace {
+
+consteval auto compute_small_prime_groups() {
+   constexpr size_t small_prime_group_count = sizeof(word) == 8 ? 1577 : 3222;
+   std::array<std::pair<word, uint16_t>, small_prime_group_count> groups{};
+
+   size_t g = 0;
+   size_t i = 0;
+   while(i != PRIME_TABLE_SIZE) {
+      word product = PRIMES[i];
+      size_t run = 1;
+      while(i + run != PRIME_TABLE_SIZE && product <= WordInfo<word>::max / PRIMES[i + run]) {
+         product *= PRIMES[i + run];
+         ++run;
+      }
+      groups[g] = std::make_pair(product, static_cast<uint16_t>(run));
+      ++g;
+      i += run;
+   }
+
+   return groups;
 }
+
+/*
+* A group of consecutive small primes whose product fits in a word
+*/
+constexpr auto SMALL_PRIME_GROUPS = compute_small_prime_groups();
+
+/*
+* Division reciprocals for each small prime and each group product
+*
+* These are computed at runtime since doing so at compile time requires more
+* constexpr evaluation steps than MSVC allows by default
+*/
+class Small_Prime_Divisors final {
+   public:
+      static const Small_Prime_Divisors& instance() {
+         static const Small_Prime_Divisors divisors;
+         return divisors;
+      }
+
+      divide_precomp<word> prime(size_t i) const {
+         return divide_precomp<word>::setup_with_reciprocal(PRIMES[i], m_prime_recip[i]);
+      }
+
+      divide_precomp<word> group(size_t g) const {
+         return divide_precomp<word>::setup_with_reciprocal(SMALL_PRIME_GROUPS[g].first, m_group_recip[g]);
+      }
+
+   private:
+      Small_Prime_Divisors() {
+         for(size_t i = 0; i != PRIME_TABLE_SIZE; ++i) {
+            m_prime_recip[i] = divide_precomp<word>::setup_vartime(PRIMES[i]).reciprocal();
+         }
+         for(size_t g = 0; g != SMALL_PRIME_GROUPS.size(); ++g) {
+            m_group_recip[g] = divide_precomp<word>::setup_vartime(SMALL_PRIME_GROUPS[g].first).reciprocal();
+         }
+      }
+
+      std::array<word, PRIME_TABLE_SIZE> m_prime_recip{};
+      std::array<word, SMALL_PRIME_GROUPS.size()> m_group_recip{};
+};
+
+}  // namespace
+
+std::vector<word> mod_small_primes(const BigInt& n, size_t num_primes) {
+   BOTAN_ARG_CHECK(num_primes > 0 && num_primes <= PRIME_TABLE_SIZE, "Invalid num_primes");
+   BOTAN_ARG_CHECK(n.signum() >= 0, "The argument n must be non-negative");
+
+   const auto& divisors = Small_Prime_Divisors::instance();
+
+   std::vector<word> residues(num_primes);
+
+   const size_t n_words = n.sig_words();
+
+   size_t i = 0;
+   for(size_t g = 0; g != SMALL_PRIME_GROUPS.size(); ++g) {
+      if(i >= num_primes) {
+         break;
+      }
+
+      const auto div_product = divisors.group(g);
+      const size_t group_end = std::min<size_t>(i + SMALL_PRIME_GROUPS[g].second, num_primes);
+
+      // First compute n modulo the group product
+      word n_mod_product = 0;
+      for(size_t w = n_words; w > 0; --w) {
+         n_mod_product = div_product.mod_2to1(n_mod_product, n._data()[w - 1]);
+      }
+
+      // Then extract the individual remainders using word arithmetic
+      while(i != group_end) {
+         residues[i] = divisors.prime(i).mod_2to1(0, n_mod_product);
+         ++i;
+      }
+   }
+
+   return residues;
+}
+
+std::vector<word> mod_small_primes(uint64_t x, size_t num_primes) {
+   BOTAN_ARG_CHECK(num_primes > 0 && num_primes <= PRIME_TABLE_SIZE, "Invalid num_primes");
+
+   const auto& divisors = Small_Prime_Divisors::instance();
+
+   constexpr size_t x_words = 64 / WordInfo<word>::bits;
+
+   std::vector<word> residues(num_primes);
+   for(size_t i = 0; i != num_primes; ++i) {
+      const auto div_p = divisors.prime(i);
+      word r = 0;
+      for(size_t w = x_words; w > 0; --w) {
+         r = div_p.mod_2to1(r, static_cast<word>(x >> (WordInfo<word>::bits * (w - 1))));
+      }
+      residues[i] = r;
+   }
+   return residues;
+}
+
+}  // namespace Botan
 /*
 * Modular Reducer
 * (C) 1999-2011,2018,2025 Jack Lloyd
@@ -36087,6 +38787,7 @@ BigInt Modular_Reducer::reduce(const BigInt& x) const {
 
 #if defined(BOTAN_TARGET_OS_HAS_POSIX1)
    #include <errno.h>
+   #include <mutex>
    #include <pthread.h>
    #include <setjmp.h>
    #include <signal.h>
@@ -36199,7 +38900,7 @@ std::optional<std::pair<unsigned long, unsigned long>> OS::get_auxval_hwcap() {
    if(const auto hwcap = get_auxval(auxval_hwcap())) {
       // If hwcap worked/was valid, we don't require hwcap2 to also
       // succeed but instead will return zeros if it failed.
-      auto hwcap2 = get_auxval(auxval_hwcap2()).value_or(0);
+      const auto hwcap2 = get_auxval(auxval_hwcap2()).value_or(0);
       return std::make_pair(*hwcap, hwcap2);
    } else {
       return {};
@@ -36214,7 +38915,7 @@ namespace {
 */
 bool running_in_privileged_state() {
 #if defined(AT_SECURE)
-   if(auto at_secure = get_auxval(AT_SECURE)) {
+   if(const auto at_secure = get_auxval(AT_SECURE)) {
       return at_secure != 0;
    }
 #endif
@@ -36379,7 +39080,7 @@ uint64_t OS::get_high_resolution_clock() {
 
 #if defined(BOTAN_TARGET_OS_HAS_SYSTEM_CLOCK)
    // Plain C++11 fallback
-   auto now = std::chrono::high_resolution_clock::now().time_since_epoch();
+   const auto now = std::chrono::high_resolution_clock::now().time_since_epoch();
    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
 #else
    return 0;
@@ -36396,11 +39097,32 @@ uint64_t OS::get_system_timestamp_ns() {
 #endif
 
 #if defined(BOTAN_TARGET_OS_HAS_SYSTEM_CLOCK)
-   auto now = std::chrono::system_clock::now().time_since_epoch();
+   const auto now = std::chrono::system_clock::now().time_since_epoch();
    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
 #else
    throw Not_Implemented("OS::get_system_timestamp_ns this system does not support a clock");
 #endif
+}
+
+std::optional<uint64_t> OS::get_thread_cpu_time_ns() {
+#if defined(BOTAN_TARGET_OS_HAS_CLOCK_GETTIME) && defined(CLOCK_THREAD_CPUTIME_ID)
+   // Tick-based accounting is useless for timing a single call, so only
+   // use this clock if it claims fine resolution
+   static const bool usable = []() {
+      struct timespec res {};
+      return ::clock_getres(CLOCK_THREAD_CPUTIME_ID, &res) == 0 && res.tv_sec == 0 && res.tv_nsec <= 10000;
+   }();
+
+   if(usable) {
+      struct timespec ts {};
+
+      if(::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+         return (static_cast<uint64_t>(ts.tv_sec) * 1000000000) + static_cast<uint64_t>(ts.tv_nsec);
+      }
+   }
+#endif
+
+   return std::nullopt;
 }
 
 std::string OS::format_time(time_t time, const std::string& format) {
@@ -36518,19 +39240,21 @@ bool OS::read_env_variable(std::string& value_out, std::string_view name_view) {
 #if defined(BOTAN_TARGET_OS_HAS_WIN32) && \
    (defined(BOTAN_BUILD_COMPILER_IS_MSVC) || defined(BOTAN_BUILD_COMPILER_IS_CLANGCL))
    const std::string name(name_view);
-   char val[128] = {0};
+
+   // First query the required buffer size; req_size is 0 if the variable is not set
    size_t req_size = 0;
-   if(getenv_s(&req_size, val, sizeof(val), name.c_str()) == 0) {
-      // Microsoft's implementation always writes a terminating \0,
-      // and includes it in the reported length of the environment variable
-      // if a value exists.
-      if(req_size > 0 && val[req_size - 1] == '\0') {
-         value_out = std::string(val);
-      } else {
-         value_out = std::string(val, req_size);
-      }
-      return true;
+   if(getenv_s(&req_size, nullptr, 0, name.c_str()) != 0 || req_size == 0) {
+      return false;
    }
+
+   // The reported size includes the terminating \0
+   std::string val(req_size, '\0');
+   if(getenv_s(&req_size, val.data(), val.size(), name.c_str()) != 0) {
+      return false;
+   }
+
+   value_out = std::string(val.c_str());
+   return true;
 #else
    const std::string name(name_view);
    if(const char* val = std::getenv(name.c_str())) {
@@ -36662,8 +39386,14 @@ std::vector<void*> OS::allocate_locked_pages(size_t count) {
 
       std::memset(ptr, 0, 3 * page_size);  // zero data page and both guard pages
 
-      // Attempts to name the data page
-      page_named(ptr, 3 * page_size);
+   #if defined(BOTAN_TARGET_OS_HAS_PRCTL) && defined(PR_SET_VMA) && defined(PR_SET_VMA_ANON_NAME)
+      // Attempt to name the data page
+      static constexpr char page_name[] = "Botan mlock pool";
+      // NOLINTNEXTLINE(*-vararg)
+      const int rc = ::prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ptr, 3 * page_size, page_name);
+      BOTAN_UNUSED(rc);
+   #endif
+
       // Make guard page preceding the data page
       page_prohibit_access(static_cast<uint8_t*>(ptr));
       // Make guard page following the data page
@@ -36706,6 +39436,54 @@ void OS::page_prohibit_access(void* page) {
 #endif
 }
 
+#if defined(BOTAN_TARGET_OS_HAS_POSIX1)
+namespace {
+
+// NOLINTNEXTLINE(*-avoid-non-const-global-variables,*-static-definition-in-anon*)
+static uint64_t g_fork_generation = 1;
+
+void atfork_in_child() {
+   g_fork_generation += 1;
+   // Leave generation 0 reserved for "no forks possible on this system"
+   if(g_fork_generation == 0) {
+      g_fork_generation = 1;
+   }
+}
+
+void setup_atfork() {
+   const int rc = ::pthread_atfork(/*prepare=*/nullptr,
+                                   /*parent=*/nullptr,
+                                   /*child=*/atfork_in_child);
+
+   if(rc != 0) {
+      throw Internal_Error("Failed to setup pthread_atfork handler");
+   }
+}
+
+}  // namespace
+#endif
+
+uint64_t OS::get_fork_generation() {
+#if defined(BOTAN_TARGET_OS_HAS_POSIX1)
+   static std::once_flag g_atfork_initialized;
+   std::call_once(g_atfork_initialized, setup_atfork);
+   return g_fork_generation;
+#else
+   return 0;
+#endif
+}
+
+OS::Fork_Detector::Fork_Detector() : m_process_id(OS::get_process_id()), m_fork_generation(OS::get_fork_generation()) {}
+
+void OS::Fork_Detector::rebaseline() {
+   *this = Fork_Detector();
+}
+
+bool OS::Fork_Detector::fork_detected() const {
+   // The PID check also catches clones which bypass the pthread_atfork handlers
+   return OS::get_process_id() != m_process_id || OS::get_fork_generation() != m_fork_generation;
+}
+
 void OS::free_locked_pages(const std::vector<void*>& pages) {
    const size_t page_size = OS::system_page_size();
 
@@ -36726,17 +39504,6 @@ void OS::free_locked_pages(const std::vector<void*>& pages) {
    }
 }
 
-void OS::page_named(void* page, size_t size) {
-#if defined(BOTAN_TARGET_OS_HAS_PRCTL) && defined(PR_SET_VMA) && defined(PR_SET_VMA_ANON_NAME)
-   static constexpr char name[] = "Botan mlock pool";
-   // NOLINTNEXTLINE(*-vararg)
-   const int r = prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, reinterpret_cast<uintptr_t>(page), size, name);
-   BOTAN_UNUSED(r);
-#else
-   BOTAN_UNUSED(page, size);
-#endif
-}
-
 #if defined(BOTAN_TARGET_OS_HAS_THREADS)
 void OS::set_thread_name(std::thread& thread, const std::string& name) {
    #if defined(BOTAN_TARGET_OS_IS_LINUX) || defined(BOTAN_TARGET_OS_IS_FREEBSD) || defined(BOTAN_TARGET_OS_IS_DRAGONFLY)
@@ -36745,8 +39512,6 @@ void OS::set_thread_name(std::thread& thread, const std::string& name) {
    static_cast<void>(pthread_set_name_np(thread.native_handle(), name.c_str()));
    #elif defined(BOTAN_TARGET_OS_IS_NETBSD)
    static_cast<void>(pthread_setname_np(thread.native_handle(), "%s", const_cast<char*>(name.c_str())));
-   #elif defined(BOTAN_TARGET_OS_HAS_WIN32) && defined(_LIBCPP_HAS_THREAD_API_PTHREAD)
-   static_cast<void>(pthread_setname_np(thread.native_handle(), name.c_str()));
    #elif defined(BOTAN_TARGET_OS_HAS_WIN32) && defined(BOTAN_BUILD_COMPILER_IS_MSVC)
    typedef HRESULT(WINAPI * std_proc)(HANDLE, PCWSTR);
    HMODULE kern = GetModuleHandleA("KernelBase.dll");
@@ -36761,7 +39526,7 @@ void OS::set_thread_name(std::thread& thread, const std::string& name) {
          }
       }
    }
-   #elif defined(BOTAN_TARGET_OS_IF_HAIKU)
+   #elif defined(BOTAN_TARGET_OS_IS_HAIKU)
    auto thread_id = get_pthread_thread_id(thread.native_handle());
    static_cast<void>(rename_thread(thread_id, name.c_str()));
    #else
@@ -36776,11 +39541,32 @@ void OS::set_thread_name(std::thread& thread, const std::string& name) {
 
 namespace {
 
-// NOLINTNEXTLINE(*-avoid-non-const-global-variables)
-::sigjmp_buf g_sigill_jmp_buf;
+// NOLINTBEGIN(*-avoid-non-const-global-variables)
 
-void botan_sigill_handler(int /*unused*/) {
-   siglongjmp(g_sigill_jmp_buf, /*non-zero return value*/ 1);
+/*
+* Probes are serialized (see run_cpu_instruction_probe) so these are only
+* written by a single thread at a time. The signal handler reads them, possibly
+* from another thread, in the (unlikely) event that some other thread faults
+* while a probe is running.
+*/
+::sigjmp_buf g_sigill_jmp_buf;
+::pthread_t g_sigill_probe_thread;
+struct sigaction g_sigill_prev_action;
+
+// NOLINTEND(*-avoid-non-const-global-variables)
+
+void botan_sigill_handler(int sig) {
+   if(::pthread_equal(::pthread_self(), g_sigill_probe_thread) != 0) {
+      siglongjmp(g_sigill_jmp_buf, /*non-zero return value*/ 1);
+   }
+
+   /*
+   * The SIGILL was raised on some other thread, so it was not caused by the
+   * probe. Restore the previous disposition and return; the faulting
+   * instruction is then re-executed and handled by the previous handler
+   * (or the default action) instead.
+   */
+   ::sigaction(sig, &g_sigill_prev_action, nullptr);
 }
 
 }  // namespace
@@ -36791,7 +39577,12 @@ int OS::run_cpu_instruction_probe(const std::function<int()>& probe_fn) {
    volatile int probe_result = -3;
 
 #if defined(BOTAN_TARGET_OS_HAS_POSIX1) && !defined(BOTAN_TARGET_OS_IS_EMSCRIPTEN)
-   struct sigaction old_sigaction {};
+
+   #if defined(BOTAN_TARGET_OS_HAS_THREADS)
+   // Signal dispositions are process wide, so only run one probe at a time
+   static std::mutex g_sigill_probe_mutex;
+   const std::lock_guard<std::mutex> lock(g_sigill_probe_mutex);
+   #endif
 
    struct sigaction sigaction {};
 
@@ -36799,7 +39590,9 @@ int OS::run_cpu_instruction_probe(const std::function<int()>& probe_fn) {
    sigemptyset(&sigaction.sa_mask);
    sigaction.sa_flags = 0;
 
-   int rc = ::sigaction(SIGILL, &sigaction, &old_sigaction);
+   g_sigill_probe_thread = ::pthread_self();
+
+   int rc = ::sigaction(SIGILL, &sigaction, &g_sigill_prev_action);
 
    if(rc != 0) {
       throw System_Error("run_cpu_instruction_probe sigaction failed", errno);
@@ -36816,7 +39609,7 @@ int OS::run_cpu_instruction_probe(const std::function<int()>& probe_fn) {
    }
 
    // Restore old SIGILL handler, if any
-   rc = ::sigaction(SIGILL, &old_sigaction, nullptr);
+   rc = ::sigaction(SIGILL, &g_sigill_prev_action, nullptr);
    if(rc != 0) {
       throw System_Error("run_cpu_instruction_probe sigaction restore failed", errno);
    }
@@ -36877,8 +39670,7 @@ std::unique_ptr<OS::Echo_Suppression> OS::suppress_echo_on_terminal() {
 
    class Win32_Echo_Suppression final : public Echo_Suppression {
       public:
-         Win32_Echo_Suppression() {
-            m_input_handle = ::GetStdHandle(STD_INPUT_HANDLE);
+         Win32_Echo_Suppression() : m_input_handle(::GetStdHandle(STD_INPUT_HANDLE)) {
             if(::GetConsoleMode(m_input_handle, &m_console_state) == 0)
                throw System_Error("Getting console mode failed", ::GetLastError());
 
@@ -37402,16 +40194,17 @@ secure_vector<uint8_t> pbes2_decrypt(std::span<const uint8_t> key_bits,
 namespace Botan {
 
 std::unique_ptr<PBKDF> PBKDF::create(std::string_view algo_spec, std::string_view provider) {
-   const SCAN_Name req(algo_spec);
+   const AlgorithmSpec req(algo_spec);
 
 #if defined(BOTAN_HAS_PBKDF2)
-   if(req.algo_name() == "PBKDF2") {
+   if(auto m = req.match("PBKDF2({prf})")) {
       if(provider.empty() || provider == "base") {
-         if(auto mac = MessageAuthenticationCode::create("HMAC(" + req.arg(0) + ")")) {
+         const auto prf = m->str("prf");
+         if(auto mac = MessageAuthenticationCode::create(fmt("HMAC({})", prf))) {
             return std::make_unique<PKCS5_PBKDF2>(std::move(mac));
          }
 
-         if(auto mac = MessageAuthenticationCode::create(req.arg(0))) {
+         if(auto mac = MessageAuthenticationCode::create(prf)) {
             return std::make_unique<PKCS5_PBKDF2>(std::move(mac));
          }
       }
@@ -37421,8 +40214,8 @@ std::unique_ptr<PBKDF> PBKDF::create(std::string_view algo_spec, std::string_vie
 #endif
 
 #if defined(BOTAN_HAS_PGP_S2K)
-   if(req.algo_name() == "OpenPGP-S2K" && req.arg_count() == 1) {
-      if(auto hash = HashFunction::create(req.arg(0))) {
+   if(auto m = req.match("OpenPGP-S2K({hash})")) {
+      if(auto hash = HashFunction::create(m->str("hash"))) {
          return std::make_unique<OpenPGP_S2K>(std::move(hash));
       }
    }
@@ -37537,16 +40330,17 @@ void PasswordHash::derive_key(uint8_t out[],
 }
 
 std::unique_ptr<PasswordHashFamily> PasswordHashFamily::create(std::string_view algo_spec, std::string_view provider) {
-   const SCAN_Name req(algo_spec);
+   const AlgorithmSpec req(algo_spec);
 
 #if defined(BOTAN_HAS_PBKDF2)
-   if(req.algo_name() == "PBKDF2") {
+   if(auto m = req.match("PBKDF2({prf})")) {
       if(provider.empty() || provider == "base") {
-         if(auto mac = MessageAuthenticationCode::create("HMAC(" + req.arg(0) + ")")) {
+         const auto prf = m->str("prf");
+         if(auto mac = MessageAuthenticationCode::create(fmt("HMAC({})", prf))) {
             return std::make_unique<PBKDF2_Family>(std::move(mac));
          }
 
-         if(auto mac = MessageAuthenticationCode::create(req.arg(0))) {
+         if(auto mac = MessageAuthenticationCode::create(prf)) {
             return std::make_unique<PBKDF2_Family>(std::move(mac));
          }
       }
@@ -37556,40 +40350,39 @@ std::unique_ptr<PasswordHashFamily> PasswordHashFamily::create(std::string_view 
 #endif
 
 #if defined(BOTAN_HAS_SCRYPT)
-   if(req.algo_name() == "Scrypt") {
+   if(req.matches("Scrypt")) {
       return std::make_unique<Scrypt_Family>();
    }
 #endif
 
 #if defined(BOTAN_HAS_ARGON2)
-   if(req.algo_name() == "Argon2d") {
+   if(req.matches("Argon2d")) {
       return std::make_unique<Argon2_Family>(static_cast<uint8_t>(0));
-   } else if(req.algo_name() == "Argon2i") {
+   } else if(req.matches("Argon2i")) {
       return std::make_unique<Argon2_Family>(static_cast<uint8_t>(1));
-   } else if(req.algo_name() == "Argon2id") {
+   } else if(req.matches("Argon2id")) {
       return std::make_unique<Argon2_Family>(static_cast<uint8_t>(2));
    }
 #endif
 
 #if defined(BOTAN_HAS_PBKDF_BCRYPT)
-   if(req.algo_name() == "Bcrypt-PBKDF") {
+   if(req.matches("Bcrypt-PBKDF")) {
       return std::make_unique<Bcrypt_PBKDF_Family>();
    }
 #endif
 
 #if defined(BOTAN_HAS_PGP_S2K)
-   if(req.algo_name() == "OpenPGP-S2K" && req.arg_count() == 1) {
-      if(auto hash = HashFunction::create(req.arg(0))) {
+   if(auto m = req.match("OpenPGP-S2K({hash})")) {
+      if(auto hash = HashFunction::create(m->str("hash"))) {
          return std::make_unique<RFC4880_S2K_Family>(std::move(hash));
       }
    }
 #endif
 
 #if defined(BOTAN_HAS_PKCS12_KDF)
-   if(req.algo_name() == "PKCS12-KDF" && req.arg_count() == 2) {
-      if(auto hash = HashFunction::create(req.arg(0))) {
-         const auto id_param = req.arg_as_integer(1);
-         return std::make_unique<PKCS12_KDF_Family>(std::move(hash), id_param);
+   if(auto m = req.match("PKCS12-KDF({hash},{id:int})")) {
+      if(auto hash = HashFunction::create(m->str("hash"))) {
+         return std::make_unique<PKCS12_KDF_Family>(std::move(hash), m->integer("id"));
       }
    }
 #endif
@@ -37921,7 +40714,7 @@ std::shared_ptr<const PrimeOrderCurve> PrimeOrderCurve::for_named_curve(std::str
 
 }  // namespace Botan::PCurve
 /*
-* (C) 2024 Jack Lloyd
+* (C) 2024,2026 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
@@ -37933,7 +40726,7 @@ namespace Botan::PCurve {
 namespace {
 
 template <typename Params>
-class Secp256r1Rep final {
+class Secp256r1SolinasRep final {
    public:
       static constexpr auto P = Params::P;
       static constexpr size_t N = Params::N;
@@ -38028,6 +40821,141 @@ class Secp256r1Rep final {
       }
 };
 
+/*
+* Montgomery arithmetic specialized for P-256
+*
+* Word-serial Montgomery reduction adds m*p to the accumulator in each step,
+* with m chosen so that the low word becomes zero. For P-256 the Montgomery
+* p' value is 1, so m is always exactly equal to the low word.
+*
+* Writing m*p as m*(p+1)-m: the -m is what zeros the low word, which is never
+* read again and so is not even written, while m*(p+1) is a multiple of 2^64.
+* We can ignore the implicit low zero word and (shifting the index one word up)
+* add m*(p+1)/2^64, which for P-256 is m*(2^192 - 2^160 + 2^128 + 2^32). That
+* value can be formed with shifts and subtractions rather than a multiplication.
+*/
+template <typename Params>
+class Secp256r1MontgomeryRep final {
+   public:
+      static constexpr auto P = Params::P;
+      static constexpr size_t N = Params::N;
+      typedef typename Params::W W;
+
+      static_assert(WordInfo<W>::bits == 64 && N == 4);
+
+      static constexpr auto R1 = montygomery_r(P);
+      static constexpr auto R2 = mul_mod(R1, R1, P);
+      static constexpr auto R3 = mul_mod(R1, R2, P);
+
+      constexpr static std::array<W, N> one() { return R1; }
+
+      constexpr static BOTAN_FORCE_INLINE std::array<W, N> redc(const std::array<W, 2 * N>& z) {
+         // Scalar locals rather than a copy of z: GCC copies arrays using 16 byte
+         // loads, which stall on the 8 byte stores that just produced z
+         W t1 = z[1];
+         W t2 = z[2];
+         W t3 = z[3];
+         W t4 = z[4];
+         W t5 = z[5];
+         W t6 = z[6];
+         W t7 = z[7];
+
+         // The carry out from the previous step
+         W pending = 0;
+
+         redc_step(z[0], t1, t2, t3, t4, pending);
+         redc_step(t1, t2, t3, t4, t5, pending);
+         redc_step(t2, t3, t4, t5, t6, pending);
+         redc_step(t3, t4, t5, t6, t7, pending);
+
+         return final_sub(pending, {t4, t5, t6, t7});
+      }
+
+      constexpr static std::array<W, N> to_rep(const std::array<W, N>& x) {
+         std::array<W, 2 * N> z;  // NOLINT(*-member-init)
+         comba_mul<N>(z.data(), x.data(), R2.data());
+         return redc(z);
+      }
+
+      constexpr static std::array<W, N> wide_to_rep(const std::array<W, 2 * N>& x) {
+         auto redc_x = redc(x);
+         std::array<W, 2 * N> z;  // NOLINT(*-member-init)
+         comba_mul<N>(z.data(), redc_x.data(), R3.data());
+         return redc(z);
+      }
+
+      constexpr static std::array<W, N> from_rep(const std::array<W, N>& z) {
+         std::array<W, 2 * N> ze = {};
+         copy_mem(std::span{ze}.template first<N>(), z);
+         return redc(ze);
+      }
+
+   private:
+      /**
+      * Add m*(p+1)/2^64 to (t3 || t2 || t1 || t0)
+      */
+      constexpr static BOTAN_FORCE_INLINE void redc_step(W m, W& t0, W& t1, W& t2, W& t3, W& pending) {
+         auto [q0, q1, q2, q3] = p256_m_p1_64(m);
+
+         // q3 is at most 2^64 - 2^32, leaving room to add the carry from the
+         // previous step without worrying about creating a new carry
+         q3 += pending;
+
+         W carry = 0;
+         t0 = word_add(t0, q0, &carry);
+         t1 = word_add(t1, q1, &carry);
+         t2 = word_add(t2, q2, &carry);
+         t3 = word_add(t3, q3, &carry);
+         pending = carry;
+      }
+
+      /**
+      * Return the 4 words of m*(p+1)/2^64, which is what remains above the
+      * low word after adding m*p to an accumulator whose low word is m
+      */
+      constexpr static BOTAN_FORCE_INLINE std::array<W, N> p256_m_p1_64(W m) {
+         const W m_lo = m << 32;
+         const W m_hi = m >> 32;
+
+         /*
+         * m*(p+1)/2^64 = m*2^32 + m*2^128 + m*2^192 - m*2^160, laid out as
+         *
+         *   m*2^32   -> word 0 gets m << 32, word 1 gets m >> 32
+         *   m*2^128  -> word 2 gets m
+         *   m*2^192  -> word 3 gets m
+         *   -m*2^160 -> word 2 loses m << 32, word 3 loses m >> 32 plus the borrow
+         *
+         * The total is non-negative and below 2^256, so the final borrow is zero
+         */
+         W borrow = 0;
+         const W q2 = word_sub(m, m_lo, &borrow);
+         const W q3 = word_sub(m, m_hi, &borrow);
+
+         return {m_lo, m_hi, q2, q3};
+      }
+
+      /**
+      * Given (top || t) < 2*p return it reduced modulo p
+      */
+      constexpr static BOTAN_FORCE_INLINE std::array<W, N> final_sub(W top, const std::array<W, N>& t) {
+         W borrow = 0;
+         const W r0 = word_sub(t[0], P[0], &borrow);
+         const W r1 = word_sub(t[1], P[1], &borrow);
+         const W r2 = word_sub(t[2], P[2], &borrow);
+         const W r3 = word_sub(t[3], P[3], &borrow);
+
+         // t is only < p if the subtraction underflowed and top (the 257th bit) is zero
+         const W t_lt_p = CT::value_barrier<W>(static_cast<W>(0) - (borrow & (top ^ 1)));
+
+         return {
+            choose(t_lt_p, t[0], r0),
+            choose(t_lt_p, t[1], r1),
+            choose(t_lt_p, t[2], r2),
+            choose(t_lt_p, t[3], r3),
+         };
+      }
+};
+
 namespace secp256r1 {
 
 // clang-format off
@@ -38044,7 +40972,11 @@ class Params final : public EllipticCurveParameters<
 
 // clang-format on
 
-class Curve final : public EllipticCurve<Params, Secp256r1Rep> {
+using Secp256r1Base = std::conditional_t<WordInfo<word>::bits == 64,
+                                         EllipticCurve<Params, Secp256r1MontgomeryRep>,
+                                         EllipticCurve<Params, Secp256r1SolinasRep>>;
+
+class Curve final : public Secp256r1Base {
    public:
       // Return the square of the inverse of x
       static constexpr FieldElement fe_invert2(const FieldElement& x) {
@@ -38963,31 +41895,25 @@ secure_vector<uint8_t> decode(std::string_view pem, std::string& label) {
 /*
 * Search for a PEM signature
 */
+// NOLINTNEXTLINE(*-const-correctness) TODO(Botan4) take a const DataSource&
 bool matches(DataSource& source, std::string_view extra, size_t search_range) {
    const std::string PEM_HEADER = fmt("-----BEGIN {}", extra);
 
-   secure_vector<uint8_t> search_buf(search_range);
-   const size_t got = source.peek(search_buf.data(), search_buf.size(), 0);
+   std::array<uint8_t, 4096> stack_buf{};
+   std::vector<uint8_t> heap_buf;
+   uint8_t* search_buf = stack_buf.data();
+   if(search_range > stack_buf.size()) {
+      heap_buf.resize(search_range);
+      search_buf = heap_buf.data();
+   }
+
+   const size_t got = source.peek(search_buf, search_range, 0);
 
    if(got < PEM_HEADER.length()) {
       return false;
    }
 
-   size_t index = 0;
-
-   for(size_t j = 0; j != got; ++j) {
-      if(static_cast<char>(search_buf[j]) == PEM_HEADER[index]) {
-         ++index;
-      } else {
-         index = 0;
-      }
-
-      if(index == PEM_HEADER.size()) {
-         return true;
-      }
-   }
-
-   return false;
+   return std::search(search_buf, search_buf + got, PEM_HEADER.begin(), PEM_HEADER.end()) != search_buf + got;
 }
 
 }  // namespace Botan::PEM_Code
@@ -39026,6 +41952,22 @@ bool LowLevel::handle_return_value(const CK_RV function_result, ReturnValue* ret
 
    return static_cast<ReturnValue>(function_result) == ReturnValue::OK;
 }
+
+namespace {
+
+/*
+* Some modules reject a null data pointer even if the length is zero, which
+* is what an empty std::vector or std::span usually provides.
+*/
+Byte* nonnull_input(const Byte* ptr, Ulong len) {
+   if(ptr == nullptr && len == 0) {
+      static constexpr Byte empty_input = 0;
+      return const_cast<Byte*>(&empty_input);
+   }
+   return const_cast<Byte*>(ptr);
+}
+
+}  // namespace
 
 void initialize_token(Slot& slot, std::string_view label, const secure_string& so_pin, const secure_string& pin) {
    slot.initialize(label, so_pin);
@@ -39142,7 +42084,12 @@ bool LowLevel::C_GetSlotList(bool token_present, std::vector<SlotId>& slot_ids, 
 
    // get actual slot ids
    slot_ids.resize(number_slots);
-   return C_GetSlotList(static_cast<Bbool>(token_present), slot_ids.data(), &number_slots, return_value);
+   if(!C_GetSlotList(static_cast<Bbool>(token_present), slot_ids.data(), &number_slots, return_value)) {
+      return false;
+   }
+   // the count may have shrunk between the calls
+   slot_ids.resize(std::min<size_t>(slot_ids.size(), number_slots));
+   return true;
 }
 
 bool LowLevel::C_GetSlotInfo(SlotId slot_id, SlotInfo* info_ptr, ReturnValue* return_value) const {
@@ -39183,8 +42130,13 @@ bool LowLevel::C_GetMechanismList(SlotId slot_id,
 
    // get actual mechanisms
    mechanisms.resize(number_mechanisms);
-   return C_GetMechanismList(
-      slot_id, reinterpret_cast<MechanismType*>(mechanisms.data()), &number_mechanisms, return_value);
+   if(!C_GetMechanismList(
+         slot_id, reinterpret_cast<MechanismType*>(mechanisms.data()), &number_mechanisms, return_value)) {
+      return false;
+   }
+   // the count may have shrunk between the calls
+   mechanisms.resize(std::min<size_t>(mechanisms.size(), number_mechanisms));
+   return true;
 }
 
 bool LowLevel::C_GetMechanismInfo(SlotId slot_id,
@@ -39405,7 +42357,7 @@ bool LowLevel::C_Encrypt(SessionHandle session,
                          ReturnValue* return_value) const {
    return handle_return_value(
       m_interface_wrapper.func_2_40().C_Encrypt(
-         session, const_cast<Byte*>(data_ptr), data_len, encrypted_data_ptr, encrypted_data_len_ptr),
+         session, nonnull_input(data_ptr, data_len), data_len, encrypted_data_ptr, encrypted_data_len_ptr),
       return_value);
 }
 
@@ -39671,9 +42623,10 @@ bool LowLevel::C_Sign(SessionHandle session,
                       Byte* signature_ptr,
                       Ulong* signature_len_ptr,
                       ReturnValue* return_value) const {
-   return handle_return_value(m_interface_wrapper.func_2_40().C_Sign(
-                                 session, const_cast<Byte*>(data_ptr), data_len, signature_ptr, signature_len_ptr),
-                              return_value);
+   return handle_return_value(
+      m_interface_wrapper.func_2_40().C_Sign(
+         session, nonnull_input(data_ptr, data_len), data_len, signature_ptr, signature_len_ptr),
+      return_value);
 }
 
 bool LowLevel::C_SignUpdate(SessionHandle session,
@@ -39681,7 +42634,7 @@ bool LowLevel::C_SignUpdate(SessionHandle session,
                             Ulong part_len,
                             ReturnValue* return_value) const {
    return handle_return_value(
-      m_interface_wrapper.func_2_40().C_SignUpdate(session, const_cast<Byte*>(part_ptr), part_len), return_value);
+      m_interface_wrapper.func_2_40().C_SignUpdate(session, nonnull_input(part_ptr, part_len), part_len), return_value);
 }
 
 bool LowLevel::C_SignFinal(SessionHandle session,
@@ -39790,7 +42743,7 @@ bool LowLevel::C_Verify(SessionHandle session,
                         ReturnValue* return_value) const {
    return handle_return_value(
       m_interface_wrapper.func_2_40().C_Verify(
-         session, const_cast<Byte*>(data_ptr), data_len, const_cast<Byte*>(signature_ptr), signature_len),
+         session, nonnull_input(data_ptr, data_len), data_len, const_cast<Byte*>(signature_ptr), signature_len),
       return_value);
 }
 
@@ -39799,7 +42752,8 @@ bool LowLevel::C_VerifyUpdate(SessionHandle session,
                               Ulong part_len,
                               ReturnValue* return_value) const {
    return handle_return_value(
-      m_interface_wrapper.func_2_40().C_VerifyUpdate(session, const_cast<Byte*>(part_ptr), part_len), return_value);
+      m_interface_wrapper.func_2_40().C_VerifyUpdate(session, nonnull_input(part_ptr, part_len), part_len),
+      return_value);
 }
 
 bool LowLevel::C_VerifyFinal(SessionHandle session,
@@ -40229,6 +43183,13 @@ EC_AffinePoint decode_public_point(const EC_Group& group, std::span<const uint8_
    return EC_AffinePoint(group, ec_point);
 }
 
+// Validate before creating the token object, so invalid input leaves nothing behind
+const EC_PrivateKeyImportProperties& check_ec_params(const EC_PrivateKeyImportProperties& props) {
+   const EC_Group group(props.ec_params());
+   BOTAN_UNUSED(group);
+   return props;  // NOLINT(*-return-const-ref-from-parameter)
+}
+
 }  // namespace
 
 EC_PublicKeyGenerationProperties::EC_PublicKeyGenerationProperties(const std::vector<uint8_t>& ec_params) :
@@ -40254,9 +43215,11 @@ PKCS11_EC_PublicKey::PKCS11_EC_PublicKey(Session& session, ObjectHandle handle) 
 
 PKCS11_EC_PublicKey::PKCS11_EC_PublicKey(Session& session, const EC_PublicKeyImportProperties& props) :
       Object(session, props) {
+   Object_Creation_Guard guard(session, {handle()});
    EC_Group group(props.ec_params());
    auto pt = decode_public_point(group, props.ec_point());
    m_public_key = std::make_shared<EC_PublicKey_Data>(std::move(group), std::move(pt));
+   guard.release();
 }
 
 EC_PrivateKeyImportProperties::EC_PrivateKeyImportProperties(const std::vector<uint8_t>& ec_params,
@@ -40270,7 +43233,7 @@ PKCS11_EC_PrivateKey::PKCS11_EC_PrivateKey(Session& session, ObjectHandle handle
       Object(session, handle), m_domain_params(get_attribute_value(AttributeType::EcParams)) {}
 
 PKCS11_EC_PrivateKey::PKCS11_EC_PrivateKey(Session& session, const EC_PrivateKeyImportProperties& props) :
-      Object(session, props), m_domain_params(EC_Group(props.ec_params())) {}
+      Object(session, check_ec_params(props)), m_domain_params(EC_Group(props.ec_params())) {}
 
 PKCS11_EC_PrivateKey::PKCS11_EC_PrivateKey(Session& session,
                                            const std::vector<uint8_t>& ec_params,
@@ -40293,17 +43256,16 @@ PKCS11_EC_PrivateKey::PKCS11_EC_PrivateKey(Session& session,
                                        &pub_key_handle,
                                        &priv_key_handle);
 
+   // The public key object is only needed temporarily
+   const Object_Creation_Guard destroy_public(session, {pub_key_handle});
+   Object_Creation_Guard guard(session, {priv_key_handle});
+
    this->reset_handle(priv_key_handle);
    const Object public_key(session, pub_key_handle);
-   auto destroy_public = scoped_cleanup([&]() noexcept {
-      try {
-         public_key.destroy();
-      } catch(...) {  // NOLINT(*-empty-catch)
-      }
-   });
 
    auto pt_bytes = public_key.get_attribute_value(AttributeType::EcPoint);
    m_public_key = decode_public_point(m_domain_params, pt_bytes);
+   guard.release();
 }
 
 size_t PKCS11_EC_PrivateKey::key_length() const {
@@ -40311,7 +43273,7 @@ size_t PKCS11_EC_PrivateKey::key_length() const {
 }
 
 std::vector<uint8_t> PKCS11_EC_PrivateKey::raw_public_key_bits() const {
-   // It seems odd that this serializes compressed without ability to control
+   // Matches the default of software EC keys, and public_value() for ECDH
    return public_ec_point().serialize_uncompressed();
 }
 
@@ -40345,10 +43307,13 @@ AlgorithmIdentifier PKCS11_EC_PrivateKey::algorithm_identifier() const {
 #if defined(BOTAN_HAS_ECDH)
 
 
+   #if defined(BOTAN_HAS_LEGACY_EC_POINT)
+   #endif
+
 namespace Botan::PKCS11 {
 
 ECDH_PublicKey PKCS11_ECDH_PublicKey::export_key() const {
-   return ECDH_PublicKey(domain(), _public_ec_point());
+   return ECDH_PublicKey(domain(), public_ec_point());
 }
 
 ECDH_PrivateKey PKCS11_ECDH_PrivateKey::export_key() const {
@@ -40385,6 +43350,22 @@ class PKCS11_ECDH_KA_Operation final : public PK_Ops::Key_Agreement {
          }
          if(peer_point->is_identity()) {
             throw Decoding_Error("ECDH - Invalid elliptic curve point: identity");
+         }
+
+         /*
+         * CKM_ECDH1_DERIVE does not clear the cofactor, so a point with a small
+         * order component would reveal the private scalar modulo that order.
+         * CKM_ECDH1_COFACTOR_DERIVE is not an alternative, since it computes a
+         * different value than ECDH in software does.
+         */
+         if(m_key.domain().has_cofactor()) {
+   #if defined(BOTAN_HAS_LEGACY_EC_POINT)
+            if(!(m_key.domain().get_order() * peer_point->to_legacy_point()).is_zero()) {
+               throw Decoding_Error("ECDH - Invalid elliptic curve point: not in the prime order subgroup");
+            }
+   #else
+            throw Not_Implemented("PKCS#11 ECDH with a cofactor is not available in this build configuration");
+   #endif
          }
 
          std::vector<uint8_t> der_encoded_other_key;
@@ -40424,7 +43405,7 @@ class PKCS11_ECDH_KA_Operation final : public PK_Ops::Key_Agreement {
                                      &secret_handle);
 
          const Object secret_object(m_key.session(), secret_handle);
-         auto destroy_secret = scoped_cleanup([&]() noexcept {
+         const auto destroy_secret = scoped_cleanup([&]() noexcept {
             try {
                secret_object.destroy();
             } catch(...) {  // NOLINT(*-empty-catch)
@@ -40445,8 +43426,37 @@ class PKCS11_ECDH_KA_Operation final : public PK_Ops::Key_Agreement {
 
 }  // namespace
 
-std::unique_ptr<PK_Ops::Key_Agreement> PKCS11_ECDH_PrivateKey::create_key_agreement_op(
-   RandomNumberGenerator& /*rng*/, std::string_view params, std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Key_Agreement> PKCS11_ECDH_PrivateKey::_create_key_agreement_op(
+   RandomNumberGenerator& /*rng*/, const PK_Key_Agreement_Options_Reader& options) const {
+   require_hardware_provider(options, algo_name(), "pkcs11");
+
+   /*
+   * The token performs the derivation, so the KDF names the PKCS #11 key
+   * derivation function (a hash name, optionally with ",Cofactor") rather
+   * than a Botan KDF; see MechanismWrapper::create_ecdh_mechanism
+   *
+   * The raw agreed value is requested via with_raw_shared_key as for any
+   * other key, so "Raw" alone is rejected here. The only exception is the
+   * cofactor variant with raw output ("Raw,Cofactor"), which the options
+   * cannot otherwise express.
+   *
+   * TODO(Botan4) remove the cofactor variant along with the rest
+   */
+   const std::string params = [&]() -> std::string {
+      if(options.using_kdf()) {
+         const std::string& kdf = options.kdf().value();
+         if(kdf == "Raw") {
+            throw Invalid_Argument("PKCS#11 ECDH does not accept Raw as a KDF; request the raw shared key instead");
+         }
+         return kdf;
+      }
+      if(options.using_raw_shared_key()) {
+         return "Raw";
+      }
+      throw Invalid_Argument(
+         "Key agreement does not produce a uniform shared key, so a KDF must be specified (or the raw shared key "
+         "explicitly requested)");
+   }();
    return std::make_unique<PKCS11_ECDH_KA_Operation>(*this, params);
 }
 
@@ -40467,8 +43477,16 @@ PKCS11_ECDH_KeyPair generate_ecdh_keypair(Session& session,
                                        &pub_key_handle,
                                        &priv_key_handle);
 
-   return std::make_pair(PKCS11_ECDH_PublicKey(session, pub_key_handle),
-                         PKCS11_ECDH_PrivateKey(session, priv_key_handle));
+   Object_Creation_Guard guard(session, {pub_key_handle, priv_key_handle});
+   PKCS11_ECDH_PublicKey public_key(session, pub_key_handle);  // NOLINT(*-const-correctness) clang-tidy bug
+   PKCS11_ECDH_PrivateKey private_key(session, priv_key_handle);
+   // The private key object does not include the public point. Rebind it to
+   // the private key's domain since unregistered explicit groups are decoded
+   // independently for the two token objects.
+   const EC_AffinePoint public_point(private_key.domain(), public_key.raw_public_key_bits());
+   private_key.set_public_point(public_point, private_key.point_encoding());
+   guard.release();
+   return std::make_pair(std::move(public_key), std::move(private_key));
 }
 
 }  // namespace Botan::PKCS11
@@ -40489,7 +43507,7 @@ PKCS11_ECDH_KeyPair generate_ecdh_keypair(Session& session,
 namespace Botan::PKCS11 {
 
 ECDSA_PublicKey PKCS11_ECDSA_PublicKey::export_key() const {
-   return ECDSA_PublicKey(domain(), _public_ec_point());
+   return ECDSA_PublicKey(domain(), public_ec_point());
 }
 
 bool PKCS11_ECDSA_PrivateKey::check_key(RandomNumberGenerator& rng, bool strong) const {
@@ -40518,64 +43536,57 @@ std::unique_ptr<Public_Key> PKCS11_ECDSA_PrivateKey::public_key() const {
 
 namespace {
 
-// PKCS#11 ECDSA accepts EMSA1(X) as an alias for X; unwrap so callers like
-// algorithm_identifier() see the normalized hash name (e.g. "SHA-256" instead
-// of "EMSA1(SHA-256)") and produce a registered OID such as ECDSA/SHA-256.
-std::string canonical_ecdsa_hash(std::string_view hash) {
-   const SCAN_Name req((std::string(hash)));
-   if(req.algo_name() == "EMSA1" && req.arg_count() == 1) {
-      return req.arg(0);
+/*
+* The mechanism hashes the input itself, unless the caller provides the
+* digest, in which case the plain CKM_ECDSA mechanism is used
+*/
+std::string p11_ecdsa_mechanism_hash(const PK_Signature_Options_Reader& options) {
+   if(options.using_externally_computed_prehash()) {
+      return "Raw";
    }
-   return std::string(hash);
+   return options.hash_function_name();
+}
+
+std::string p11_ecdsa_hash_name(const PK_Signature_Options_Reader& options, const MechanismWrapper& mechanism) {
+   if(options.using_externally_computed_prehash()) {
+      return externally_computed_prehash_name(options).value_or("Raw");
+   }
+
+   // Derived from the mechanism so that aliases accepted by
+   // create_ecdsa_mechanism are reported under their canonical name
+   switch(mechanism.mechanism_type()) {
+      case MechanismType::EcdsaSha1:
+         return "SHA-1";
+      case MechanismType::EcdsaSha224:
+         return "SHA-224";
+      case MechanismType::EcdsaSha256:
+         return "SHA-256";
+      case MechanismType::EcdsaSha384:
+         return "SHA-384";
+      case MechanismType::EcdsaSha512:
+         return "SHA-512";
+      default:
+         return "Raw";
+   }
 }
 
 class PKCS11_ECDSA_Signature_Operation final : public PK_Ops::Signature {
    public:
-      PKCS11_ECDSA_Signature_Operation(const PKCS11_ECDSA_PrivateKey& key, std::string_view hash) :
+      PKCS11_ECDSA_Signature_Operation(const PKCS11_ECDSA_PrivateKey& key, const PK_Signature_Options_Reader& options) :
             PK_Ops::Signature(),
             m_key(key),
             m_order_bytes(key.domain().get_order_bytes()),
-            m_mechanism(MechanismWrapper::create_ecdsa_mechanism(hash)),
-            m_hash(canonical_ecdsa_hash(hash)) {}
+            m_mechanism(MechanismWrapper::create_ecdsa_mechanism(p11_ecdsa_mechanism_hash(options))),
+            m_hash(p11_ecdsa_hash_name(options, m_mechanism)),
+            m_stream(Signature_Stream::Direction::Sign, m_key, m_mechanism) {}
 
-      void update(std::span<const uint8_t> input) override {
-         if(!m_initialized) {
-            // first call to update: initialize and cache message because we can not determine yet whether a single- or multiple-part operation will be performed
-            m_key.module()->C_SignInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_first_message.assign(input.begin(), input.end());
-            m_has_first_message = true;
-            return;
-         }
-
-         if(m_has_first_message) {
-            // second call to update: start multiple-part operation
-            m_key.module()->C_SignUpdate(m_key.session().handle(), m_first_message);
-            m_first_message.clear();
-            m_has_first_message = false;
-         }
-
-         m_key.module()->C_SignUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
-      }
+      void update(std::span<const uint8_t> input) override { m_stream.update(input); }
 
       std::vector<uint8_t> sign(RandomNumberGenerator& /*rng*/) override {
-         if(!m_initialized) {
-            // sign() called with no prior update(): treat as a single-part operation over the empty message
-            m_key.module()->C_SignInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_has_first_message = true;
+         auto signature = m_stream.sign();
+         if(signature.size() != signature_length()) {
+            throw PKCS11_Error("PKCS #11 module returned an ECDSA signature of unexpected length");
          }
-         std::vector<uint8_t> signature;
-         if(m_has_first_message) {
-            // single call to update: perform single-part operation
-            m_key.module()->C_Sign(m_key.session().handle(), m_first_message, signature);
-            m_first_message.clear();
-            m_has_first_message = false;
-         } else {
-            // multiple calls to update: finish multiple-part operation
-            m_key.module()->C_SignFinal(m_key.session().handle(), signature);
-         }
-         m_initialized = false;
          return signature;
       }
 
@@ -40590,9 +43601,7 @@ class PKCS11_ECDSA_Signature_Operation final : public PK_Ops::Signature {
       const size_t m_order_bytes;
       MechanismWrapper m_mechanism;
       const std::string m_hash;
-      secure_vector<uint8_t> m_first_message;
-      bool m_initialized = false;
-      bool m_has_first_message = false;
+      Signature_Stream m_stream;
 };
 
 AlgorithmIdentifier PKCS11_ECDSA_Signature_Operation::algorithm_identifier() const {
@@ -40603,64 +43612,17 @@ AlgorithmIdentifier PKCS11_ECDSA_Signature_Operation::algorithm_identifier() con
 
 class PKCS11_ECDSA_Verification_Operation final : public PK_Ops::Verification {
    public:
-      PKCS11_ECDSA_Verification_Operation(const PKCS11_ECDSA_PublicKey& key, std::string_view hash) :
+      PKCS11_ECDSA_Verification_Operation(const PKCS11_ECDSA_PublicKey& key,
+                                          const PK_Signature_Options_Reader& options) :
             PK_Ops::Verification(),
             m_key(key),
-            m_mechanism(MechanismWrapper::create_ecdsa_mechanism(hash)),
-            m_hash(canonical_ecdsa_hash(hash)) {}
+            m_mechanism(MechanismWrapper::create_ecdsa_mechanism(p11_ecdsa_mechanism_hash(options))),
+            m_hash(p11_ecdsa_hash_name(options, m_mechanism)),
+            m_stream(Signature_Stream::Direction::Verify, m_key, m_mechanism) {}
 
-      void update(std::span<const uint8_t> input) override {
-         if(!m_initialized) {
-            // first call to update: initialize and cache message because we can not determine yet whether a single- or multiple-part operation will be performed
-            m_key.module()->C_VerifyInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_first_message.assign(input.begin(), input.end());
-            m_has_first_message = true;
-            return;
-         }
+      void update(std::span<const uint8_t> input) override { m_stream.update(input); }
 
-         if(m_has_first_message) {
-            // second call to update: start multiple-part operation
-            m_key.module()->C_VerifyUpdate(m_key.session().handle(), m_first_message);
-            m_first_message.clear();
-            m_has_first_message = false;
-         }
-
-         m_key.module()->C_VerifyUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
-      }
-
-      bool is_valid_signature(std::span<const uint8_t> sig) override {
-         if(!m_initialized) {
-            // is_valid_signature() called with no prior update(): treat as a single-part operation over the empty message
-            m_key.module()->C_VerifyInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_has_first_message = true;
-         }
-         ReturnValue return_value = ReturnValue::SignatureInvalid;
-         if(m_has_first_message) {
-            // single call to update: perform single-part operation
-            m_key.module()->C_Verify(m_key.session().handle(),
-                                     m_first_message.data(),
-                                     checked_ulong_cast(m_first_message.size()),
-                                     sig.data(),
-                                     checked_ulong_cast(sig.size()),
-                                     &return_value);
-            m_first_message.clear();
-            m_has_first_message = false;
-         } else {
-            // multiple calls to update: finish multiple-part operation
-            m_key.module()->C_VerifyFinal(
-               m_key.session().handle(), sig.data(), checked_ulong_cast(sig.size()), &return_value);
-         }
-         m_initialized = false;
-         if(return_value == ReturnValue::SignatureInvalid || return_value == ReturnValue::SignatureLenRange) {
-            return false;
-         } else if(return_value == ReturnValue::OK) {
-            return true;
-         } else {
-            throw PKCS11_ReturnError(return_value);
-         }
-      }
+      bool is_valid_signature(std::span<const uint8_t> sig) override { return m_stream.verify(sig); }
 
       std::string hash_function() const override { return m_hash; }
 
@@ -40668,22 +43630,22 @@ class PKCS11_ECDSA_Verification_Operation final : public PK_Ops::Verification {
       const PKCS11_ECDSA_PublicKey m_key;
       MechanismWrapper m_mechanism;
       const std::string m_hash;
-      secure_vector<uint8_t> m_first_message;
-      bool m_initialized = false;
-      bool m_has_first_message = false;
+      Signature_Stream m_stream;
 };
 
 }  // namespace
 
-std::unique_ptr<PK_Ops::Verification> PKCS11_ECDSA_PublicKey::create_verification_op(
-   std::string_view params, std::string_view /*provider*/) const {
-   return std::make_unique<PKCS11_ECDSA_Verification_Operation>(*this, params);
+std::unique_ptr<PK_Ops::Verification> PKCS11_ECDSA_PublicKey::_create_verification_op(
+   const PK_Signature_Options_Reader& options) const {
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   return std::make_unique<PKCS11_ECDSA_Verification_Operation>(*this, options);
 }
 
-std::unique_ptr<PK_Ops::Signature> PKCS11_ECDSA_PrivateKey::create_signature_op(RandomNumberGenerator& /*rng*/,
-                                                                                std::string_view params,
-                                                                                std::string_view /*provider*/) const {
-   return std::make_unique<PKCS11_ECDSA_Signature_Operation>(*this, params);
+std::unique_ptr<PK_Ops::Signature> PKCS11_ECDSA_PrivateKey::_create_signature_op(
+   RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const {
+   BOTAN_UNUSED(rng);
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   return std::make_unique<PKCS11_ECDSA_Signature_Operation>(*this, options);
 }
 
 PKCS11_ECDSA_KeyPair generate_ecdsa_keypair(Session& session,
@@ -40703,8 +43665,16 @@ PKCS11_ECDSA_KeyPair generate_ecdsa_keypair(Session& session,
                                        &pub_key_handle,
                                        &priv_key_handle);
 
-   return std::make_pair(PKCS11_ECDSA_PublicKey(session, pub_key_handle),
-                         PKCS11_ECDSA_PrivateKey(session, priv_key_handle));
+   Object_Creation_Guard guard(session, {pub_key_handle, priv_key_handle});
+   PKCS11_ECDSA_PublicKey public_key(session, pub_key_handle);  // NOLINT(*-const-correctness) clang-tidy bug
+   PKCS11_ECDSA_PrivateKey private_key(session, priv_key_handle);
+   // The private key object does not include the public point. Rebind it to
+   // the private key's domain since unregistered explicit groups are decoded
+   // independently for the two token objects.
+   const EC_AffinePoint public_point(private_key.domain(), public_key.raw_public_key_bits());
+   private_key.set_public_point(public_point, private_key.point_encoding());
+   guard.release();
+   return std::make_pair(std::move(public_key), std::move(private_key));
 }
 
 }  // namespace Botan::PKCS11
@@ -40965,7 +43935,7 @@ const std::span<const Utf8Char> PKCS11_INTERFACE_NAME(PKCS11_INTERFACE_NAME_ARR.
 
 std::strong_ordering operator<=>(const Version& left, const Version& right) {
    // Compare both versions by concatenating their bytes: major || minor
-   auto version_value = [](const Version& v) -> uint16_t {
+   const auto version_value = [](const Version& v) -> uint16_t {
       return static_cast<uint16_t>(v.major) << 8 | static_cast<uint16_t>(v.minor);
    };
    return version_value(left) <=> version_value(right);
@@ -41032,7 +44002,7 @@ InterfaceWrapper InterfaceWrapper::latest_p11_interface(Dynamically_Loaded_Libra
 
    // We only load interfaces named "PKCS 11" (which are the pure ones defined in the spec) with
    // version >= 2.40.
-   auto is_valid_interface = [](const Interface& i) {
+   const auto is_valid_interface = [](const Interface& i) {
       if(i.pFunctionList == nullptr || i.pInterfaceName == nullptr) {
          return false;
       }
@@ -41052,7 +44022,7 @@ InterfaceWrapper InterfaceWrapper::latest_p11_interface(Dynamically_Loaded_Libra
    // We prioritize valid interfaces the following way:
    // Higher versions are preferred over lower ones. If multiple interfaces of
    // the highest version exist, fork safe interfaces are preferred.
-   auto priority_comparator = [](const Interface& left, const Interface& right) {
+   const auto priority_comparator = [](const Interface& left, const Interface& right) {
       const Version left_version = version_of(left);
       const Version right_version = version_of(right);
 
@@ -41062,7 +44032,7 @@ InterfaceWrapper InterfaceWrapper::latest_p11_interface(Dynamically_Loaded_Libra
       }
       return left_version < right_version;
    };
-   auto best_interface = std::max_element(valid_interfaces.begin(), valid_interfaces.end(), priority_comparator);
+   const auto best_interface = std::max_element(valid_interfaces.begin(), valid_interfaces.end(), priority_comparator);
    return InterfaceWrapper(*best_interface);
 }
 
@@ -41108,22 +44078,21 @@ Utf8Char* InterfaceWrapper::p11_interface_name_ptr() {
 */
 
 
-#include <tuple>
 
 namespace Botan::PKCS11 {
 
 namespace {
-using PSS_Params = std::tuple<size_t, MechanismType, MGF>;
+using PKCS11_PSS_Params = std::tuple<size_t, MechanismType, MGF>;
 
 // maps a PSS mechanism type to the number of bytes used for the salt, the mechanism type of the underlying hash algorithm and the MGF
-const std::map<MechanismType, PSS_Params>& PssOptions() {
-   static const std::map<MechanismType, PSS_Params> pss_options = {
-      {MechanismType::RsaPkcsPss, PSS_Params(0, MechanismType::Sha1, MGF::Mgf1Sha1)},
-      {MechanismType::Sha1RsaPkcsPss, PSS_Params(20, MechanismType::Sha1, MGF::Mgf1Sha1)},
-      {MechanismType::Sha224RsaPkcsPss, PSS_Params(28, MechanismType::Sha224, MGF::Mgf1Sha224)},
-      {MechanismType::Sha256RsaPkcsPss, PSS_Params(32, MechanismType::Sha256, MGF::Mgf1Sha256)},
-      {MechanismType::Sha384RsaPkcsPss, PSS_Params(48, MechanismType::Sha384, MGF::Mgf1Sha384)},
-      {MechanismType::Sha512RsaPkcsPss, PSS_Params(64, MechanismType::Sha512, MGF::Mgf1Sha512)}};
+const std::map<MechanismType, PKCS11_PSS_Params>& PssOptions() {
+   static const std::map<MechanismType, PKCS11_PSS_Params> pss_options = {
+      {MechanismType::RsaPkcsPss, PKCS11_PSS_Params(0, MechanismType::Sha1, MGF::Mgf1Sha1)},
+      {MechanismType::Sha1RsaPkcsPss, PKCS11_PSS_Params(20, MechanismType::Sha1, MGF::Mgf1Sha1)},
+      {MechanismType::Sha224RsaPkcsPss, PKCS11_PSS_Params(28, MechanismType::Sha224, MGF::Mgf1Sha224)},
+      {MechanismType::Sha256RsaPkcsPss, PKCS11_PSS_Params(32, MechanismType::Sha256, MGF::Mgf1Sha256)},
+      {MechanismType::Sha384RsaPkcsPss, PKCS11_PSS_Params(48, MechanismType::Sha384, MGF::Mgf1Sha384)},
+      {MechanismType::Sha512RsaPkcsPss, PKCS11_PSS_Params(64, MechanismType::Sha512, MGF::Mgf1Sha512)}};
 
    return pss_options;
 }
@@ -41151,7 +44120,7 @@ class RSA_SignMechanism final : public MechanismData {
    public:
       explicit RSA_SignMechanism(MechanismType typ) :
             MechanismData(typ), m_hash(static_cast<MechanismType>(0)), m_mgf(MGF::MgfUnused), m_salt_size(0) {
-         auto pss_option = PssOptions().find(type());
+         const auto pss_option = PssOptions().find(type());
          if(pss_option != PssOptions().end()) {
             m_hash = std::get<1>(pss_option->second);
             m_mgf = std::get<2>(pss_option->second);
@@ -41182,76 +44151,91 @@ class RSA_SignMechanism final : public MechanismData {
       size_t m_salt_size;
 };
 
-struct RSA_CryptMechanism final : public MechanismData {
-   public:
-      RSA_CryptMechanism(MechanismType typ, size_t padding_size, MechanismType hash, MGF mgf) :
-            MechanismData(typ), m_hash(hash), m_mgf(mgf), m_padding_size(padding_size) {}
-
-      RSA_CryptMechanism(MechanismType typ, size_t padding_size) :
-            RSA_CryptMechanism(typ, padding_size, static_cast<MechanismType>(0), MGF::MgfUnused) {}
-
-      MechanismType hash() const { return m_hash; }
-
-      MGF mgf() const { return m_mgf; }
-
-      size_t padding_size() const { return m_padding_size; }
-
-   private:
-      // mechanism ID of the message digest algorithm used to calculate the digest of the encoding parameter
-      MechanismType m_hash;
-
-      // mask generation function to use on the encoded block
-      MGF m_mgf;
-
-      // number of bytes required for the padding
-      size_t m_padding_size;
-};
-
 }  // namespace
 
 MechanismWrapper::MechanismWrapper(MechanismType mechanism_type) :
       m_mechanism({static_cast<CK_MECHANISM_TYPE>(mechanism_type), nullptr, 0}), m_parameters(nullptr) {}
 
-MechanismWrapper MechanismWrapper::create_rsa_crypt_mechanism(std::string_view padding) {
-   // note: when updating this map, update the documentation for `MechanismWrapper::create_rsa_crypt_mechanism`
-   static const std::map<std::string_view, RSA_CryptMechanism> CryptMechanisms = {
-      {"Raw", RSA_CryptMechanism(MechanismType::RsaX509, 0)},
-      // TODO(Botan4) Remove this
-      {"EME-PKCS1-v1_5", RSA_CryptMechanism(MechanismType::RsaPkcs, 11)},
-      {"PKCS1v15", RSA_CryptMechanism(MechanismType::RsaPkcs, 11)},
-      {"OAEP(SHA-1)", RSA_CryptMechanism(MechanismType::RsaPkcsOaep, 2 + 2 * 20, MechanismType::Sha1, MGF::Mgf1Sha1)},
-      {"OAEP(SHA-224)",
-       RSA_CryptMechanism(MechanismType::RsaPkcsOaep, 2 + 2 * 28, MechanismType::Sha224, MGF::Mgf1Sha224)},
-      {"OAEP(SHA-256)",
-       RSA_CryptMechanism(MechanismType::RsaPkcsOaep, 2 + 2 * 32, MechanismType::Sha256, MGF::Mgf1Sha256)},
-      {"OAEP(SHA-384)",
-       RSA_CryptMechanism(MechanismType::RsaPkcsOaep, 2 + 2 * 48, MechanismType::Sha384, MGF::Mgf1Sha384)},
-      {"OAEP(SHA-512)",
-       RSA_CryptMechanism(MechanismType::RsaPkcsOaep, 2 + 2 * 64, MechanismType::Sha512, MGF::Mgf1Sha512)}};
-
-   auto mechanism_info_it = CryptMechanisms.find(padding);
-   if(mechanism_info_it == CryptMechanisms.end()) {
-      // at this point it would be possible to support additional configurations that are not predefined above by parsing `padding`
-      throw Lookup_Error(fmt("PKCS#11 RSA encrypt/decrypt does not support padding with '{}'", padding));
+MechanismWrapper MechanismWrapper::create_rsa_crypt_mechanism(const PK_Encryption_Options_Reader& options) {
+   if(!options.using_padding()) {
+      throw Lookup_Error("PKCS#11 RSA encrypt/decrypt requires specifying a padding scheme");
    }
-   const RSA_CryptMechanism mechanism_info = mechanism_info_it->second;
 
-   MechanismWrapper mech(mechanism_info.type());
-   if(mechanism_info.type() == MechanismType::RsaPkcsOaep) {
+   const std::string& padding = options.padding().value();
+
+   if(padding == "Raw") {
+      MechanismWrapper mech(MechanismType::RsaX509);
+      mech.m_padding_size = 0;
+      return mech;
+   }
+
+   if(padding == "PKCS1v15") {
+      MechanismWrapper mech(MechanismType::RsaPkcs);
+      mech.m_padding_size = 11;
+      return mech;
+   }
+
+   if(padding == "OAEP") {
+      // note: when updating this map, update the documentation for `MechanismWrapper::create_rsa_crypt_mechanism`
+      struct OaepHash {
+            MechanismType hash;
+            MGF mgf;
+            size_t output_length;
+      };
+
+      static const std::map<std::string_view, OaepHash> OaepHashes = {
+         {"SHA-1", {MechanismType::Sha1, MGF::Mgf1Sha1, 20}},
+         {"SHA-224", {MechanismType::Sha224, MGF::Mgf1Sha224, 28}},
+         {"SHA-256", {MechanismType::Sha256, MGF::Mgf1Sha256, 32}},
+         {"SHA-384", {MechanismType::Sha384, MGF::Mgf1Sha384, 48}},
+         {"SHA-512", {MechanismType::Sha512, MGF::Mgf1Sha512, 64}},
+      };
+
+      if(!options.using_hash()) {
+         throw Lookup_Error("PKCS#11 RSA OAEP requires specifying a hash function");
+      }
+
+      const std::string& hash_name = options.hash_function_name();
+      const auto hash = OaepHashes.find(hash_name);
+      if(hash == OaepHashes.end()) {
+         throw Lookup_Error(fmt("PKCS#11 RSA OAEP does not support hash function '{}'", hash_name));
+      }
+
+      MGF mgf = hash->second.mgf;
+      if(options.using_mgf1_hash()) {
+         const std::string mgf1_hash_name = options.mgf1_hash_function().value();
+         const auto mgf1_hash = OaepHashes.find(mgf1_hash_name);
+         if(mgf1_hash == OaepHashes.end()) {
+            throw Lookup_Error(fmt("PKCS#11 RSA OAEP does not support MGF1 hash function '{}'", mgf1_hash_name));
+         }
+         mgf = mgf1_hash->second.mgf;
+      }
+
+      MechanismWrapper mech(MechanismType::RsaPkcsOaep);
       mech.m_parameters = std::make_shared<MechanismParameters>();
-      mech.m_parameters->oaep_params.hashAlg = static_cast<CK_MECHANISM_TYPE>(mechanism_info.hash());
-      mech.m_parameters->oaep_params.mgf = static_cast<CK_RSA_PKCS_MGF_TYPE>(mechanism_info.mgf());
+      mech.m_parameters->oaep_params.hashAlg = static_cast<CK_MECHANISM_TYPE>(hash->second.hash);
+      mech.m_parameters->oaep_params.mgf = static_cast<CK_RSA_PKCS_MGF_TYPE>(mgf);
       mech.m_parameters->oaep_params.source = CKZ_DATA_SPECIFIED;
-      mech.m_parameters->oaep_params.pSourceData = nullptr;
-      mech.m_parameters->oaep_params.ulSourceDataLen = 0;
+
+      if(const auto& label = options.context(); label.has_value() && !label->empty()) {
+         mech.m_oaep_label = std::make_shared<const std::vector<uint8_t>>(*label);
+         mech.m_parameters->oaep_params.pSourceData = const_cast<uint8_t*>(mech.m_oaep_label->data());
+         mech.m_parameters->oaep_params.ulSourceDataLen = checked_ulong_cast(mech.m_oaep_label->size());
+      } else {
+         mech.m_parameters->oaep_params.pSourceData = nullptr;
+         mech.m_parameters->oaep_params.ulSourceDataLen = 0;
+      }
+
       mech.m_mechanism.pParameter = mech.m_parameters.get();
       mech.m_mechanism.ulParameterLen = sizeof(RsaPkcsOaepParams);
+      mech.m_padding_size = 2 + 2 * hash->second.output_length;
+      return mech;
    }
-   mech.m_padding_size = mechanism_info.padding_size();
-   return mech;
+
+   throw Lookup_Error(fmt("PKCS#11 RSA encrypt/decrypt does not support padding with '{}'", padding));
 }
 
-MechanismWrapper MechanismWrapper::create_rsa_sign_mechanism(std::string_view padding) {
+MechanismWrapper MechanismWrapper::create_rsa_sign_mechanism(const PK_Signature_Options_Reader& options) {
    // note: when updating this map, update the documentation for `MechanismWrapper::create_rsa_sign_mechanism`
    static const std::map<std::string_view, RSA_SignMechanism> SignMechanisms = {
       {"Raw", RSA_SignMechanism(MechanismType::RsaX509)},
@@ -41261,6 +44245,7 @@ MechanismWrapper MechanismWrapper::create_rsa_sign_mechanism(std::string_view pa
       {"X9.31(SHA-1)", RSA_SignMechanism(MechanismType::Sha1RsaX931)},
 
       // RSASSA PKCS#1 v1.5
+      {"PKCS1v15(Raw)", RSA_SignMechanism(MechanismType::RsaPkcs)},
       {"PKCS1v15(SHA-1)", RSA_SignMechanism(MechanismType::Sha1RsaPkcs)},
       {"PKCS1v15(SHA-224)", RSA_SignMechanism(MechanismType::Sha224RsaPkcs)},
       {"PKCS1v15(SHA-256)", RSA_SignMechanism(MechanismType::Sha256RsaPkcs)},
@@ -41324,12 +44309,42 @@ MechanismWrapper MechanismWrapper::create_rsa_sign_mechanism(std::string_view pa
       {"PSSR(SHA-512,MGF1,64)", RSA_SignMechanism(MechanismType::Sha512RsaPkcsPss)},
    };
 
-   auto mechanism_info_it = SignMechanisms.find(padding);
+   const std::string padding = [&]() {
+      if(!options.using_padding()) {
+         throw Invalid_Argument("PKCS#11 RSA signature requires a padding scheme");
+      }
+
+      const std::string scheme = options.padding().value();
+
+      if(options.using_externally_computed_prehash()) {
+         // The token pads the digest as given, so it cannot add a DigestInfo for a named hash
+         if(auto prehash = externally_computed_prehash_name(options)) {
+            throw Not_Implemented(fmt("PKCS#11 RSA {} signing of an externally computed {} prehash", scheme, *prehash));
+         }
+         return (scheme == "Raw") ? scheme : fmt("{}(Raw)", scheme);
+      }
+
+      if(options.using_hash()) {
+         if(options.using_salt_size()) {
+            return fmt("{}({},MGF1,{})", scheme, options.hash_function_name(), options.salt_size().value());
+         }
+         return fmt("{}({})", scheme, options.hash_function_name());
+      }
+
+      return scheme;  // NOLINT(*-no-automatic-move)
+   }();
+
+   const auto mechanism_info_it = SignMechanisms.find(padding);
    if(mechanism_info_it == SignMechanisms.end()) {
       // at this point it would be possible to support additional configurations that are not predefined above by parsing `padding`
       throw Lookup_Error(fmt("PKCS#11 RSA sign/verify does not support padding with '{}'", padding));
    }
    const RSA_SignMechanism mechanism_info = mechanism_info_it->second;
+
+   // Only PSS is randomized; the token generates the salt itself
+   if(options.using_deterministic_signature() && PssOptions().contains(mechanism_info.type())) {
+      throw Invalid_Argument(fmt("PKCS#11 RSA signing with {} cannot produce deterministic signatures", padding));
+   }
 
    MechanismWrapper mech(mechanism_info.type());
    if(PssOptions().contains(mechanism_info.type())) {
@@ -41358,10 +44373,10 @@ MechanismWrapper MechanismWrapper::create_ecdsa_mechanism(std::string_view hash_
       return MechanismWrapper(mechanism->second);
    }
 
-   const SCAN_Name req(hash_spec);
+   const AlgorithmSpec req(hash_spec);
 
-   if(req.algo_name() == "EMSA1" && req.arg_count() == 1) {
-      mechanism = EcdsaHash.find(req.arg(0));
+   if(auto m = req.match("EMSA1({hash})")) {
+      mechanism = EcdsaHash.find(m->str("hash"));
       if(mechanism != EcdsaHash.end()) {
          return MechanismWrapper(mechanism->second);
       }
@@ -41406,7 +44421,7 @@ MechanismWrapper MechanismWrapper::create_ecdh_mechanism(std::string_view params
       throw Invalid_Argument(fmt("PKCS #11 ECDH key derivation bad params {}", params));
    }
 
-   auto kdf = EcdhHash.find(kdf_name);
+   const auto kdf = EcdhHash.find(kdf_name);
    if(kdf == EcdhHash.end()) {
       throw Lookup_Error("PKCS#11 ECDH key derivation does not support KDF " + kdf_name);
    }
@@ -41483,7 +44498,6 @@ void Module::reload(C_InitializeArgs init_args) {
 */
 
 
-#include <cstring>
 #include <map>
 
 namespace Botan::PKCS11 {
@@ -41493,9 +44507,12 @@ AttributeContainer::AttributeContainer(ObjectClass object_class) {
 }
 
 void AttributeContainer::add_class(ObjectClass object_class) {
-   m_numerics.emplace_back(static_cast<uint64_t>(object_class));
-   add_attribute(
-      AttributeType::Class, reinterpret_cast<uint8_t*>(&m_numerics.back()), static_cast<Ulong>(sizeof(ObjectClass)));
+   add_ulong(AttributeType::Class, static_cast<CK_OBJECT_CLASS>(object_class));
+}
+
+void AttributeContainer::add_ulong(AttributeType attribute, Ulong value) {
+   m_numerics.push_back(value);
+   add_attribute(attribute, reinterpret_cast<uint8_t*>(&m_numerics.back()), sizeof(Ulong));
 }
 
 void AttributeContainer::add_string(AttributeType attribute, std::string_view value) {
@@ -41510,8 +44527,8 @@ void AttributeContainer::add_binary(AttributeType attribute, const uint8_t* valu
 }
 
 void AttributeContainer::add_bool(AttributeType attribute, bool value) {
-   m_numerics.push_back(value ? True : False);
-   add_attribute(attribute, reinterpret_cast<uint8_t*>(&m_numerics.back()), sizeof(Bbool));
+   m_bools.push_back(value ? True : False);
+   add_attribute(attribute, &m_bools.back(), sizeof(Bbool));
 }
 
 void AttributeContainer::add_attribute(AttributeType attribute, const uint8_t* value, Ulong size) {
@@ -41523,8 +44540,9 @@ void AttributeContainer::add_attribute(AttributeType attribute, const uint8_t* v
          m_strings.remove_if(
             [&existing_attribute](std::string_view data) { return data.data() == existing_attribute.pValue; });
 
-         m_numerics.remove_if(
-            [&existing_attribute](const uint64_t& data) { return &data == existing_attribute.pValue; });
+         m_numerics.remove_if([&existing_attribute](const Ulong& data) { return &data == existing_attribute.pValue; });
+
+         m_bools.remove_if([&existing_attribute](const Bbool& data) { return &data == existing_attribute.pValue; });
 
          m_vectors.remove_if([&existing_attribute](const secure_vector<uint8_t>& data) {
             return data.data() == existing_attribute.pValue;
@@ -41644,6 +44662,8 @@ void Object::set_attribute_value(AttributeType attribute, const secure_vector<ui
 
 void Object::destroy() const {
    module()->C_DestroyObject(m_session.get().handle(), m_handle);
+   // Prevent later calls from acting on an object which may reuse this handle
+   m_handle = CK_INVALID_HANDLE;
 }
 
 ObjectHandle Object::copy(const AttributeContainer& modified_attributes) const {
@@ -41725,8 +44745,20 @@ PKCS11_RSA_PublicKey::PKCS11_RSA_PublicKey(Session& session, ObjectHandle handle
       RSA_PublicKey(BigInt::from_bytes(get_attribute_value(AttributeType::Modulus)),
                     BigInt::from_bytes(get_attribute_value(AttributeType::PublicExponent))) {}
 
+namespace {
+
+// Validate before creating the token object, so invalid input leaves nothing behind
+const RSA_PublicKeyImportProperties& check_rsa_public_key(const RSA_PublicKeyImportProperties& props) {
+   const RSA_PublicKey key(props.modulus(), props.pub_exponent());
+   BOTAN_UNUSED(key);
+   return props;  // NOLINT(*-return-const-ref-from-parameter)
+}
+
+}  // namespace
+
 PKCS11_RSA_PublicKey::PKCS11_RSA_PublicKey(Session& session, const RSA_PublicKeyImportProperties& pubkey_props) :
-      Object(session, pubkey_props), RSA_PublicKey(pubkey_props.modulus(), pubkey_props.pub_exponent()) {}
+      Object(session, check_rsa_public_key(pubkey_props)),
+      RSA_PublicKey(pubkey_props.modulus(), pubkey_props.pub_exponent()) {}
 
 RSA_PrivateKeyImportProperties::RSA_PrivateKeyImportProperties(const BigInt& modulus, const BigInt& priv_exponent) :
       PrivateKeyProperties(KeyType::Rsa), m_modulus(modulus), m_priv_exponent(priv_exponent) {
@@ -41740,8 +44772,13 @@ PKCS11_RSA_PrivateKey::PKCS11_RSA_PrivateKey(Session& session, ObjectHandle hand
                     BigInt::from_bytes(get_attribute_value(AttributeType::PublicExponent))) {}
 
 PKCS11_RSA_PrivateKey::PKCS11_RSA_PrivateKey(Session& session, const RSA_PrivateKeyImportProperties& priv_key_props) :
-      Object(session, priv_key_props),
-      RSA_PublicKey(priv_key_props.modulus(), BigInt::from_bytes(get_attribute_value(AttributeType::PublicExponent))) {}
+      Object(session, priv_key_props) {
+   Object_Creation_Guard guard(session, {handle()});
+   BigInt n = priv_key_props.modulus();
+   BigInt e = BigInt::from_bytes(get_attribute_value(AttributeType::PublicExponent));
+   RSA_PublicKey::init(std::move(n), std::move(e));
+   guard.release();
+}
 
 PKCS11_RSA_PrivateKey::PKCS11_RSA_PrivateKey(Session& session,
                                              uint32_t bits,
@@ -41764,18 +44801,16 @@ PKCS11_RSA_PrivateKey::PKCS11_RSA_PrivateKey(Session& session,
                                        &pub_key_handle,
                                        &priv_key_handle);
 
+   // The public key object is only needed temporarily
+   const Object_Creation_Guard destroy_public(session, {pub_key_handle});
+   Object_Creation_Guard guard(session, {priv_key_handle});
+
    this->reset_handle(priv_key_handle);
-   const Object public_key(session, pub_key_handle);
-   auto destroy_public = scoped_cleanup([&]() noexcept {
-      try {
-         public_key.destroy();
-      } catch(...) {  // NOLINT(*-empty-catch)
-      }
-   });
 
    BigInt n = BigInt::from_bytes(get_attribute_value(AttributeType::Modulus));
    BigInt e = BigInt::from_bytes(get_attribute_value(AttributeType::PublicExponent));
    RSA_PublicKey::init(std::move(n), std::move(e));
+   guard.release();
 }
 
 RSA_PrivateKey PKCS11_RSA_PrivateKey::export_key() const {
@@ -41807,10 +44842,10 @@ namespace {
 class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
    public:
       PKCS11_RSA_Decryption_Operation(const PKCS11_RSA_PrivateKey& key,
-                                      std::string_view padding,
+                                      const PK_Encryption_Options_Reader& options,
                                       RandomNumberGenerator& rng) :
             m_key(key),
-            m_mechanism(MechanismWrapper::create_rsa_crypt_mechanism(padding)),
+            m_mechanism(MechanismWrapper::create_rsa_crypt_mechanism(options)),
             m_mod_n(Barrett_Reduction::for_public_modulus(m_key.get_n())),
             m_monty_n(m_key.get_n(), m_mod_n),
             m_bits(m_key.get_n().bits() - 1),
@@ -41819,7 +44854,7 @@ class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
                rng,
                [this](const BigInt& k) {
                   const size_t powm_window = 1;
-                  auto powm_m_n = monty_precompute(m_monty_n, k, powm_window, false);
+                  const auto powm_m_n = monty_precompute(m_monty_n, k, powm_window);
                   return monty_execute_vartime(*powm_m_n, m_key.get_e()).value();
                },
                [this](const BigInt& k) { return inverse_mod_rsa_public_modulus(k, m_key.get_n()); }) {}
@@ -41828,7 +44863,7 @@ class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
 
       size_t ciphertext_length(size_t /*ptext_len*/) const override { return m_key.get_n().bytes(); }
 
-      secure_vector<uint8_t> decrypt(uint8_t& valid_mask, std::span<const uint8_t> ctext) override {
+      size_t decrypt(uint8_t& valid_mask, std::span<uint8_t> ptext, std::span<const uint8_t> ctext) override {
          valid_mask = 0;
 
          const size_t modulus_bytes = (m_key.get_n().bits() + 7) / 8;
@@ -41841,12 +44876,12 @@ class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
          if(use_blinding) {
             // RFC 8017 5.1.2: ciphertext representative must be in [0, n-1];
             // check before blinding (which reduces mod n).
-            if(encrypted_data.size() > modulus_bytes) {
-               return secure_vector<uint8_t>{};
+            if(encrypted_data.size() != modulus_bytes) {
+               return 0;
             }
             const BigInt input_bn = BigInt::from_bytes(encrypted_data);
             if(input_bn.is_zero() || input_bn >= m_key.get_n()) {
-               return secure_vector<uint8_t>{};
+               return 0;
             }
             const BigInt blinded = m_blinder.blind(input_bn);
             // SoftHSM at least requires raw RSA inputs be == the modulus size
@@ -41870,7 +44905,9 @@ class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
             unblinded.serialize_to(decrypted_data);
          }
 
-         return decrypted_data;
+         BOTAN_ARG_CHECK(ptext.size() >= decrypted_data.size(), "Output buffer too small for decryption");
+         copy_mem(ptext.first(decrypted_data.size()), decrypted_data);
+         return decrypted_data.size();
       }
 
    private:
@@ -41887,19 +44924,32 @@ class PKCS11_RSA_Decryption_Operation final : public PK_Ops::Decryption {
 class PKCS11_RSA_Decryption_Operation_Software_EME final : public PK_Ops::Decryption_with_Padding {
    public:
       PKCS11_RSA_Decryption_Operation_Software_EME(const PKCS11_RSA_PrivateKey& key,
-                                                   std::string_view padding,
+                                                   const PK_Encryption_Options_Reader& options,
                                                    RandomNumberGenerator& rng) :
-            PK_Ops::Decryption_with_Padding(padding), m_raw_op(key, "Raw", rng) {}
+            PK_Ops::Decryption_with_Padding(options),
+            m_raw_op(key, PK_Options_Reader_Access::read(PK_Encryption_Options().with_padding("Raw")), rng) {}
 
       size_t plaintext_length(size_t ctext_len) const override { return m_raw_op.plaintext_length(ctext_len); }
 
       size_t ciphertext_length(size_t ptext_len) const override { return m_raw_op.ciphertext_length(ptext_len); }
 
       secure_vector<uint8_t> raw_decrypt(std::span<const uint8_t> input) override {
+         /*
+         * RFC 8017 7.1.2 and 7.2.2
+         *
+         *  If the length of the ciphertext C is not k octets, output
+         *  "decryption error" and stop.
+         */
+         if(input.size() != m_raw_op.ciphertext_length(0)) {
+            throw Decoding_Error("RSA ciphertext is an incorrect size for this public key");
+         }
+
          // Returns the fixed-width RSA encoded message (I2OSP(m, k)); the outer
          // PKCS#1 / OAEP unpadder relies on the leading 0x00 byte being preserved.
          uint8_t valid_mask = 0;
-         return m_raw_op.decrypt(valid_mask, input);
+         secure_vector<uint8_t> raw(m_raw_op.plaintext_length(input.size()));
+         raw.resize(m_raw_op.decrypt(valid_mask, raw, input));
+         return raw;
       }
 
    private:
@@ -41910,8 +44960,8 @@ class PKCS11_RSA_Decryption_Operation_Software_EME final : public PK_Ops::Decryp
 // are not supported (PK_Ops::Encryption does not provide an `update` method)
 class PKCS11_RSA_Encryption_Operation final : public PK_Ops::Encryption {
    public:
-      PKCS11_RSA_Encryption_Operation(const PKCS11_RSA_PublicKey& key, std::string_view padding) :
-            m_key(key), m_mechanism(MechanismWrapper::create_rsa_crypt_mechanism(padding)) {
+      PKCS11_RSA_Encryption_Operation(const PKCS11_RSA_PublicKey& key, const PK_Encryption_Options_Reader& options) :
+            m_key(key), m_mechanism(MechanismWrapper::create_rsa_crypt_mechanism(options)) {
          const size_t k = key.get_n().bytes();
          const size_t pad = m_mechanism.padding_size();
          if(pad == 0) {
@@ -41944,49 +44994,20 @@ class PKCS11_RSA_Encryption_Operation final : public PK_Ops::Encryption {
 
 class PKCS11_RSA_Signature_Operation final : public PK_Ops::Signature {
    public:
-      PKCS11_RSA_Signature_Operation(const PKCS11_RSA_PrivateKey& key, std::string_view padding) :
-            m_key(key), m_mechanism(MechanismWrapper::create_rsa_sign_mechanism(padding)) {}
+      PKCS11_RSA_Signature_Operation(const PKCS11_RSA_PrivateKey& key, const PK_Signature_Options_Reader& options) :
+            m_key(key),
+            m_mechanism(MechanismWrapper::create_rsa_sign_mechanism(options)),
+            m_stream(Signature_Stream::Direction::Sign, m_key, m_mechanism) {}
 
       size_t signature_length() const override { return m_key.get_n().bytes(); }
 
-      void update(std::span<const uint8_t> input) override {
-         if(!m_initialized) {
-            // first call to update: initialize and cache message because we can not determine yet whether a single- or multiple-part operation will be performed
-            m_key.module()->C_SignInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_first_message.assign(input.begin(), input.end());
-            m_has_first_message = true;
-            return;
-         }
-
-         if(m_has_first_message) {
-            // second call to update: start multiple-part operation
-            m_key.module()->C_SignUpdate(m_key.session().handle(), m_first_message);
-            m_first_message.clear();
-            m_has_first_message = false;
-         }
-
-         m_key.module()->C_SignUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
-      }
+      void update(std::span<const uint8_t> input) override { m_stream.update(input); }
 
       std::vector<uint8_t> sign(RandomNumberGenerator& /*rng*/) override {
-         if(!m_initialized) {
-            // sign() called with no prior update(): treat as a single-part operation over the empty message
-            m_key.module()->C_SignInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_has_first_message = true;
+         auto signature = m_stream.sign();
+         if(signature.size() != signature_length()) {
+            throw PKCS11_Error("PKCS #11 module returned an RSA signature of unexpected length");
          }
-         std::vector<uint8_t> signature;
-         if(m_has_first_message) {
-            // single call to update: perform single-part operation
-            m_key.module()->C_Sign(m_key.session().handle(), m_first_message, signature);
-            m_first_message.clear();
-            m_has_first_message = false;
-         } else {
-            // multiple calls to update: finish multiple-part operation
-            m_key.module()->C_SignFinal(m_key.session().handle(), signature);
-         }
-         m_initialized = false;
          return signature;
       }
 
@@ -41996,10 +45017,8 @@ class PKCS11_RSA_Signature_Operation final : public PK_Ops::Signature {
 
    private:
       PKCS11_RSA_PrivateKey m_key;
-      bool m_initialized = false;
-      bool m_has_first_message = false;
-      secure_vector<uint8_t> m_first_message;
       MechanismWrapper m_mechanism;
+      Signature_Stream m_stream;
 };
 
 namespace {
@@ -42061,8 +45080,12 @@ AlgorithmIdentifier PKCS11_RSA_Signature_Operation::algorithm_identifier() const
       case MechanismType::Sha224RsaPkcsPss:
       case MechanismType::Sha256RsaPkcsPss:
       case MechanismType::Sha384RsaPkcsPss:
-      case MechanismType::Sha512RsaPkcsPss:
-         throw Not_Implemented("RSA-PSS identifier encoding missing for PKCS11");
+      case MechanismType::Sha512RsaPkcsPss: {
+         // The hashed PSS mechanisms always use MGF1 with the message hash
+         const auto* pss = static_cast<const RsaPkcsPssParams*>(m_mechanism.data()->pParameter);
+         BOTAN_ASSERT_NONNULL(pss);
+         return AlgorithmIdentifier("RSA/PSS", PSS_Params(hash, pss->sLen).serialize());
+      }
 
       default:
          throw Not_Implemented("No algorithm identifier defined for RSA with this PKCS11 mechanism");
@@ -42071,70 +45094,21 @@ AlgorithmIdentifier PKCS11_RSA_Signature_Operation::algorithm_identifier() const
 
 class PKCS11_RSA_Verification_Operation final : public PK_Ops::Verification {
    public:
-      PKCS11_RSA_Verification_Operation(const PKCS11_RSA_PublicKey& key, std::string_view padding) :
-            m_key(key), m_mechanism(MechanismWrapper::create_rsa_sign_mechanism(padding)) {}
+      PKCS11_RSA_Verification_Operation(const PKCS11_RSA_PublicKey& key, const PK_Signature_Options_Reader& options) :
+            m_key(key),
+            m_mechanism(MechanismWrapper::create_rsa_sign_mechanism(options)),
+            m_stream(Signature_Stream::Direction::Verify, m_key, m_mechanism) {}
 
-      void update(std::span<const uint8_t> input) override {
-         if(!m_initialized) {
-            // first call to update: initialize and cache message because we can not determine yet whether a single- or multiple-part operation will be performed
-            m_key.module()->C_VerifyInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_first_message.assign(input.begin(), input.end());
-            m_has_first_message = true;
-            return;
-         }
+      void update(std::span<const uint8_t> input) override { m_stream.update(input); }
 
-         if(m_has_first_message) {
-            // second call to update: start multiple-part operation
-            m_key.module()->C_VerifyUpdate(m_key.session().handle(), m_first_message);
-            m_first_message.clear();
-            m_has_first_message = false;
-         }
-
-         m_key.module()->C_VerifyUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
-      }
-
-      bool is_valid_signature(std::span<const uint8_t> sig) override {
-         if(!m_initialized) {
-            // is_valid_signature() called with no prior update(): treat as a single-part operation over the empty message
-            m_key.module()->C_VerifyInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
-            m_initialized = true;
-            m_has_first_message = true;
-         }
-         ReturnValue return_value = ReturnValue::SignatureInvalid;
-         if(m_has_first_message) {
-            // single call to update: perform single-part operation
-            m_key.module()->C_Verify(m_key.session().handle(),
-                                     m_first_message.data(),
-                                     checked_ulong_cast(m_first_message.size()),
-                                     sig.data(),
-                                     checked_ulong_cast(sig.size()),
-                                     &return_value);
-            m_first_message.clear();
-            m_has_first_message = false;
-         } else {
-            // multiple calls to update: finish multiple-part operation
-            m_key.module()->C_VerifyFinal(
-               m_key.session().handle(), sig.data(), checked_ulong_cast(sig.size()), &return_value);
-         }
-         m_initialized = false;
-         if(return_value == ReturnValue::SignatureInvalid || return_value == ReturnValue::SignatureLenRange) {
-            return false;
-         } else if(return_value == ReturnValue::OK) {
-            return true;
-         } else {
-            throw PKCS11_ReturnError(return_value);
-         }
-      }
+      bool is_valid_signature(std::span<const uint8_t> sig) override { return m_stream.verify(sig); }
 
       std::string hash_function() const override;
 
    private:
       const PKCS11_RSA_PublicKey m_key;
-      bool m_initialized = false;
-      bool m_has_first_message = false;
-      secure_vector<uint8_t> m_first_message;
       MechanismWrapper m_mechanism;
+      Signature_Stream m_stream;
 };
 
 std::string PKCS11_RSA_Verification_Operation::hash_function() const {
@@ -42143,31 +45117,34 @@ std::string PKCS11_RSA_Verification_Operation::hash_function() const {
 
 }  // namespace
 
-std::unique_ptr<PK_Ops::Encryption> PKCS11_RSA_PublicKey::create_encryption_op(RandomNumberGenerator& /*rng*/,
-                                                                               std::string_view params,
-                                                                               std::string_view /*provider*/) const {
-   return std::make_unique<PKCS11_RSA_Encryption_Operation>(*this, params);
+std::unique_ptr<PK_Ops::Encryption> PKCS11_RSA_PublicKey::_create_encryption_op(
+   RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const {
+   BOTAN_UNUSED(rng);
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   return std::make_unique<PKCS11_RSA_Encryption_Operation>(*this, options);
 }
 
-std::unique_ptr<PK_Ops::Verification> PKCS11_RSA_PublicKey::create_verification_op(
-   std::string_view params, std::string_view /*provider*/) const {
-   return std::make_unique<PKCS11_RSA_Verification_Operation>(*this, params);
+std::unique_ptr<PK_Ops::Verification> PKCS11_RSA_PublicKey::_create_verification_op(
+   const PK_Signature_Options_Reader& options) const {
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   return std::make_unique<PKCS11_RSA_Verification_Operation>(*this, options);
 }
 
-std::unique_ptr<PK_Ops::Decryption> PKCS11_RSA_PrivateKey::create_decryption_op(RandomNumberGenerator& rng,
-                                                                                std::string_view params,
-                                                                                std::string_view /*provider*/) const {
-   if(params != "Raw" && m_use_software_padding) {
-      return std::make_unique<PKCS11_RSA_Decryption_Operation_Software_EME>(*this, params, rng);
+std::unique_ptr<PK_Ops::Decryption> PKCS11_RSA_PrivateKey::_create_decryption_op(
+   RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const {
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   if(m_use_software_padding && options.padding().value_or("Raw") != "Raw") {
+      return std::make_unique<PKCS11_RSA_Decryption_Operation_Software_EME>(*this, options, rng);
    } else {
-      return std::make_unique<PKCS11_RSA_Decryption_Operation>(*this, params, rng);
+      return std::make_unique<PKCS11_RSA_Decryption_Operation>(*this, options, rng);
    }
 }
 
-std::unique_ptr<PK_Ops::Signature> PKCS11_RSA_PrivateKey::create_signature_op(RandomNumberGenerator& /*rng*/,
-                                                                              std::string_view params,
-                                                                              std::string_view /*provider*/) const {
-   return std::make_unique<PKCS11_RSA_Signature_Operation>(*this, params);
+std::unique_ptr<PK_Ops::Signature> PKCS11_RSA_PrivateKey::_create_signature_op(
+   RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const {
+   BOTAN_UNUSED(rng);
+   require_hardware_provider(options, algo_name(), "pkcs11");
+   return std::make_unique<PKCS11_RSA_Signature_Operation>(*this, options);
 }
 
 PKCS11_RSA_KeyPair generate_rsa_keypair(Session& session,
@@ -42187,8 +45164,11 @@ PKCS11_RSA_KeyPair generate_rsa_keypair(Session& session,
                                        &pub_key_handle,
                                        &priv_key_handle);
 
-   return std::make_pair(PKCS11_RSA_PublicKey(session, pub_key_handle),
-                         PKCS11_RSA_PrivateKey(session, priv_key_handle));
+   Object_Creation_Guard guard(session, {pub_key_handle, priv_key_handle});
+   auto keypair =
+      std::make_pair(PKCS11_RSA_PublicKey(session, pub_key_handle), PKCS11_RSA_PrivateKey(session, priv_key_handle));
+   guard.release();
+   return keypair;
 }
 
 }  // namespace Botan::PKCS11
@@ -42251,7 +45231,11 @@ SessionHandle Session::release() {
 
 void Session::login(UserType user_type, const secure_string& pin) {
    module()->C_Login(m_handle, user_type, pin);
-   m_logged_in = true;
+   // A context specific login only authorizes the next operation, and
+   // logging out would end the token wide login of the user
+   if(user_type != UserType::ContextSpecific) {
+      m_logged_in = true;
+   }
 }
 
 void Session::logoff() {
@@ -42273,6 +45257,164 @@ void Session::set_pin(const secure_string& old_pin, const secure_string& new_pin
 // NOLINTNEXTLINE(readability-make-member-function-const)
 void Session::init_pin(const secure_string& new_pin) {
    module()->C_InitPIN(m_handle, new_pin);
+}
+
+}  // namespace Botan::PKCS11
+/*
+* PKCS#11 Signature Streaming
+* (C) 2026 Jack Lloyd
+*
+* Botan is released under the Simplified BSD License (see license.txt)
+*/
+
+
+
+namespace Botan::PKCS11 {
+
+namespace {
+
+/*
+* Mechanisms which take a digest or an already encoded message and which the
+* PKCS #11 mechanism tables list as single part only for sign/verify
+*/
+bool is_single_part_only(MechanismType type) {
+   switch(type) {
+      case MechanismType::Ecdsa:
+      case MechanismType::RsaX509:
+      case MechanismType::RsaPkcs:
+      case MechanismType::RsaPkcsPss:
+      case MechanismType::RsaX931:
+      case MechanismType::Rsa9796:
+         return true;
+      default:
+         return false;
+   }
+}
+
+}  // namespace
+
+Signature_Stream::Signature_Stream(Direction direction, const Object& key, const MechanismWrapper& mechanism) :
+      m_direction(direction),
+      m_key(key),
+      m_mechanism(mechanism),
+      m_single_part_only(is_single_part_only(mechanism.mechanism_type())) {}
+
+Signature_Stream::~Signature_Stream() noexcept {
+   if(!m_multipart_active) {
+      return;
+   }
+
+   /*
+   * Terminate the abandoned operation; otherwise every later operation of the
+   * same kind on this session fails with CKR_OPERATION_ACTIVE. Only a final
+   * call which is not a length query is guaranteed to end the operation.
+   */
+   try {
+      if(m_direction == Direction::Sign) {
+         std::vector<uint8_t> discarded;
+         m_key.module()->C_SignFinal(m_key.session().handle(), discarded, nullptr);
+      } else {
+         const uint8_t dummy_signature = 0;
+         m_key.module()->C_VerifyFinal(m_key.session().handle(), &dummy_signature, 1, nullptr);
+      }
+   } catch(...) {  // NOLINT(*-empty-catch)
+   }
+}
+
+void Signature_Stream::init() {
+   if(m_direction == Direction::Sign) {
+      m_key.module()->C_SignInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
+   } else {
+      m_key.module()->C_VerifyInit(m_key.session().handle(), m_mechanism.data(), m_key.handle());
+   }
+}
+
+void Signature_Stream::update_token(std::span<const uint8_t> input) {
+   try {
+      if(m_direction == Direction::Sign) {
+         m_key.module()->C_SignUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
+      } else {
+         m_key.module()->C_VerifyUpdate(m_key.session().handle(), input.data(), checked_ulong_cast(input.size()));
+      }
+   } catch(...) {
+      // A failed update terminates the operation on the token
+      m_multipart_active = false;
+      throw;
+   }
+}
+
+void Signature_Stream::update(std::span<const uint8_t> input) {
+   if(input.empty()) {
+      return;
+   }
+
+   if(m_multipart_active) {
+      update_token(input);
+      return;
+   }
+
+   if(m_single_part_only || m_buffer.empty()) {
+      m_buffer.insert(m_buffer.end(), input.begin(), input.end());
+      return;
+   }
+
+   // Second nonempty update: switch to a multiple part operation
+   const auto buffered = std::exchange(m_buffer, {});
+
+   init();
+   m_multipart_active = true;
+   update_token(buffered);
+   update_token(input);
+}
+
+std::vector<uint8_t> Signature_Stream::sign() {
+   BOTAN_STATE_CHECK(m_direction == Direction::Sign);
+
+   std::vector<uint8_t> signature;
+
+   if(m_multipart_active) {
+      // Any outcome of C_SignFinal other than a length query ends the operation
+      m_multipart_active = false;
+      m_key.module()->C_SignFinal(m_key.session().handle(), signature);
+   } else {
+      const auto message = std::exchange(m_buffer, {});
+
+      init();
+      m_key.module()->C_Sign(m_key.session().handle(), message, signature);
+   }
+
+   return signature;
+}
+
+bool Signature_Stream::verify(std::span<const uint8_t> signature) {
+   BOTAN_STATE_CHECK(m_direction == Direction::Verify);
+
+   // Avoid passing a null pointer, which some modules reject
+   const uint8_t empty_signature = 0;
+   const uint8_t* sig_ptr = signature.empty() ? &empty_signature : signature.data();
+   const Ulong sig_len = checked_ulong_cast(signature.size());
+
+   ReturnValue return_value = ReturnValue::SignatureInvalid;
+
+   if(m_multipart_active) {
+      // C_VerifyFinal always ends the operation
+      m_multipart_active = false;
+      m_key.module()->C_VerifyFinal(m_key.session().handle(), sig_ptr, sig_len, &return_value);
+   } else {
+      const auto message = std::exchange(m_buffer, {});
+
+      init();
+      m_key.module()->C_Verify(
+         m_key.session().handle(), message.data(), checked_ulong_cast(message.size()), sig_ptr, sig_len, &return_value);
+   }
+
+   if(return_value == ReturnValue::SignatureInvalid || return_value == ReturnValue::SignatureLenRange) {
+      return false;
+   } else if(return_value == ReturnValue::OK) {
+      return true;
+   } else {
+      throw PKCS11_ReturnError(return_value);
+   }
 }
 
 }  // namespace Botan::PKCS11
@@ -42334,7 +45476,19 @@ void Slot::initialize(std::string_view label, const secure_string& so_pin) const
 
 #if defined(BOTAN_HAS_X509_CERTIFICATES)
 
+
 namespace Botan::PKCS11 {
+
+namespace {
+
+// Parse before creating the token object, so invalid input leaves nothing behind
+const X509_CertificateProperties& check_certificate(const X509_CertificateProperties& props) {
+   const X509_Certificate cert(props.value());
+   BOTAN_UNUSED(cert);
+   return props;  // NOLINT(*-return-const-ref-from-parameter)
+}
+
+}  // namespace
 
 const X509_Certificate& PKCS11_X509_Certificate::certificate() const {
    // TODO(Botan4) this should instead return a ref to a member variable
@@ -42352,7 +45506,7 @@ PKCS11_X509_Certificate::PKCS11_X509_Certificate(Session& session, ObjectHandle 
       Object(session, handle), X509_Certificate(unlock(get_attribute_value(AttributeType::Value))) {}
 
 PKCS11_X509_Certificate::PKCS11_X509_Certificate(Session& session, const X509_CertificateProperties& props) :
-      Object(session, props), X509_Certificate(props.value()) {}
+      Object(session, check_certificate(props)), X509_Certificate(props.value()) {}
 
 }  // namespace Botan::PKCS11
 
@@ -42881,8 +46035,8 @@ std::unique_ptr<Private_Key> create_private_key(std::string_view alg_name,
 #endif
 #if defined(BOTAN_HAS_CLASSICMCELIECE)
    if(alg_name == "ClassicMcEliece") {
-      auto cmce_params_set = params.empty() ? Classic_McEliece_Parameter_Set::ClassicMcEliece_6960119f
-                                            : Classic_McEliece_Parameter_Set::from_string(params);
+      const auto cmce_params_set = params.empty() ? Classic_McEliece_Parameter_Set::ClassicMcEliece_6960119f
+                                                  : Classic_McEliece_Parameter_Set::from_string(params);
       return std::make_unique<Classic_McEliece_PrivateKey>(rng, cmce_params_set);
    }
 #endif
@@ -42961,7 +46115,7 @@ std::unique_ptr<Private_Key> create_private_key(std::string_view alg_name,
 
 #if defined(BOTAN_HAS_SPHINCS_PLUS_WITH_SHA2) || defined(BOTAN_HAS_SPHINCS_PLUS_WITH_SHAKE)
    if(alg_name == "SPHINCS+" || alg_name == "SphincsPlus") {
-      auto sphincs_params = Sphincs_Parameters::create(params);
+      const auto sphincs_params = Sphincs_Parameters::create(params);
 
       return std::make_unique<SphincsPlus_PrivateKey>(rng, sphincs_params);
    }
@@ -42969,7 +46123,7 @@ std::unique_ptr<Private_Key> create_private_key(std::string_view alg_name,
 
 #if defined(BOTAN_HAS_SLH_DSA_WITH_SHA2) || defined(BOTAN_HAS_SLH_DSA_WITH_SHAKE)
    if(alg_name == "SLH-DSA") {
-      auto slh_dsa_params = SLH_DSA_Parameters::create(params);
+      const auto slh_dsa_params = SLH_DSA_Parameters::create(params);
 
       return std::make_unique<SLH_DSA_PrivateKey>(rng, slh_dsa_params);
    }
@@ -43026,7 +46180,7 @@ std::unique_ptr<Private_Key> create_private_key(std::string_view alg_name,
       }();
 
       if(EC_Group::supports_named_group(group_id)) {
-         auto ec_group = EC_Group::from_name(group_id);
+         const auto ec_group = EC_Group::from_name(group_id);
          return create_ec_private_key(alg_name, ec_group, rng);
       } else {
          return {};
@@ -43047,7 +46201,7 @@ std::unique_ptr<Private_Key> create_private_key(std::string_view alg_name,
          return "modp/ietf/2048";
       }();
 
-      auto modp_group = DL_Group::from_name(group_id);
+      const auto modp_group = DL_Group::from_name(group_id);
 
    #if defined(BOTAN_HAS_DIFFIE_HELLMAN)
       if(alg_name == "DH") {
@@ -43187,19 +46341,21 @@ std::string Private_Key::fingerprint_private(std::string_view hash_algo) const {
    return create_hex_fingerprint(private_key_bits(), hash_algo);
 }
 
-std::unique_ptr<PK_Ops::Encryption> Public_Key::create_encryption_op(RandomNumberGenerator& /*rng*/,
-                                                                     std::string_view /*params*/,
-                                                                     std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Encryption> Public_Key::_create_encryption_op(
+   RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const {
+   BOTAN_UNUSED(rng, options);
    throw Lookup_Error(fmt("{} does not support encryption", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::KEM_Encryption> Public_Key::create_kem_encryption_op(std::string_view /*params*/,
-                                                                             std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::KEM_Encryption> Public_Key::_create_kem_encryption_op(
+   const PK_KEM_Options_Reader& options) const {
+   BOTAN_UNUSED(options);
    throw Lookup_Error(fmt("{} does not support KEM encryption", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::Verification> Public_Key::create_verification_op(std::string_view /*params*/,
-                                                                         std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Verification> Public_Key::_create_verification_op(
+   const PK_Signature_Options_Reader& options) const {
+   BOTAN_UNUSED(options);
    throw Lookup_Error(fmt("{} does not support verification", algo_name()));
 }
 
@@ -43208,28 +46364,98 @@ std::unique_ptr<PK_Ops::Verification> Public_Key::create_x509_verification_op(co
    throw Lookup_Error(fmt("{} does not support X.509 verification", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::Decryption> Private_Key::create_decryption_op(RandomNumberGenerator& /*rng*/,
-                                                                      std::string_view /*params*/,
-                                                                      std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Decryption> Private_Key::_create_decryption_op(
+   RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const {
+   BOTAN_UNUSED(rng, options);
    throw Lookup_Error(fmt("{} does not support decryption", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::KEM_Decryption> Private_Key::create_kem_decryption_op(RandomNumberGenerator& /*rng*/,
-                                                                              std::string_view /*params*/,
-                                                                              std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::KEM_Decryption> Private_Key::_create_kem_decryption_op(
+   RandomNumberGenerator& rng, const PK_KEM_Options_Reader& options) const {
+   BOTAN_UNUSED(rng, options);
    throw Lookup_Error(fmt("{} does not support KEM decryption", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::Signature> Private_Key::create_signature_op(RandomNumberGenerator& /*rng*/,
-                                                                    std::string_view /*params*/,
-                                                                    std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Signature> Private_Key::_create_signature_op(RandomNumberGenerator& rng,
+                                                                     const PK_Signature_Options_Reader& options) const {
+   BOTAN_UNUSED(rng, options);
    throw Lookup_Error(fmt("{} does not support signatures", algo_name()));
 }
 
-std::unique_ptr<PK_Ops::Key_Agreement> Private_Key::create_key_agreement_op(RandomNumberGenerator& /*rng*/,
-                                                                            std::string_view /*params*/,
-                                                                            std::string_view /*provider*/) const {
+std::unique_ptr<PK_Ops::Key_Agreement> Private_Key::_create_key_agreement_op(
+   RandomNumberGenerator& rng, const PK_Key_Agreement_Options_Reader& options) const {
+   BOTAN_UNUSED(rng, options);
    throw Lookup_Error(fmt("{} does not support key agreement", algo_name()));
+}
+
+// Forwarding functions for compat
+
+std::unique_ptr<PK_Ops::Verification> Public_Key::create_verification_op(std::string_view params,
+                                                                         std::string_view provider) const {
+   const auto options = parse_legacy_sig_options(*this, params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::for_verification(options);
+   auto op = this->_create_verification_op(reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::Signature> Private_Key::create_signature_op(RandomNumberGenerator& rng,
+                                                                    std::string_view params,
+                                                                    std::string_view provider) const {
+   const auto options = parse_legacy_sig_options(*this, params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::for_signing(options);
+   auto op = this->_create_signature_op(rng, reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::Encryption> Public_Key::create_encryption_op(RandomNumberGenerator& rng,
+                                                                     std::string_view params,
+                                                                     std::string_view provider) const {
+   const auto options = parse_legacy_enc_options(*this, params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::read(options);
+   auto op = this->_create_encryption_op(rng, reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::Decryption> Private_Key::create_decryption_op(RandomNumberGenerator& rng,
+                                                                      std::string_view params,
+                                                                      std::string_view provider) const {
+   const auto options = parse_legacy_enc_options(*this, params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::read(options);
+   auto op = this->_create_decryption_op(rng, reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::KEM_Encryption> Public_Key::create_kem_encryption_op(std::string_view params,
+                                                                             std::string_view provider) const {
+   const auto options = parse_legacy_kem_options(params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::read(options);
+   auto op = this->_create_kem_encryption_op(reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::KEM_Decryption> Private_Key::create_kem_decryption_op(RandomNumberGenerator& rng,
+                                                                              std::string_view params,
+                                                                              std::string_view provider) const {
+   const auto options = parse_legacy_kem_options(params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::read(options);
+   auto op = this->_create_kem_decryption_op(rng, reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
+}
+
+std::unique_ptr<PK_Ops::Key_Agreement> Private_Key::create_key_agreement_op(RandomNumberGenerator& rng,
+                                                                            std::string_view params,
+                                                                            std::string_view provider) const {
+   const auto options = parse_legacy_ka_options(params).with_provider(provider);
+   const auto reader = PK_Options_Reader_Access::read(options);
+   auto op = this->_create_key_agreement_op(rng, reader);
+   PK_Options_Reader_Access::throw_if_unexamined(reader, algo_name());
+   return op;
 }
 
 }  // namespace Botan
@@ -43245,14 +46471,19 @@ std::unique_ptr<PK_Ops::Key_Agreement> Private_Key::create_key_agreement_op(Rand
 #if defined(BOTAN_HAS_RAW_HASH_FN)
 #endif
 
+#if defined(BOTAN_HAS_RSA_ENCRYPTION_PADDING)
+#endif
+
 namespace Botan {
 
 AlgorithmIdentifier PK_Ops::Signature::algorithm_identifier() const {
    throw Not_Implemented("This signature scheme does not have an algorithm identifier available");
 }
 
-PK_Ops::Encryption_with_Padding::Encryption_with_Padding(std::string_view padding) :
-      m_padding(EncryptionPaddingScheme::create(padding)) {}
+#if defined(BOTAN_HAS_RSA_ENCRYPTION_PADDING)
+
+PK_Ops::Encryption_with_Padding::Encryption_with_Padding(const PK_Encryption_Options_Reader& options) :
+      m_padding(EncryptionPaddingScheme::create_or_throw(options)) {}
 
 PK_Ops::Encryption_with_Padding::~Encryption_with_Padding() = default;
 
@@ -43271,36 +46502,34 @@ std::vector<uint8_t> PK_Ops::Encryption_with_Padding::encrypt(std::span<const ui
    return raw_encrypt(std::span{padded_ptext}.first(written), rng);
 }
 
-PK_Ops::Decryption_with_Padding::Decryption_with_Padding(std::string_view padding) :
-      m_padding(EncryptionPaddingScheme::create(padding)) {}
+PK_Ops::Decryption_with_Padding::Decryption_with_Padding(const PK_Encryption_Options_Reader& options) :
+      m_padding(EncryptionPaddingScheme::create_or_throw(options)) {}
 
 PK_Ops::Decryption_with_Padding::~Decryption_with_Padding() = default;
 
-secure_vector<uint8_t> PK_Ops::Decryption_with_Padding::decrypt(uint8_t& valid_mask, std::span<const uint8_t> ctext) {
+size_t PK_Ops::Decryption_with_Padding::decrypt(uint8_t& valid_mask,
+                                                std::span<uint8_t> ptext,
+                                                std::span<const uint8_t> ctext) {
    const secure_vector<uint8_t> raw = raw_decrypt(ctext);
 
-   secure_vector<uint8_t> ptext(raw.size());
-   auto len = m_padding->unpad(ptext, raw);
+   // Unpadding requires space for the entire encoded message
+   BOTAN_ARG_CHECK(ptext.size() >= raw.size(), "Output buffer too small for decryption");
+
+   const auto len = m_padding->unpad(ptext, raw);
 
    valid_mask = CT::Mask<uint8_t>::from_choice(len.has_value()).if_set_return(0xFF);
-
-   /*
-   This is potentially not const time, depending on how std::vector is
-   implemented. But since we are always reducing length, it should
-   just amount to setting the member var holding the length. Resizing
-   downwards is guaranteed to not change the capacity, and since we
-   set ctext to the maximum possible size (equal to the raw input) we
-   know that this is always, if anything, resizing smaller than the
-   capacity, so no reallocation occurs.
-   */
-
-   ptext.resize(len.value_or(0));
-   return ptext;
+   return len.value_or(0);
 }
 
-PK_Ops::Key_Agreement_with_KDF::Key_Agreement_with_KDF(std::string_view kdf) {
-   if(kdf != "Raw") {
-      m_kdf = KDF::create_or_throw(kdf);
+#endif
+
+PK_Ops::Key_Agreement_with_KDF::Key_Agreement_with_KDF(const PK_Key_Agreement_Options_Reader& options) {
+   if(options.using_kdf()) {
+      m_kdf = KDF::create_or_throw(options.kdf().value());
+   } else if(!options.using_raw_shared_key()) {
+      throw Invalid_Argument(
+         "Key agreement does not produce a uniform shared key, so a KDF must be specified (or the raw shared key "
+         "explicitly requested)");
    }
 }
 
@@ -43322,40 +46551,39 @@ secure_vector<uint8_t> PK_Ops::Key_Agreement_with_KDF::agree(size_t key_len,
 
 namespace {
 
-std::unique_ptr<HashFunction> create_signature_hash(std::string_view padding) {
-   if(auto hash = HashFunction::create(padding)) {
-      return hash;
-   }
-
-   const SCAN_Name req(padding);
-
-   if(req.algo_name() == "EMSA1" && req.arg_count() == 1) {
-      if(auto hash = HashFunction::create(req.arg(0))) {
-         return hash;
-      }
-   }
-
+std::unique_ptr<HashFunction> validate_options_returning_hash(const PK_Signature_Options_Reader& options) {
+   // The caller provides the digest; if they named the hash, its length is checked
+   if(options.using_externally_computed_prehash()) {
 #if defined(BOTAN_HAS_RAW_HASH_FN)
-   if(req.algo_name() == "Raw") {
-      if(req.arg_count() == 0) {
-         return std::make_unique<RawHashFunction>("Raw", 0);
+      if(auto prehash = externally_computed_prehash_name(options)) {
+         return std::make_unique<RawHashFunction>(HashFunction::create_or_throw(*prehash));
       }
+      return std::make_unique<RawHashFunction>("Raw", 0);
+#else
+      throw Lookup_Error("Signing an externally computed prehash requires the raw_hash module");
+#endif
+   }
 
-      if(req.arg_count() == 1) {
-         if(auto hash = HashFunction::create(req.arg(0))) {
-            return std::make_unique<RawHashFunction>(std::move(hash));
-         }
+   BOTAN_ARG_CHECK(!options.hash_function_name().empty(), "This algorithm requires a hash function for signing");
+
+   /*
+   * In a sense ECDSA/DSA are *always* in prehashing mode, so we accept the case
+   * where prehashing is requested as long as the prehash hash matches the signature hash.
+   */
+   if(options.using_prehash()) {
+      if(!options.prehash_function().has_value() ||
+         options.prehash_function().value() != options.hash_function_name()) {
+         throw Invalid_Argument("This algorithm does not support prehashing with a different hash");
       }
    }
-#endif
 
-   throw Algorithm_Not_Found(padding);
+   return HashFunction::create_or_throw(options.hash_function_name());
 }
 
 }  // namespace
 
-PK_Ops::Signature_with_Hash::Signature_with_Hash(std::string_view hash) :
-      Signature(), m_hash(create_signature_hash(hash)) {}
+PK_Ops::Signature_with_Hash::Signature_with_Hash(const PK_Signature_Options_Reader& options) :
+      Signature(), m_hash(validate_options_returning_hash(options)) {}
 
 PK_Ops::Signature_with_Hash::~Signature_with_Hash() = default;
 
@@ -43382,8 +46610,8 @@ std::vector<uint8_t> PK_Ops::Signature_with_Hash::sign(RandomNumberGenerator& rn
    return raw_sign(msg, rng);
 }
 
-PK_Ops::Verification_with_Hash::Verification_with_Hash(std::string_view padding) :
-      Verification(), m_hash(create_signature_hash(padding)) {}
+PK_Ops::Verification_with_Hash::Verification_with_Hash(const PK_Signature_Options_Reader& options) :
+      Verification(), m_hash(validate_options_returning_hash(options)) {}
 
 PK_Ops::Verification_with_Hash::~Verification_with_Hash() = default;
 
@@ -43458,11 +46686,28 @@ void PK_Ops::KEM_Encryption_with_KDF::kem_encrypt(std::span<uint8_t> out_encapsu
    }
 }
 
-PK_Ops::KEM_Encryption_with_KDF::KEM_Encryption_with_KDF(std::string_view kdf) {
-   if(kdf != "Raw") {
-      m_kdf = KDF::create_or_throw(kdf);
+namespace {
+
+std::unique_ptr<KDF> kem_kdf_from_options(const PK_KEM_Options_Reader& options, PK_Ops::KemSharedKeyQuality raw_key) {
+   if(options.using_kdf()) {
+      return KDF::create_or_throw(options.kdf().value());
    }
+
+   if(!options.using_raw_shared_key() && raw_key == PK_Ops::KemSharedKeyQuality::RequiresKDF) {
+      throw Invalid_Argument(
+         "This KEM does not produce a uniform shared key, so a KDF must be specified (or the raw shared key "
+         "explicitly requested)");
+   }
+
+   // No KDF; the raw shared key is used directly
+   return nullptr;
 }
+
+}  // namespace
+
+PK_Ops::KEM_Encryption_with_KDF::KEM_Encryption_with_KDF(const PK_KEM_Options_Reader& options,
+                                                         KemSharedKeyQuality raw_key) :
+      m_kdf(kem_kdf_from_options(options, raw_key)) {}
 
 PK_Ops::KEM_Encryption_with_KDF::~KEM_Encryption_with_KDF() = default;
 
@@ -43493,13 +46738,912 @@ void PK_Ops::KEM_Decryption_with_KDF::kem_decrypt(std::span<uint8_t> out_shared_
    }
 }
 
-PK_Ops::KEM_Decryption_with_KDF::KEM_Decryption_with_KDF(std::string_view kdf) {
-   if(kdf != "Raw") {
-      m_kdf = KDF::create_or_throw(kdf);
+PK_Ops::KEM_Decryption_with_KDF::KEM_Decryption_with_KDF(const PK_KEM_Options_Reader& options,
+                                                         KemSharedKeyQuality raw_key) :
+      m_kdf(kem_kdf_from_options(options, raw_key)) {}
+
+PK_Ops::KEM_Decryption_with_KDF::~KEM_Decryption_with_KDF() = default;
+
+}  // namespace Botan
+/*
+* (C) 2024,2025 Jack Lloyd
+*
+* Botan is released under the Simplified BSD License (see license.txt)
+*/
+
+
+
+namespace Botan {
+
+PK_Signature_Options::~PK_Signature_Options() = default;
+
+PK_Signature_Options PK_Signature_Options::with_hash(std::string_view hash) {
+   BOTAN_STATE_CHECK_MSG(!m_hash_fn.has_value(), "PK_Signature_Options::with_hash cannot specify hash twice");
+   auto next = (*this);
+   if(!hash.empty()) {
+      next.m_hash_fn = hash;
+   }
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_padding(std::string_view padding) {
+   BOTAN_STATE_CHECK_MSG(!m_padding.has_value(), "PK_Signature_Options::with_padding cannot specify padding twice");
+   auto next = (*this);
+   if(!padding.empty()) {
+      next.m_padding = padding;
+   }
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_prehash(std::optional<std::string> prehash_function) {
+   BOTAN_STATE_CHECK_MSG(!m_using_prehash, "PK_Signature_Options::with_prehash cannot specify prehash twice");
+   BOTAN_STATE_CHECK_MSG(!m_using_external_prehash,
+                         "PK_Signature_Options::with_prehash cannot be combined with an externally computed prehash");
+   auto next = (*this);
+
+   // Calling this with a std::nullopt enables prehashing with an algorithm-
+   // specific hash function that is not user-defined. Hence the bool flag.
+   next.m_using_prehash = true;
+   next.m_prehash = std::move(prehash_function);
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_externally_computed_prehash(std::optional<std::string> hash) {
+   BOTAN_STATE_CHECK_MSG(
+      !m_using_external_prehash,
+      "PK_Signature_Options::with_externally_computed_prehash cannot specify external prehash twice");
+   BOTAN_STATE_CHECK_MSG(!m_using_prehash,
+                         "PK_Signature_Options::with_externally_computed_prehash cannot be combined with a prehash");
+   auto next = (*this);
+
+   // As with with_prehash, a nullopt hash is meaningful (the input is an
+   // unidentified digest) so a flag tracks that the option was requested
+   next.m_using_external_prehash = true;
+   next.m_external_prehash = std::move(hash);
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_provider(std::string_view provider) {
+   BOTAN_STATE_CHECK_MSG(provider.empty() || !m_provider.has_value(),
+                         "PK_Signature_Options::with_provider cannot specify provider twice");
+   auto next = (*this);
+   if(!provider.empty()) {
+      next.m_provider = provider;
+   }
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_context(std::span<const uint8_t> context) {
+   BOTAN_STATE_CHECK_MSG(!m_context.has_value(), "PK_Signature_Options::with_context cannot specify context twice");
+   auto next = (*this);
+   next.m_context = std::vector<uint8_t>(context.begin(), context.end());
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_context(std::string_view context) {
+   BOTAN_STATE_CHECK_MSG(!m_context.has_value(), "PK_Signature_Options::with_context cannot specify context twice");
+   auto next = (*this);
+   const auto contextb = as_span_of_bytes(context);
+   next.m_context = std::vector<uint8_t>(contextb.begin(), contextb.end());
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_salt_size(size_t salt_size) {
+   BOTAN_STATE_CHECK_MSG(!m_salt_size.has_value(),
+                         "PK_Signature_Options::with_salt_size cannot specify salt size twice");
+   BOTAN_ARG_CHECK(salt_size <= 1024, "Unreasonable salt size");
+   auto next = (*this);
+   next.m_salt_size = salt_size;
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_deterministic_signature(bool deterministic) {
+   BOTAN_STATE_CHECK_MSG(
+      !m_deterministic_sig,
+      "PK_Signature_Options::with_deterministic_signature cannot specify deterministic signature twice");
+   auto next = (*this);
+   next.m_deterministic_sig = deterministic;
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_der_encoded_signature(bool der) {
+   BOTAN_STATE_CHECK_MSG(!m_use_der,
+                         "PK_Signature_Options::with_der_encoded_signature cannot specify DER encoding twice");
+   auto next = (*this);
+   next.m_use_der = der;
+   return next;
+}
+
+PK_Signature_Options PK_Signature_Options::with_explicit_trailer_field(bool trailer) {
+   BOTAN_STATE_CHECK_MSG(
+      !m_explicit_trailer_field,
+      "PK_Signature_Options::with_explicit_trailer_field cannot specify explicit trailer field twice");
+   auto next = (*this);
+   next.m_explicit_trailer_field = trailer;
+   return next;
+}
+
+namespace {
+
+bool provider_is_in_use(const std::optional<std::string>& provider) {
+   return provider.has_value() && !provider->empty() && *provider != "base";
+}
+
+}  // namespace
+
+bool PK_Signature_Options_Reader::using_provider() const {
+   note_examined(Option::Provider);
+   return provider_is_in_use(m_options.m_provider);
+}
+
+const std::string& PK_Signature_Options_Reader::hash_function_name() const {
+   note_examined(Option::Hash);
+
+   if(m_options.m_hash_fn.has_value()) {
+      return m_options.m_hash_fn.value();
+   }
+
+   throw Invalid_State("This signature scheme requires specifying a hash function");
+}
+
+uint32_t PK_Signature_Options_Reader::options_in_use() const {
+   uint32_t in_use = 0;
+
+   const auto set_if = [&](bool cond, Option option) {
+      if(cond) {
+         in_use |= static_cast<uint32_t>(option);
+      }
+   };
+
+   const auto& o = m_options;
+
+   set_if(o.m_hash_fn.has_value(), Option::Hash);
+   set_if(o.m_using_prehash, Option::Prehash);
+   set_if(o.m_using_external_prehash, Option::ExternalPrehash);
+   set_if(o.m_padding.has_value(), Option::Padding);
+   set_if(o.m_context.has_value(), Option::Context);
+   set_if(provider_is_in_use(o.m_provider), Option::Provider);
+   set_if(o.m_salt_size.has_value(), Option::SaltSize);
+   set_if(o.m_use_der, Option::DerEncoded);
+   set_if(o.m_deterministic_sig && m_usage == Usage::Signing, Option::Deterministic);
+   set_if(o.m_explicit_trailer_field, Option::ExplicitTrailer);
+
+   return in_use;
+}
+
+namespace {
+
+/*
+* Shared by all of the option types: throw naming each option in the
+* unexamined bitmask, using the provided (bit, name) table.
+*/
+template <typename OptionEnum>
+void throw_for_unexamined_options(std::string_view algo_name,
+                                  std::string_view option_kind,
+                                  uint32_t unexamined,
+                                  std::initializer_list<std::pair<OptionEnum, std::string_view>> option_names) {
+   if(unexamined == 0) {
+      return;
+   }
+
+   std::string names;
+   for(const auto& [option, name] : option_names) {
+      if((unexamined & static_cast<uint32_t>(option)) != 0) {
+         if(!names.empty()) {
+            names += ", ";
+         }
+         names += name;
+      }
+   }
+
+   throw Invalid_Argument(fmt("{} does not support the {} option(s): {}", algo_name, option_kind, names));
+}
+
+}  // namespace
+
+void PK_Signature_Options_Reader::throw_if_unexamined(std::string_view algo_name) const {
+   const uint32_t unexamined = options_in_use() & ~m_examined;
+
+   if(unexamined != 0) {
+      throw_for_unexamined_options<Option>(algo_name,
+                                           "signature",
+                                           unexamined,
+                                           {
+                                              {Option::Hash, "hash"},
+                                              {Option::Prehash, "prehash"},
+                                              {Option::Padding, "padding"},
+                                              {Option::Context, "context"},
+                                              {Option::Provider, "provider"},
+                                              {Option::SaltSize, "salt size"},
+                                              {Option::DerEncoded, "DER encoding"},
+                                              {Option::Deterministic, "deterministic"},
+                                              {Option::ExplicitTrailer, "explicit trailer field"},
+                                              {Option::ExternalPrehash, "externally computed prehash"},
+                                           });
    }
 }
 
-PK_Ops::KEM_Decryption_with_KDF::~KEM_Decryption_with_KDF() = default;
+std::string PK_Signature_Options::to_string() const {
+   std::ostringstream out;
+
+   const auto print_str = [&](std::string_view name, std::optional<std::string> val) {
+      if(val.has_value()) {
+         out << name << "='" << val.value() << "' ";
+      }
+   };
+
+   print_str("Hash", m_hash_fn);
+   print_str("Padding", m_padding);
+   print_str("Provider", m_provider);
+
+   if(m_using_prehash) {
+      out << "Prehash=" << m_prehash.value_or("default") << " ";
+   }
+   if(m_using_external_prehash) {
+      out << "ExternalPrehash=" << m_external_prehash.value_or("unspecified") << " ";
+   }
+
+   if(m_context) {
+      out << "Context=" << hex_encode(*m_context) << " ";
+   }
+
+   if(m_salt_size) {
+      out << "SaltLen=" << *m_salt_size << " ";
+   }
+   if(m_use_der) {
+      out << "DerSignature ";
+   }
+   if(m_deterministic_sig) {
+      out << "Deterministic ";
+   }
+   if(m_explicit_trailer_field) {
+      out << "ExplicitTrailer ";
+   }
+
+   return out.str();
+}
+
+// PK_Encryption_Options
+
+PK_Encryption_Options::~PK_Encryption_Options() = default;
+
+PK_Encryption_Options PK_Encryption_Options::with_padding(std::string_view padding) {
+   BOTAN_STATE_CHECK_MSG(!m_padding.has_value(), "PK_Encryption_Options::with_padding cannot specify padding twice");
+   auto next = (*this);
+   if(!padding.empty()) {
+      next.m_padding = padding;
+   }
+   return next;
+}
+
+PK_Encryption_Options PK_Encryption_Options::with_hash(std::string_view hash) {
+   BOTAN_STATE_CHECK_MSG(!m_hash_fn.has_value(), "PK_Encryption_Options::with_hash cannot specify hash twice");
+   auto next = (*this);
+   if(!hash.empty()) {
+      next.m_hash_fn = hash;
+   }
+   return next;
+}
+
+PK_Encryption_Options PK_Encryption_Options::with_mgf1_hash(std::string_view hash) {
+   BOTAN_STATE_CHECK_MSG(!m_mgf1_hash_fn.has_value(),
+                         "PK_Encryption_Options::with_mgf1_hash cannot specify MGF1 hash twice");
+   auto next = (*this);
+   if(!hash.empty()) {
+      next.m_mgf1_hash_fn = hash;
+   }
+   return next;
+}
+
+PK_Encryption_Options PK_Encryption_Options::with_context(std::span<const uint8_t> context) {
+   BOTAN_STATE_CHECK_MSG(!m_context.has_value(), "PK_Encryption_Options::with_context cannot specify context twice");
+   auto next = (*this);
+   next.m_context = std::vector<uint8_t>(context.begin(), context.end());
+   return next;
+}
+
+PK_Encryption_Options PK_Encryption_Options::with_context(std::string_view context) {
+   return this->with_context(as_span_of_bytes(context));
+}
+
+PK_Encryption_Options PK_Encryption_Options::with_provider(std::string_view provider) {
+   BOTAN_STATE_CHECK_MSG(provider.empty() || !m_provider.has_value(),
+                         "PK_Encryption_Options::with_provider cannot specify provider twice");
+   auto next = (*this);
+   if(!provider.empty()) {
+      next.m_provider = provider;
+   }
+   return next;
+}
+
+bool PK_Encryption_Options_Reader::using_provider() const {
+   note_examined(Option::Provider);
+   return provider_is_in_use(m_options.m_provider);
+}
+
+const std::string& PK_Encryption_Options_Reader::hash_function_name() const {
+   note_examined(Option::Hash);
+
+   if(m_options.m_hash_fn.has_value()) {
+      return m_options.m_hash_fn.value();
+   }
+
+   throw Invalid_State("This encryption scheme requires specifying a hash function");
+}
+
+uint32_t PK_Encryption_Options_Reader::options_in_use() const {
+   uint32_t in_use = 0;
+
+   const auto set_if = [&](bool cond, Option option) {
+      if(cond) {
+         in_use |= static_cast<uint32_t>(option);
+      }
+   };
+
+   const auto& o = m_options;
+
+   set_if(o.m_padding.has_value(), Option::Padding);
+   set_if(o.m_hash_fn.has_value(), Option::Hash);
+   set_if(o.m_mgf1_hash_fn.has_value(), Option::Mgf1Hash);
+   set_if(o.m_context.has_value(), Option::Context);
+   set_if(provider_is_in_use(o.m_provider), Option::Provider);
+
+   return in_use;
+}
+
+void PK_Encryption_Options_Reader::throw_if_unexamined(std::string_view algo_name) const {
+   const uint32_t unexamined = options_in_use() & ~m_examined;
+
+   if(unexamined != 0) {
+      throw_for_unexamined_options<Option>(algo_name,
+                                           "encryption",
+                                           unexamined,
+                                           {
+                                              {Option::Padding, "padding"},
+                                              {Option::Hash, "hash"},
+                                              {Option::Mgf1Hash, "MGF1 hash"},
+                                              {Option::Context, "context"},
+                                              {Option::Provider, "provider"},
+                                           });
+   }
+}
+
+std::string PK_Encryption_Options::to_string() const {
+   std::ostringstream out;
+
+   const auto print_str = [&](std::string_view name, const std::optional<std::string>& val) {
+      if(val.has_value()) {
+         out << name << "='" << val.value() << "' ";
+      }
+   };
+
+   print_str("Padding", m_padding);
+   print_str("Hash", m_hash_fn);
+   print_str("MGF1Hash", m_mgf1_hash_fn);
+   print_str("Provider", m_provider);
+
+   if(m_context) {
+      out << "Context=" << hex_encode(*m_context) << " ";
+   }
+
+   return out.str();
+}
+
+// PK_KEM_Options
+
+PK_KEM_Options::~PK_KEM_Options() = default;
+
+PK_KEM_Options PK_KEM_Options::with_kdf(std::string_view kdf) {
+   BOTAN_STATE_CHECK_MSG(!m_kdf.has_value(), "PK_KEM_Options::with_kdf cannot specify KDF twice");
+   BOTAN_STATE_CHECK_MSG(!m_raw_shared_key, "PK_KEM_Options::with_kdf cannot be combined with with_raw_shared_key");
+   // Silently accepting an empty name would turn a request for a KDF into the raw shared key
+   BOTAN_ARG_CHECK(!kdf.empty(), "PK_KEM_Options::with_kdf requires a KDF name");
+   auto next = (*this);
+   next.m_kdf = kdf;
+   return next;
+}
+
+PK_KEM_Options PK_KEM_Options::with_raw_shared_key() {
+   BOTAN_STATE_CHECK_MSG(!m_raw_shared_key, "PK_KEM_Options::with_raw_shared_key cannot be specified twice");
+   BOTAN_STATE_CHECK_MSG(!m_kdf.has_value(), "PK_KEM_Options::with_raw_shared_key cannot be combined with with_kdf");
+   auto next = (*this);
+   next.m_raw_shared_key = true;
+   return next;
+}
+
+PK_KEM_Options PK_KEM_Options::with_provider(std::string_view provider) {
+   BOTAN_STATE_CHECK_MSG(provider.empty() || !m_provider.has_value(),
+                         "PK_KEM_Options::with_provider cannot specify provider twice");
+   auto next = (*this);
+   if(!provider.empty()) {
+      next.m_provider = provider;
+   }
+   return next;
+}
+
+bool PK_KEM_Options_Reader::using_provider() const {
+   note_examined(Option::Provider);
+   return provider_is_in_use(m_options.m_provider);
+}
+
+uint32_t PK_KEM_Options_Reader::options_in_use() const {
+   uint32_t in_use = 0;
+
+   const auto set_if = [&](bool cond, Option option) {
+      if(cond) {
+         in_use |= static_cast<uint32_t>(option);
+      }
+   };
+
+   set_if(m_options.m_kdf.has_value(), Option::Kdf);
+   set_if(m_options.m_raw_shared_key, Option::RawSharedKey);
+   set_if(provider_is_in_use(m_options.m_provider), Option::Provider);
+
+   return in_use;
+}
+
+void PK_KEM_Options_Reader::throw_if_unexamined(std::string_view algo_name) const {
+   const uint32_t unexamined = options_in_use() & ~m_examined;
+
+   if(unexamined != 0) {
+      throw_for_unexamined_options<Option>(algo_name,
+                                           "KEM",
+                                           unexamined,
+                                           {
+                                              {Option::Kdf, "KDF"},
+                                              {Option::RawSharedKey, "raw shared key"},
+                                              {Option::Provider, "provider"},
+                                           });
+   }
+}
+
+std::string PK_KEM_Options::to_string() const {
+   std::ostringstream out;
+
+   if(m_kdf) {
+      out << "KDF='" << *m_kdf << "' ";
+   }
+   if(m_raw_shared_key) {
+      out << "RawSharedKey ";
+   }
+   if(m_provider) {
+      out << "Provider='" << *m_provider << "' ";
+   }
+
+   return out.str();
+}
+
+// PK_Key_Agreement_Options
+
+PK_Key_Agreement_Options::~PK_Key_Agreement_Options() = default;
+
+PK_Key_Agreement_Options PK_Key_Agreement_Options::with_kdf(std::string_view kdf) {
+   BOTAN_STATE_CHECK_MSG(!m_kdf.has_value(), "PK_Key_Agreement_Options::with_kdf cannot specify KDF twice");
+   BOTAN_STATE_CHECK_MSG(!m_raw_shared_key,
+                         "PK_Key_Agreement_Options::with_kdf cannot be combined with with_raw_shared_key");
+   // Silently accepting an empty name would turn a request for a KDF into the raw agreed value
+   BOTAN_ARG_CHECK(!kdf.empty(), "PK_Key_Agreement_Options::with_kdf requires a KDF name");
+   auto next = (*this);
+   next.m_kdf = kdf;
+   return next;
+}
+
+PK_Key_Agreement_Options PK_Key_Agreement_Options::with_raw_shared_key() {
+   BOTAN_STATE_CHECK_MSG(!m_raw_shared_key, "PK_Key_Agreement_Options::with_raw_shared_key cannot be specified twice");
+   BOTAN_STATE_CHECK_MSG(!m_kdf.has_value(),
+                         "PK_Key_Agreement_Options::with_raw_shared_key cannot be combined with with_kdf");
+   auto next = (*this);
+   next.m_raw_shared_key = true;
+   return next;
+}
+
+PK_Key_Agreement_Options PK_Key_Agreement_Options::with_provider(std::string_view provider) {
+   BOTAN_STATE_CHECK_MSG(provider.empty() || !m_provider.has_value(),
+                         "PK_Key_Agreement_Options::with_provider cannot specify provider twice");
+   auto next = (*this);
+   if(!provider.empty()) {
+      next.m_provider = provider;
+   }
+   return next;
+}
+
+bool PK_Key_Agreement_Options_Reader::using_provider() const {
+   note_examined(Option::Provider);
+   return provider_is_in_use(m_options.m_provider);
+}
+
+uint32_t PK_Key_Agreement_Options_Reader::options_in_use() const {
+   uint32_t in_use = 0;
+
+   const auto set_if = [&](bool cond, Option option) {
+      if(cond) {
+         in_use |= static_cast<uint32_t>(option);
+      }
+   };
+
+   set_if(m_options.m_kdf.has_value(), Option::Kdf);
+   set_if(m_options.m_raw_shared_key, Option::RawSharedKey);
+   set_if(provider_is_in_use(m_options.m_provider), Option::Provider);
+
+   return in_use;
+}
+
+void PK_Key_Agreement_Options_Reader::throw_if_unexamined(std::string_view algo_name) const {
+   const uint32_t unexamined = options_in_use() & ~m_examined;
+
+   if(unexamined != 0) {
+      throw_for_unexamined_options<Option>(algo_name,
+                                           "key agreement",
+                                           unexamined,
+                                           {
+                                              {Option::Kdf, "KDF"},
+                                              {Option::RawSharedKey, "raw shared key"},
+                                              {Option::Provider, "provider"},
+                                           });
+   }
+}
+
+std::string PK_Key_Agreement_Options::to_string() const {
+   std::ostringstream out;
+
+   if(m_kdf) {
+      out << "KDF='" << *m_kdf << "' ";
+   }
+   if(m_raw_shared_key) {
+      out << "RawSharedKey ";
+   }
+   if(m_provider) {
+      out << "Provider='" << *m_provider << "' ";
+   }
+
+   return out.str();
+}
+
+}  // namespace Botan
+/*
+* (C) 2024 Jack Lloyd
+*
+* Botan is released under the Simplified BSD License (see license.txt)
+*/
+
+
+
+namespace Botan {
+
+PK_Signature_Options parse_legacy_sig_options(const Public_Key& key, std::string_view params) {
+   /*
+   * This is a convoluted mess because we must handle dispatch for every algorithm
+   * specific detail of how padding strings were formatted in versions prior to the
+   * introduction of PK_Signature_Options.
+   *
+   * This will all go away once the deprecated constructors of PK_Signer and PK_Verifier
+   * are removed in Botan4.
+   */
+
+   const std::string algo = key.algo_name();
+
+   if(algo.starts_with("Dilithium") || algo.starts_with("ML-DSA") || algo == "SLH-DSA" || algo == "SPHINCS+") {
+      if(!params.empty() && params != "Randomized" && params != "Deterministic" && params != "Pure") {
+         throw Invalid_Argument(fmt("Unexpected parameters '{}' for signing with {}", params, algo));
+      }
+
+      if(params == "Deterministic" || params == "Pure") {
+         return PK_Signature_Options().with_deterministic_signature();
+      } else {
+         return PK_Signature_Options();
+      }
+   }
+
+   if(algo == "SM2") {
+      /*
+      * SM2 parameters have the following possible formats:
+      * Ident [since 2.2.0]
+      * Ident,Hash [since 2.3.0]
+      *
+      * Historically a completely empty parameter string was treated as
+      * if the identity was empty. This probably should have instead been
+      * treated as if it was the "default userid" ("1234567812345678") but
+      * there was a bug and it wasn't.
+      *
+      * TODO(Botan4) evaluate if this should be changed
+      */
+      std::string userid;
+      std::string hash = "SM3";
+      const auto comma = params.find(',');
+      if(comma == std::string::npos) {
+         userid = params;
+      } else {
+         userid = params.substr(0, comma);
+         hash = params.substr(comma + 1, std::string::npos);
+      }
+
+      // With a "Raw" hash there is no ZA computation, and the identity was always ignored
+      if(hash == "Raw") {
+         return PK_Signature_Options().with_externally_computed_prehash();
+      }
+
+      return PK_Signature_Options().with_hash(hash).with_context(userid);
+   }
+
+   if(algo == "Ed25519") {
+      if(params.empty() || params == "Identity" || params == "Pure") {
+         return PK_Signature_Options();
+      } else if(params == "Ed25519ph") {
+         return PK_Signature_Options().with_prehash();
+      } else {
+         return PK_Signature_Options().with_prehash(std::string(params));
+      }
+   }
+
+   if(algo == "Ed448") {
+      if(params.empty() || params == "Identity" || params == "Pure" || params == "Ed448") {
+         return PK_Signature_Options();
+      } else if(params == "Ed448ph") {
+         return PK_Signature_Options().with_prehash();
+      } else {
+         return PK_Signature_Options().with_prehash(std::string(params));
+      }
+   }
+
+   if(algo == "RSA") {
+      // handling various deprecated aliases that have accumulated over the years ...
+      const auto canonical_padding = [](std::string_view alg) -> std::string_view {
+         // TODO(Botan4) Remove all but "PKCSv15"
+         if(alg == "EMSA_PKCS1" || alg == "EMSA-PKCS1-v1_5" || alg == "EMSA3") {
+            return "PKCS1v15";
+         }
+
+         // TODO(Botan4) Remove this alias
+         if(alg == "PSSR_Raw") {
+            return "PSS_Raw";
+         }
+
+         // TODO(Botan4) Remove all but "PSS"
+         if(alg == "PSSR" || alg == "EMSA-PSS" || alg == "PSS-MGF1" || alg == "EMSA4") {
+            return "PSS";
+         }
+
+         // TODO(Botan4) Remove all but "X9.31"
+         if(alg == "EMSA_X931" || alg == "EMSA2" || alg == "X9.31") {
+            return "X9.31";
+         }
+
+         return alg;
+      };
+
+      const AlgorithmSpec given(params);
+      const AlgorithmSpec req = given.with_head(canonical_padding(given.head()));
+
+      if(auto m = req.match("Raw({hash?})")) {
+         if(m->has("hash")) {
+            return PK_Signature_Options().with_padding("Raw").with_externally_computed_prehash(
+               std::string(m->str("hash")));
+         }
+         return PK_Signature_Options().with_padding("Raw");
+      }
+
+      if(auto m = req.match("PKCS1v15(Raw,{hash?})")) {
+         if(m->has("hash")) {
+            return PK_Signature_Options()
+               .with_padding("PKCS1v15")
+               .with_externally_computed_prehash(std::string(m->str("hash")));
+         }
+         return PK_Signature_Options().with_padding("PKCS1v15").with_externally_computed_prehash();
+      }
+
+      if(auto m = req.match("PKCS1v15({hash})")) {
+         return PK_Signature_Options().with_padding("PKCS1v15").with_hash(m->str("hash"));
+      }
+
+      // Only supported by PKCS#11 (CKM_RSA_9796)
+      if(req.matches("ISO9796")) {
+         return PK_Signature_Options().with_padding("ISO9796");
+      }
+
+      if(req.matches("PSS(Raw)")) {
+         return PK_Signature_Options().with_padding("PSS").with_externally_computed_prehash();
+      }
+
+      if(auto m = req.match("PSS|PSS_Raw({hash})")) {
+         return PK_Signature_Options().with_padding(m->head()).with_hash(m->str("hash"));
+      }
+
+      if(auto m = req.match("PSS|PSS_Raw({hash},MGF1,{salt_len:int?})")) {
+         auto pss_opt = PK_Signature_Options().with_padding(m->head()).with_hash(m->str("hash"));
+
+         if(m->has("salt_len")) {
+            return std::move(pss_opt).with_salt_size(m->integer("salt_len"));
+         }
+         return pss_opt;
+      }
+
+      if(auto m = req.match("ISO_9796_DS2({hash},{trailer:str=exp},{salt_len:int?})")) {
+         const auto trailer = m->str("trailer");
+         if(trailer != "imp" && trailer != "exp") {
+            throw Invalid_Argument(fmt("Unexpected parameters '{}' for signing with {}", params, algo));
+         }
+
+         auto opt = PK_Signature_Options()
+                       .with_padding("ISO_9796_DS2")
+                       .with_hash(m->str("hash"))
+                       .with_explicit_trailer_field(trailer == "exp");
+
+         if(m->has("salt_len")) {
+            return std::move(opt).with_salt_size(m->integer("salt_len"));
+         }
+         return opt;
+      }
+
+      //ISO-9796-2 DS 3 is deterministic and DS2 without a salt
+      if(auto m = req.match("ISO_9796_DS3({hash},{trailer:str=exp})")) {
+         const auto trailer = m->str("trailer");
+         if(trailer != "imp" && trailer != "exp") {
+            throw Invalid_Argument(fmt("Unexpected parameters '{}' for signing with {}", params, algo));
+         }
+
+         return PK_Signature_Options()
+            .with_padding("ISO_9796_DS3")
+            .with_hash(m->str("hash"))
+            .with_explicit_trailer_field(trailer == "exp");
+      }
+
+      if(req.matches("X9.31(Raw)")) {
+         return PK_Signature_Options().with_padding("X9.31").with_externally_computed_prehash();
+      }
+
+      if(auto m = req.match("X9.31({hash})")) {
+         return PK_Signature_Options().with_padding("X9.31").with_hash(m->str("hash"));
+      }
+   }  // RSA block
+
+   if(params.empty()) {
+      return PK_Signature_Options();
+   }
+
+   // ECDSA/DSA/ECKCDSA/etc
+
+   /*
+   * Stopgap until PK_Signature_Options is exposed through the FFI: a
+   * trailing ",Deterministic" (eg "SHA-256,Deterministic") requests a
+   * deterministic signature, so that RFC 6979 ECDSA remains reachable
+   * through the string based interfaces.
+   */
+   const std::string_view det_suffix = ",Deterministic";
+   const bool deterministic = params.ends_with(det_suffix);
+   const std::string_view hash_params = deterministic ? params.substr(0, params.size() - det_suffix.size()) : params;
+
+   // "Raw" or "Raw(hash)" means the caller provides the digest
+   if(hash_params.starts_with("Raw")) {
+      const AlgorithmSpec req(hash_params);
+      const auto m = req.match("Raw({hash?})");
+      if(!m) {
+         throw Invalid_Argument(fmt("Unexpected parameters '{}' for signing with {}", params, algo));
+      }
+      auto raw_opt = PK_Signature_Options().with_deterministic_signature(deterministic);
+      if(m->has("hash")) {
+         return std::move(raw_opt).with_externally_computed_prehash(std::string(m->str("hash")));
+      }
+      return std::move(raw_opt).with_externally_computed_prehash();
+   }
+
+   const auto hash = [&]() -> std::string {
+      if(hash_params.starts_with("EMSA1")) {
+         const AlgorithmSpec req(hash_params);
+         const auto m = req.match("EMSA1({hash})");
+         if(!m) {
+            throw Invalid_Argument(fmt("Unexpected parameters '{}' for signing with {}", params, algo));
+         }
+         return std::string(m->str("hash"));
+      } else {
+         return std::string(hash_params);
+      }
+   }();
+
+   return PK_Signature_Options().with_hash(hash).with_deterministic_signature(deterministic);
+}
+
+PK_Encryption_Options parse_legacy_enc_options(const Public_Key& key, std::string_view params) {
+   /*
+   * As with parse_legacy_sig_options, this handles the padding strings accepted
+   * prior to the introduction of PK_Encryption_Options.
+   */
+
+   if(key.algo_name() == "SM2") {
+      // The only parameter is the hash function, which defaults to SM3
+      return PK_Encryption_Options().with_hash(params);
+   }
+
+   /*
+   * Everything else (RSA, ElGamal, and the RSA implementations of the hardware
+   * providers) takes an EME specification:
+   *
+   * Raw
+   * PKCS1v15 (or the alias EME-PKCS1-v1_5)
+   * OAEP(hash), OAEP(hash,MGF1), OAEP(hash,MGF1,label), OAEP(hash,MGF1(mgf_hash)),
+   * OAEP(hash,MGF1(mgf_hash),label) (or the aliases EME-OAEP and EME1)
+   */
+
+   // TODO(Botan4) Remove all but "PKCS1v15"
+   if(params == "PKCS1v15" || params == "EME-PKCS1-v1_5") {
+      return PK_Encryption_Options().with_padding("PKCS1v15");
+   }
+
+   // Schemes which require a padding reject this when the operation is created
+   if(params.empty()) {
+      return PK_Encryption_Options();
+   }
+
+   // TODO(Botan4) Remove all but "OAEP" here
+   if(params.starts_with("OAEP") || params.starts_with("EME-OAEP") || params.starts_with("EME1")) {
+      const AlgorithmSpec req(params);
+
+      auto oaep_opt = PK_Encryption_Options().with_padding("OAEP");
+
+      if(auto m = req.match("OAEP|EME-OAEP|EME1({hash})")) {
+         return oaep_opt.with_hash(m->str("hash"));
+      }
+
+      if(auto m = req.match("OAEP|EME-OAEP|EME1({hash},MGF1,{label:str=})")) {
+         return oaep_opt.with_hash(m->str("hash")).with_context(m->str("label"));
+      }
+
+      if(auto m = req.match("OAEP|EME-OAEP|EME1({hash},MGF1({mgf_hash}),{label:str=})")) {
+         return oaep_opt.with_hash(m->str("hash")).with_mgf1_hash(m->str("mgf_hash")).with_context(m->str("label"));
+      }
+   }
+
+   // Anything else, including "Raw", is treated as the name of a padding scheme
+   return PK_Encryption_Options().with_padding(params);
+}
+
+PK_KEM_Options parse_legacy_kem_options(std::string_view params) {
+   // The string interface has always required naming a KDF (or "Raw")
+   if(params.empty()) {
+      throw Invalid_Argument("KEM requires specifying a KDF, or Raw to use the shared key directly");
+   } else if(params == "Raw") {
+      return PK_KEM_Options().with_raw_shared_key();
+   } else {
+      return PK_KEM_Options().with_kdf(params);
+   }
+}
+
+PK_Key_Agreement_Options parse_legacy_ka_options(std::string_view params) {
+   // The string interface has always required naming a KDF (or "Raw")
+   if(params.empty()) {
+      throw Invalid_Argument("Key agreement requires specifying a KDF, or Raw to use the agreed value directly");
+   } else if(params == "Raw") {
+      return PK_Key_Agreement_Options().with_raw_shared_key();
+   } else {
+      return PK_Key_Agreement_Options().with_kdf(params);
+   }
+}
+
+void validate_for_hash_based_signature(const PK_Signature_Options_Reader& options,
+                                       std::string_view algo_name,
+                                       std::string_view hash_fn) {
+   if(options.using_hash() && options.hash_function_name() != hash_fn) {
+      throw Invalid_Argument(
+         fmt("This {} key can only be used with {}, not {}", algo_name, hash_fn, options.hash_function_name()));
+   }
+}
+
+std::optional<std::string> externally_computed_prehash_name(const PK_Signature_Options_Reader& options) {
+   BOTAN_STATE_CHECK(options.using_externally_computed_prehash());
+
+   const auto& prehash = options.externally_computed_prehash_function();
+   const auto& hash = options.hash_function();
+
+   if(prehash.has_value() && hash.has_value() && *prehash != *hash) {
+      throw Invalid_Argument(
+         fmt("Externally computed prehash was named as {} but the hash option specified {}", *prehash, *hash));
+   }
+
+   return prehash.has_value() ? prehash : hash;
+}
+
+void acknowledge_always_deterministic(const PK_Signature_Options_Reader& options) {
+   BOTAN_UNUSED(options.using_deterministic_signature());
+}
 
 }  // namespace Botan
 /*
@@ -43641,13 +47785,14 @@ std::pair<std::string, std::string> choose_pbe_params(std::string_view pbe_algo,
       return std::make_pair("AES-256/CBC", "SHA-256");
    }
 
-   const SCAN_Name request(pbe_algo);
+   const AlgorithmSpec request(pbe_algo);
 
-   if(request.arg_count() != 2 || (request.algo_name() != "PBE-PKCS5v20" && request.algo_name() != "PBES2")) {
+   const auto m = request.match("PBE-PKCS5v20|PBES2({cipher},{hash})");
+   if(!m) {
       throw Invalid_Argument(fmt("Unsupported PBE '{}'", pbe_algo));
    }
 
-   return std::make_pair(request.arg(0), request.arg(1));
+   return std::make_pair(std::string(m->str("cipher")), std::string(m->str("hash")));
 }
 
 }  // namespace
@@ -43841,7 +47986,7 @@ std::unique_ptr<Private_Key> load_key(DataSource& source, std::string_view pass)
 * Extract an unencrypted private key and return it
 */
 std::unique_ptr<Private_Key> load_key(DataSource& source) {
-   auto fail_fn = []() -> std::string {
+   const auto fail_fn = []() -> std::string {
       throw PKCS8_Exception("Internal error: Attempt to read password for unencrypted key");
    };
 
@@ -43850,7 +47995,7 @@ std::unique_ptr<Private_Key> load_key(DataSource& source) {
 
 }  // namespace Botan::PKCS8
 /*
-* (C) 1999-2010,2015,2018 Jack Lloyd
+* (C) 1999-2010,2015,2018,2024 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
 */
@@ -43860,15 +48005,20 @@ std::unique_ptr<Private_Key> load_key(DataSource& source) {
 namespace Botan {
 
 secure_vector<uint8_t> PK_Decryptor::decrypt(const uint8_t in[], size_t length) const {
-   uint8_t valid_mask = 0;
+   secure_vector<uint8_t> ptext(plaintext_length(length));
 
-   secure_vector<uint8_t> decoded = do_decrypt(valid_mask, in, length);
+   uint8_t valid_mask = 0;
+   const size_t ptext_len = do_decrypt(valid_mask, ptext, {in, length});
+
+   // This function reveals whether decryption succeeded, and the length of the plaintext
+   CT::unpoison_all(valid_mask, ptext_len, ptext);
 
    if(valid_mask == 0) {
       throw Decoding_Error("Invalid public key ciphertext, cannot decrypt");
    }
 
-   return decoded;
+   ptext.resize(ptext_len);
+   return ptext;
 }
 
 secure_vector<uint8_t> PK_Decryptor::decrypt_or_random(const uint8_t in[],
@@ -43898,11 +48048,14 @@ secure_vector<uint8_t> PK_Decryptor::decrypt_or_random(const uint8_t in[],
       return pms;
    }();
 
+   // Whether the ciphertext was valid, and the length of the plaintext, are secret
+   secure_vector<uint8_t> decoded(std::max(plaintext_length(length), expected_pt_len));
+
    uint8_t decrypt_valid = 0;
-   secure_vector<uint8_t> decoded = do_decrypt(decrypt_valid, in, length);
+   const size_t decoded_len = do_decrypt(decrypt_valid, decoded, {in, length});
 
    auto valid_mask = CT::Mask<uint8_t>::is_equal(decrypt_valid, 0xFF);
-   valid_mask &= CT::Mask<uint8_t>(CT::Mask<size_t>::is_equal(decoded.size(), expected_pt_len));
+   valid_mask &= CT::Mask<uint8_t>(CT::Mask<size_t>::is_equal(decoded_len, expected_pt_len));
 
    decoded.resize(expected_pt_len);
 
@@ -43912,7 +48065,7 @@ secure_vector<uint8_t> PK_Decryptor::decrypt_or_random(const uint8_t in[],
       // We know off is in range because we already checked it when creating the fake premaster above
       const uint8_t off = required_content_offsets[i];
 
-      auto eq = CT::Mask<uint8_t>::is_equal(decoded[off], exp);
+      const auto eq = CT::Mask<uint8_t>::is_equal(decoded[off], exp);
 
       valid_mask &= eq;
    }
@@ -43920,6 +48073,8 @@ secure_vector<uint8_t> PK_Decryptor::decrypt_or_random(const uint8_t in[],
    // If valid_mask is false, assign fake pre master instead
    valid_mask.select_n(decoded.data(), decoded.data(), fake_pms.data(), expected_pt_len);
 
+   // Any further secret handling of the output is up to the caller
+   CT::unpoison(decoded);
    return decoded;
 }
 
@@ -43933,11 +48088,20 @@ secure_vector<uint8_t> PK_Decryptor::decrypt_or_random(const uint8_t in[],
 PK_Encryptor_EME::PK_Encryptor_EME(const Public_Key& key,
                                    RandomNumberGenerator& rng,
                                    std::string_view padding,
-                                   std::string_view provider) {
-   m_op = key.create_encryption_op(rng, padding, provider);
+                                   std::string_view provider) :
+      PK_Encryptor_EME(key, rng, parse_legacy_enc_options(key, padding).with_provider(provider)) {}
+
+PK_Encryptor_EME::PK_Encryptor_EME(const Public_Key& key,
+                                   RandomNumberGenerator& rng,
+                                   const PK_Encryption_Options& options) {
+   const PK_Encryption_Options_Reader reader(options);
+
+   m_op = key._create_encryption_op(rng, reader);
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support encryption", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_Encryptor_EME::~PK_Encryptor_EME() = default;
@@ -43960,11 +48124,20 @@ size_t PK_Encryptor_EME::maximum_input_size() const {
 PK_Decryptor_EME::PK_Decryptor_EME(const Private_Key& key,
                                    RandomNumberGenerator& rng,
                                    std::string_view padding,
-                                   std::string_view provider) {
-   m_op = key.create_decryption_op(rng, padding, provider);
+                                   std::string_view provider) :
+      PK_Decryptor_EME(key, rng, parse_legacy_enc_options(key, padding).with_provider(provider)) {}
+
+PK_Decryptor_EME::PK_Decryptor_EME(const Private_Key& key,
+                                   RandomNumberGenerator& rng,
+                                   const PK_Encryption_Options& options) {
+   const PK_Encryption_Options_Reader reader(options);
+
+   m_op = key._create_decryption_op(rng, reader);
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support decryption", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_Decryptor_EME::~PK_Decryptor_EME() = default;
@@ -43980,15 +48153,24 @@ size_t PK_Decryptor_EME::ciphertext_length(size_t ptext_len) const {
    return m_op->ciphertext_length(ptext_len);
 }
 
-secure_vector<uint8_t> PK_Decryptor_EME::do_decrypt(uint8_t& valid_mask, const uint8_t in[], size_t in_len) const {
-   return m_op->decrypt(valid_mask, {in, in_len});
+size_t PK_Decryptor_EME::do_decrypt(uint8_t& valid_mask,
+                                    std::span<uint8_t> ptext,
+                                    std::span<const uint8_t> ctext) const {
+   return m_op->decrypt(valid_mask, ptext, ctext);
 }
 
-PK_KEM_Encryptor::PK_KEM_Encryptor(const Public_Key& key, std::string_view param, std::string_view provider) {
-   m_op = key.create_kem_encryption_op(param, provider);
+PK_KEM_Encryptor::PK_KEM_Encryptor(const Public_Key& key, std::string_view param, std::string_view provider) :
+      PK_KEM_Encryptor(key, parse_legacy_kem_options(param).with_provider(provider)) {}
+
+PK_KEM_Encryptor::PK_KEM_Encryptor(const Public_Key& key, const PK_KEM_Options& options) {
+   const PK_KEM_Options_Reader reader(options);
+
+   m_op = key._create_kem_encryption_op(reader);
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support KEM encryption", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_KEM_Encryptor::PK_KEM_Encryptor(const Public_Key& key,
@@ -44034,11 +48216,18 @@ size_t PK_KEM_Decryptor::encapsulated_key_length() const {
 PK_KEM_Decryptor::PK_KEM_Decryptor(const Private_Key& key,
                                    RandomNumberGenerator& rng,
                                    std::string_view param,
-                                   std::string_view provider) {
-   m_op = key.create_kem_decryption_op(rng, param, provider);
+                                   std::string_view provider) :
+      PK_KEM_Decryptor(key, rng, parse_legacy_kem_options(param).with_provider(provider)) {}
+
+PK_KEM_Decryptor::PK_KEM_Decryptor(const Private_Key& key, RandomNumberGenerator& rng, const PK_KEM_Options& options) {
+   const PK_KEM_Options_Reader reader(options);
+
+   m_op = key._create_kem_decryption_op(rng, reader);
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support KEM decryption", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_KEM_Decryptor::~PK_KEM_Decryptor() = default;
@@ -44058,11 +48247,20 @@ void PK_KEM_Decryptor::decrypt(std::span<uint8_t> out_shared_key,
 PK_Key_Agreement::PK_Key_Agreement(const Private_Key& key,
                                    RandomNumberGenerator& rng,
                                    std::string_view kdf,
-                                   std::string_view provider) {
-   m_op = key.create_key_agreement_op(rng, kdf, provider);
+                                   std::string_view provider) :
+      PK_Key_Agreement(key, rng, parse_legacy_ka_options(kdf).with_provider(provider)) {}
+
+PK_Key_Agreement::PK_Key_Agreement(const Private_Key& key,
+                                   RandomNumberGenerator& rng,
+                                   const PK_Key_Agreement_Options& options) {
+   const PK_Key_Agreement_Options_Reader reader(options);
+
+   m_op = key._create_key_agreement_op(rng, reader);
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support key agreement", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_Key_Agreement::~PK_Key_Agreement() = default;
@@ -44098,15 +48296,28 @@ PK_Signer::PK_Signer(const Private_Key& key,
                      std::string_view padding,
                      Signature_Format format,
                      std::string_view provider) :
-      m_sig_format(format), m_sig_element_size(key._signature_element_size_for_DER_encoding()) {
-   if(m_sig_format == Signature_Format::DerSequence) {
-      BOTAN_ARG_CHECK(m_sig_element_size.has_value(), "This key does not support DER signatures");
-   }
+      PK_Signer(key,
+                rng,
+                parse_legacy_sig_options(key, padding)
+                   .with_der_encoded_signature(format == Signature_Format::DerSequence)
+                   .with_provider(provider)) {}
 
-   m_op = key.create_signature_op(rng, padding, provider);
+PK_Signer::PK_Signer(const Private_Key& key, RandomNumberGenerator& rng, const PK_Signature_Options& options) {
+   const PK_Signature_Options_Reader reader(options, PK_Signature_Options_Reader::Usage::Signing);
+
+   m_op = key._create_signature_op(rng, reader);
+
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support signature generation", key.algo_name()));
    }
+   m_sig_format = reader.using_der_encoded_signature() ? Signature_Format::DerSequence : Signature_Format::Standard;
+   m_sig_element_size = key._signature_element_size_for_DER_encoding();
+
+   if(m_sig_format == Signature_Format::DerSequence && !m_sig_element_size.has_value()) {
+      throw Invalid_Argument(fmt("Key type {} does not support DER encoded signatures", key.algo_name()));
+   }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 AlgorithmIdentifier PK_Signer::algorithm_identifier() const {
@@ -44195,34 +48406,51 @@ size_t PK_Signer::signature_length() const {
    }
 }
 
-std::vector<uint8_t> PK_Signer::signature(RandomNumberGenerator& rng) {
-   std::vector<uint8_t> sig = m_op->sign(rng);
+void PK_Signer::set_output_format(Signature_Format format) {
+   if(format == Signature_Format::DerSequence) {
+      BOTAN_ARG_CHECK(m_sig_element_size.has_value(), "This key does not support DER signatures");
+   }
+   m_sig_format = format;
+}
 
+std::vector<uint8_t> PK_Signer::signature(RandomNumberGenerator& rng) {
+   // The format is checked before signing, since signing may consume a stateful key index
    if(m_sig_format == Signature_Format::Standard) {
-      return sig;
+      return m_op->sign(rng);
    } else if(m_sig_format == Signature_Format::DerSequence) {
       BOTAN_ASSERT_NOMSG(m_sig_element_size.has_value());
-      return der_encode_signature(sig, 2, m_sig_element_size.value());
+      return der_encode_signature(m_op->sign(rng), 2, m_sig_element_size.value());
    } else {
       throw Internal_Error("PK_Signer: Invalid signature format enum");
    }
 }
 
-PK_Verifier::PK_Verifier(const Public_Key& key,
+PK_Verifier::PK_Verifier(const Public_Key& pub_key,
                          std::string_view padding,
                          Signature_Format format,
-                         std::string_view provider) {
-   m_op = key.create_verification_op(padding, provider);
+                         std::string_view provider) :
+      PK_Verifier(pub_key,
+                  parse_legacy_sig_options(pub_key, padding)
+                     .with_der_encoded_signature(format == Signature_Format::DerSequence)
+                     .with_provider(provider)) {}
+
+PK_Verifier::PK_Verifier(const Public_Key& key, const PK_Signature_Options& options) {
+   const PK_Signature_Options_Reader reader(options, PK_Signature_Options_Reader::Usage::Verification);
+
+   m_op = key._create_verification_op(reader);
+
    if(!m_op) {
       throw Invalid_Argument(fmt("Key type {} does not support signature verification", key.algo_name()));
    }
 
-   m_sig_format = format;
    m_sig_element_size = key._signature_element_size_for_DER_encoding();
+   m_sig_format = reader.using_der_encoded_signature() ? Signature_Format::DerSequence : Signature_Format::Standard;
 
-   if(m_sig_format == Signature_Format::DerSequence) {
-      BOTAN_ARG_CHECK(m_sig_element_size.has_value(), "This key does not support DER signatures");
+   if(m_sig_format == Signature_Format::DerSequence && !m_sig_element_size.has_value()) {
+      throw Invalid_Argument(fmt("Key type {} does not support DER encoded signatures", key.algo_name()));
    }
+
+   reader.throw_if_unexamined(key.algo_name());
 }
 
 PK_Verifier::PK_Verifier(const Public_Key& key,
@@ -44494,43 +48722,75 @@ std::unique_ptr<Public_Key> load_key(DataSource& source) {
 #endif
 
 #if defined(BOTAN_HAS_SYSTEM_RNG)
-#elif defined(BOTAN_HAS_OS_UTILS)
+#endif
+
+#if defined(BOTAN_HAS_OS_UTILS)
 #endif
 
 
 namespace Botan {
 
-void RandomNumberGenerator::randomize_with_ts_input(std::span<uint8_t> output) {
-   if(this->accepts_input()) {
-      std::array<uint8_t, 16> additional_input = {0};
+void RandomNumberGenerator::accept_seed_material(std::span<const uint8_t> input) {
+   this->fill_bytes_with_input({}, input);
+}
 
-#if defined(BOTAN_HAS_SYSTEM_RNG)
-      // If we have a system RNG just read 128 bits from that
-      system_rng().randomize(additional_input);
-      constexpr size_t written = additional_input.size();
-#elif defined(BOTAN_HAS_OS_UTILS)
-      // Otherwise take clock + pid
-      const uint64_t clock = OS::get_high_resolution_clock();
-      const uint32_t pid = OS::get_process_id();  // 0 if no PIDs on this system
+namespace {
 
-      store_le(std::span{additional_input}.first<8>(), clock);
-      store_le(std::span{additional_input}.subspan<8, 4>(), pid);
-      const size_t written = 8 + (pid != 0) ? 4 : 0;
-#else
-      // Nothing to use in this case
-      constexpr size_t written = 0;
+// 22 bytes is the most HMAC_DRBG(SHA-256) can accept without needing an
+// additional compression for each HMAC in update
+constexpr size_t RollbackInputBytes = 22;
+
+/*
+* Fill out with values likely to be unique to this call even if the system RNG
+* repeats its output after a VM rollback the guest was not informed of.
+* Returns the number of bytes written.
+*
+* Ideally, we would use the processor RNG here (RDRAND/DARN), if available.
+* Unfortunately there is a huge variance in the performance of this instruction
+* depending on uarch and microcode; uops.info reports RDRAND instruction costs
+* ranging between 65 to 13800 cycles. On the higher end, a single RDRAND
+* invocation costs more than everything else (clock/pid read, system RNG draw,
+* and the HMAC_DRBG itself)
+*/
+size_t rollback_unique_input(std::span<uint8_t, RollbackInputBytes> out) {
+   BufferStuffer stuffer(out);
+
+#if defined(BOTAN_HAS_OS_UTILS)
+   // Uses the CPU cycle counter if available
+   stuffer.append(store_le(OS::get_high_resolution_clock()));
 #endif
 
-      this->fill_bytes_with_input(output, std::span{additional_input}.first(written));
-   } else {
-      this->fill_bytes_with_input(output, {});
+#if defined(BOTAN_HAS_SYSTEM_RNG)
+   system_rng().randomize(stuffer.next(stuffer.remaining_capacity()));
+#elif defined(BOTAN_HAS_OS_UTILS)
+   if(const uint32_t pid = OS::get_process_id(); pid != 0) {
+      stuffer.append(store_le(pid));
    }
+#endif
+
+   return out.size() - stuffer.remaining_capacity();
+}
+
+}  // namespace
+
+void RandomNumberGenerator::randomize_with_ts_input(std::span<uint8_t> output) {
+   if(!this->accepts_input()) {
+      this->fill_bytes_with_input(output, {});
+      return;
+   }
+
+   // TODO(C++26): let rollback_unique_input return std::inplace_vector
+   std::array<uint8_t, RollbackInputBytes> additional_input = {0};
+   const size_t written = rollback_unique_input(additional_input);
+   this->fill_bytes_with_input(output, std::span{additional_input}.first(written));
 }
 
 size_t RandomNumberGenerator::reseed_from_sources(Entropy_Sources& srcs, size_t poll_bits) {
    if(this->accepts_input()) {
 #if defined(BOTAN_HAS_ENTROPY_SOURCE)
-      return srcs.poll(*this, poll_bits);
+      Entropy_Accumulator acc(poll_bits, [this](std::span<const uint8_t> in) { this->fill_bytes_with_input({}, in); });
+      srcs._gather(acc);
+      return acc.bits_collected();
 #else
       BOTAN_UNUSED(srcs, poll_bits);
 #endif
@@ -44864,73 +49124,73 @@ void BOTAN_SCRUB_STACK_AFTER_RETURN SHA_256::compress_digest(digest_type& digest
 
       // clang-format off
 
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x428A2F98);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x71374491);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0xB5C0FBCF);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0xE9B5DBA5);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x3956C25B);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x59F111F1);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x923F82A4);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0xAB1C5ED5);
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0xD807AA98);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0x12835B01);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0x243185BE);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0x550C7DC3);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0x72BE5D74);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0x80DEB1FE);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0x9BDC06A7);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0xC19BF174);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA256_K[ 0]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA256_K[ 1]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA256_K[ 2]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA256_K[ 3]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA256_K[ 4]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA256_K[ 5]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA256_K[ 6]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA256_K[ 7]);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA256_K[ 8]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA256_K[ 9]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA256_K[10]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA256_K[11]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA256_K[12]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA256_K[13]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA256_K[14]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA256_K[15]);
 
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0xE49B69C1);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0xEFBE4786);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x0FC19DC6);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x240CA1CC);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x2DE92C6F);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x4A7484AA);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x5CB0A9DC);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x76F988DA);
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0x983E5152);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0xA831C66D);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0xB00327C8);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0xBF597FC7);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0xC6E00BF3);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xD5A79147);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0x06CA6351);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0x14292967);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA256_K[16]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA256_K[17]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA256_K[18]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA256_K[19]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA256_K[20]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA256_K[21]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA256_K[22]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA256_K[23]);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA256_K[24]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA256_K[25]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA256_K[26]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA256_K[27]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA256_K[28]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA256_K[29]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA256_K[30]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA256_K[31]);
 
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x27B70A85);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x2E1B2138);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x4D2C6DFC);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x53380D13);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x650A7354);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x766A0ABB);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x81C2C92E);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x92722C85);
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0xA2BFE8A1);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0xA81A664B);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0xC24B8B70);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0xC76C51A3);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0xD192E819);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xD6990624);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0xF40E3585);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0x106AA070);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA256_K[32]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA256_K[33]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA256_K[34]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA256_K[35]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA256_K[36]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA256_K[37]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA256_K[38]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA256_K[39]);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA256_K[40]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA256_K[41]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA256_K[42]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA256_K[43]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA256_K[44]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA256_K[45]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA256_K[46]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA256_K[47]);
 
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x19A4C116);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x1E376C08);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x2748774C);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x34B0BCB5);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x391C0CB3);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x4ED8AA4A);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x5B9CCA4F);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x682E6FF3);
-      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0x748F82EE);
-      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0x78A5636F);
-      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0x84C87814);
-      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0x8CC70208);
-      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0x90BEFFFA);
-      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xA4506CEB);
-      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0xBEF9A3F7);
-      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0xC67178F2);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA256_K[48]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA256_K[49]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA256_K[50]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA256_K[51]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA256_K[52]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA256_K[53]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA256_K[54]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA256_K[55]);
+      SHA2_32_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA256_K[56]);
+      SHA2_32_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA256_K[57]);
+      SHA2_32_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA256_K[58]);
+      SHA2_32_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA256_K[59]);
+      SHA2_32_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA256_K[60]);
+      SHA2_32_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA256_K[61]);
+      SHA2_32_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA256_K[62]);
+      SHA2_32_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA256_K[63]);
 
       // clang-format on
 
@@ -45095,86 +49355,86 @@ void SHA_512::compress_digest(digest_type& digest, std::span<const uint8_t> inpu
 
       // clang-format off
 
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x428A2F98D728AE22);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x7137449123EF65CD);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0xB5C0FBCFEC4D3B2F);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0xE9B5DBA58189DBBC);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x3956C25BF348B538);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x59F111F1B605D019);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x923F82A4AF194F9B);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0xAB1C5ED5DA6D8118);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0xD807AA98A3030242);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0x12835B0145706FBE);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0x243185BE4EE4B28C);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0x550C7DC3D5FFB4E2);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0x72BE5D74F27B896F);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0x80DEB1FE3B1696B1);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0x9BDC06A725C71235);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0xC19BF174CF692694);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0xE49B69C19EF14AD2);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0xEFBE4786384F25E3);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x0FC19DC68B8CD5B5);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x240CA1CC77AC9C65);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x2DE92C6F592B0275);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x4A7484AA6EA6E483);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x5CB0A9DCBD41FBD4);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x76F988DA831153B5);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0x983E5152EE66DFAB);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0xA831C66D2DB43210);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0xB00327C898FB213F);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0xBF597FC7BEEF0EE4);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0xC6E00BF33DA88FC2);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xD5A79147930AA725);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0x06CA6351E003826F);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0x142929670A0E6E70);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x27B70A8546D22FFC);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x2E1B21385C26C926);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x4D2C6DFC5AC42AED);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x53380D139D95B3DF);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x650A73548BAF63DE);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x766A0ABB3C77B2A8);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x81C2C92E47EDAEE6);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x92722C851482353B);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0xA2BFE8A14CF10364);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0xA81A664BBC423001);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0xC24B8B70D0F89791);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0xC76C51A30654BE30);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0xD192E819D6EF5218);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xD69906245565A910);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0xF40E35855771202A);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0x106AA07032BBD1B8);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0x19A4C116B8D2D0C8);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0x1E376C085141AB53);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0x2748774CDF8EEB99);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0x34B0BCB5E19B48A8);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x391C0CB3C5C95A63);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x4ED8AA4AE3418ACB);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x5B9CCA4F7763E373);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x682E6FF3D6B2B8A3);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0x748F82EE5DEFB2FC);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0x78A5636F43172F60);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0x84C87814A1F0AB72);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0x8CC702081A6439EC);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0x90BEFFFA23631E28);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0xA4506CEBDE82BDE9);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0xBEF9A3F7B2C67915);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0xC67178F2E372532B);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], 0xCA273ECEEA26619C);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], 0xD186B8C721C0C207);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], 0xEADA7DD6CDE0EB1E);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], 0xF57D4F7FEE6ED178);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], 0x06F067AA72176FBA);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], 0x0A637DC5A2C898A6);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], 0x113F9804BEF90DAE);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], 0x1B710B35131C471B);
-      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], 0x28DB77F523047D84);
-      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], 0x32CAAB7B40C72493);
-      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], 0x3C9EBE0A15C9BEBC);
-      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], 0x431D67C49C100D4C);
-      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], 0x4CC5D4BECB3E42B6);
-      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], 0x597F299CFC657E2A);
-      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], 0x5FCB6FAB3AD6FAEC);
-      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], 0x6C44198C4A475817);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA512_K[ 0]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA512_K[ 1]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA512_K[ 2]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA512_K[ 3]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA512_K[ 4]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA512_K[ 5]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA512_K[ 6]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA512_K[ 7]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA512_K[ 8]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA512_K[ 9]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA512_K[10]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA512_K[11]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA512_K[12]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA512_K[13]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA512_K[14]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA512_K[15]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA512_K[16]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA512_K[17]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA512_K[18]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA512_K[19]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA512_K[20]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA512_K[21]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA512_K[22]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA512_K[23]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA512_K[24]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA512_K[25]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA512_K[26]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA512_K[27]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA512_K[28]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA512_K[29]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA512_K[30]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA512_K[31]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA512_K[32]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA512_K[33]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA512_K[34]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA512_K[35]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA512_K[36]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA512_K[37]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA512_K[38]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA512_K[39]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA512_K[40]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA512_K[41]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA512_K[42]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA512_K[43]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA512_K[44]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA512_K[45]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA512_K[46]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA512_K[47]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA512_K[48]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA512_K[49]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA512_K[50]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA512_K[51]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA512_K[52]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA512_K[53]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA512_K[54]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA512_K[55]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA512_K[56]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA512_K[57]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA512_K[58]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA512_K[59]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA512_K[60]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA512_K[61]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA512_K[62]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA512_K[63]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 0], W[14], W[ 9], W[ 1], SHA512_K[64]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 1], W[15], W[10], W[ 2], SHA512_K[65]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[ 2], W[ 0], W[11], W[ 3], SHA512_K[66]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[ 3], W[ 1], W[12], W[ 4], SHA512_K[67]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[ 4], W[ 2], W[13], W[ 5], SHA512_K[68]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[ 5], W[ 3], W[14], W[ 6], SHA512_K[69]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[ 6], W[ 4], W[15], W[ 7], SHA512_K[70]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[ 7], W[ 5], W[ 0], W[ 8], SHA512_K[71]);
+      SHA2_64_F(A, B, C, D, E, F, G, H, W[ 8], W[ 6], W[ 1], W[ 9], SHA512_K[72]);
+      SHA2_64_F(H, A, B, C, D, E, F, G, W[ 9], W[ 7], W[ 2], W[10], SHA512_K[73]);
+      SHA2_64_F(G, H, A, B, C, D, E, F, W[10], W[ 8], W[ 3], W[11], SHA512_K[74]);
+      SHA2_64_F(F, G, H, A, B, C, D, E, W[11], W[ 9], W[ 4], W[12], SHA512_K[75]);
+      SHA2_64_F(E, F, G, H, A, B, C, D, W[12], W[10], W[ 5], W[13], SHA512_K[76]);
+      SHA2_64_F(D, E, F, G, H, A, B, C, W[13], W[11], W[ 6], W[14], SHA512_K[77]);
+      SHA2_64_F(C, D, E, F, G, H, A, B, W[14], W[12], W[ 7], W[15], SHA512_K[78]);
+      SHA2_64_F(B, C, D, E, F, G, H, A, W[15], W[13], W[ 8], W[ 0], SHA512_K[79]);
 
       // clang-format on
 
@@ -45352,13 +49612,14 @@ std::shared_ptr<SQL_Database::Statement> Sqlite3_Database::upsert(
       }
       sql += fmt("?{}", i);
    }
-   sql += ")";
+   sql += ')';
 
    return new_statement(sql);
 }
 
 size_t Sqlite3_Database::row_count(std::string_view table_name) {
-   auto stmt = new_statement(fmt("select count(*) from {}", table_name));
+   BOTAN_ARG_CHECK(is_valid_table_name(table_name), "Invalid table name");
+   const auto stmt = new_statement(fmt("select count(*) from {}", table_name));
 
    if(stmt->step()) {
       return stmt->get_size_t(0);
@@ -45406,7 +49667,7 @@ void Sqlite3_Database::create_table(const Table_Schema& schema) {
       }
       first = false;
    }
-   sql += ")";
+   sql += ')';
 
    char* errmsg = nullptr;
    const int rc = ::sqlite3_exec(m_db.get(), sql.c_str(), nullptr, nullptr, &errmsg);
@@ -45559,12 +49820,36 @@ Sqlite3_Database::Sqlite3_Statement::~Sqlite3_Statement() {
 
 
 
+#if defined(BOTAN_HAS_ENTROPY_SOURCE)
+#endif
+
 namespace Botan {
+
+Stateful_RNG::Stateful_RNG(RandomNumberGenerator& rng, Entropy_Sources& entropy_sources, size_t reseed_interval) :
+      m_underlying_rng(&rng),
+      m_entropy_sources(&entropy_sources),
+      m_reseed_interval(reseed_interval),
+      m_fork_detector(std::make_unique<OS::Fork_Detector>()) {}
+
+Stateful_RNG::Stateful_RNG(RandomNumberGenerator& rng, size_t reseed_interval) :
+      m_underlying_rng(&rng),
+      m_reseed_interval(reseed_interval),
+      m_fork_detector(std::make_unique<OS::Fork_Detector>()) {}
+
+Stateful_RNG::Stateful_RNG(Entropy_Sources& entropy_sources, size_t reseed_interval) :
+      m_entropy_sources(&entropy_sources),
+      m_reseed_interval(reseed_interval),
+      m_fork_detector(std::make_unique<OS::Fork_Detector>()) {}
+
+Stateful_RNG::Stateful_RNG() : m_reseed_interval(0), m_fork_detector(std::make_unique<OS::Fork_Detector>()) {}
+
+Stateful_RNG::~Stateful_RNG() = default;
 
 void Stateful_RNG::clear() {
    const lock_guard_type<recursive_mutex_type> lock(m_mutex);
    m_reseed_counter = 0;
-   m_last_pid = 0;
+   // The cleared state has nothing left to inherit from a parent process
+   m_fork_detector->rebaseline();
    clear_state();
 }
 
@@ -45609,59 +49894,86 @@ void Stateful_RNG::generate_batched_output(std::span<uint8_t> output, std::span<
    }
 }
 
+void Stateful_RNG::accept_seed_material(std::span<const uint8_t> input) {
+   const lock_guard_type<recursive_mutex_type> lock(m_mutex);
+
+   this->update(input);
+
+   // The contract of add_entropy is that the caller asserts full entropy
+   if(8 * input.size() >= security_level()) {
+      const bool can_reseed = (m_underlying_rng != nullptr || m_entropy_sources != nullptr);
+
+      if(can_reseed && fork_detected()) {
+         // The input may be identical in parent and child, so leave the
+         // fork pending for reseed_check to handle
+         m_reseed_counter = 1;
+      } else {
+         reset_reseed_counter();
+      }
+   }
+}
+
 void Stateful_RNG::fill_bytes_with_input(std::span<uint8_t> output, std::span<const uint8_t> input) {
    const lock_guard_type<recursive_mutex_type> lock(m_mutex);
 
    if(output.empty()) {
-      // Special case for exclusively adding entropy to the stateful RNG.
+      // Additional input without output is mixed in but never credited
       this->update(input);
-
-      if(8 * input.size() >= security_level()) {
-         reset_reseed_counter();
-      }
    } else {
       generate_batched_output(output, input);
    }
 }
 
-size_t Stateful_RNG::reseed_from_sources(Entropy_Sources& srcs, size_t poll_bits) {
-   const lock_guard_type<recursive_mutex_type> lock(m_mutex);
-
-   const size_t bits_collected = RandomNumberGenerator::reseed_from_sources(srcs, poll_bits);
-
+size_t Stateful_RNG::finish_reseed(size_t bits_collected) {
+   // Lock is held whenever this function is called
    if(bits_collected >= security_level()) {
       reset_reseed_counter();
    }
-
    return bits_collected;
+}
+
+size_t Stateful_RNG::reseed_from_sources(Entropy_Sources& srcs, size_t poll_bits) {
+   const lock_guard_type<recursive_mutex_type> lock(m_mutex);
+
+#if defined(BOTAN_HAS_ENTROPY_SOURCE)
+   Entropy_Accumulator acc(poll_bits, [this](std::span<const uint8_t> in) { this->update(in); });
+   srcs._gather(acc);
+   return finish_reseed(acc.bits_collected());
+#else
+   BOTAN_UNUSED(srcs, poll_bits);
+   return finish_reseed(0);
+#endif
 }
 
 void Stateful_RNG::reseed_from_rng(RandomNumberGenerator& rng, size_t poll_bits) {
    const lock_guard_type<recursive_mutex_type> lock(m_mutex);
 
-   RandomNumberGenerator::reseed_from_rng(rng, poll_bits);
+   const auto seed = rng.random_vec(poll_bits / 8);
+   this->update(seed);
 
-   if(poll_bits >= security_level()) {
-      reset_reseed_counter();
-   }
+   // The caller designated this RNG as a seed source, so its output is credited in full
+   finish_reseed(8 * seed.size());
 }
 
 void Stateful_RNG::reset_reseed_counter() {
    // Lock is held whenever this function is called
+   m_fork_detector->rebaseline();
    m_reseed_counter = 1;
-   m_last_pid = OS::get_process_id();
+}
+
+bool Stateful_RNG::fork_detected() const {
+   // Lock is held whenever this function is called
+   return m_fork_detector->fork_detected();
 }
 
 void Stateful_RNG::reseed_check() {
    // Lock is held whenever this function is called
 
-   const uint32_t cur_pid = OS::get_process_id();
-
-   const bool fork_detected = (m_last_pid > 0) && (cur_pid != m_last_pid);
+   const bool fork_detected = this->fork_detected();
 
    if(is_seeded() == false || fork_detected || (m_reseed_interval > 0 && m_reseed_counter >= m_reseed_interval)) {
+      // The fork baselines are only updated by a successful reseed
       m_reseed_counter = 0;
-      m_last_pid = cur_pid;
 
       if(m_underlying_rng != nullptr) {
          reseed_from_rng(*m_underlying_rng, security_level());
@@ -45961,8 +50273,9 @@ class System_RNG_Impl final : public RandomNumberGenerator {
             m_writable = false;
          }
 
-         if(m_fd < 0)
+         if(m_fd < 0) {
             throw System_Error("System_RNG failed to open RNG device", errno);
+         }
       }
 
       System_RNG_Impl(const System_RNG_Impl& other) = delete;
@@ -45971,8 +50284,10 @@ class System_RNG_Impl final : public RandomNumberGenerator {
       System_RNG_Impl& operator=(System_RNG_Impl&& other) = delete;
 
       ~System_RNG_Impl() override {
-         ::close(m_fd);
-         m_fd = -1;
+         if(m_fd >= 0) {
+            ::close(m_fd);
+            m_fd = -1;
+         }
       }
 
       bool is_seeded() const override { return true; }
@@ -46002,12 +50317,14 @@ void System_RNG_Impl::fill_bytes_with_input(std::span<uint8_t> output, std::span
       ssize_t got = ::read(m_fd, buf, len);
 
       if(got < 0) {
-         if(errno == EINTR)
+         if(errno == EINTR) {
             continue;
+         }
          throw System_Error("System_RNG read failed", errno);
       }
-      if(got == 0)
+      if(got == 0) {
          throw System_Error("System_RNG EOF on device");  // ?!?
+      }
 
       buf += got;
       len -= got;
@@ -46024,8 +50341,9 @@ void System_RNG_Impl::maybe_write_entropy(std::span<const uint8_t> entropy_input
       ssize_t got = ::write(m_fd, input, len);
 
       if(got < 0) {
-         if(errno == EINTR)
+         if(errno == EINTR) {
             continue;
+         }
 
          /*
          * This is seen on OS X CI, despite the fact that the man page
@@ -46039,8 +50357,9 @@ void System_RNG_Impl::maybe_write_entropy(std::span<const uint8_t> entropy_input
          * In Linux EBADF or EPERM is returned if m_fd is not opened for
          * writing.
          */
-         if(errno == EPERM || errno == EBADF)
+         if(errno == EPERM || errno == EBADF) {
             return;
+         }
 
          // maybe just ignore any failure here and return?
          throw System_Error("System_RNG write failed", errno);
@@ -46071,6 +50390,102 @@ RandomNumberGenerator& system_rng() {
 
 namespace Botan {
 
+std::optional<TelephoneNumber> TelephoneNumber::from_string(std::string_view tn) {
+   // TelephoneNumber ::= IA5String (SIZE (1..15)) (FROM ("0123456789#*"))
+   if(tn.empty() || tn.size() > 15 || tn.find_first_not_of("0123456789#*") != std::string_view::npos) {
+      return std::nullopt;
+   }
+   return TelephoneNumber(std::string(tn));
+}
+
+bool TelephoneNumber::is_wildcard() const {
+   return m_number.find_first_of("*#") != std::string::npos;
+}
+
+std::optional<uint64_t> TelephoneNumber::numeric_value() const {
+   if(is_wildcard()) {
+      return std::nullopt;
+   }
+   uint64_t value = 0;
+   for(const char c : m_number) {
+      value = (value * 10) + static_cast<uint64_t>(c - '0');
+   }
+   return value;
+}
+
+/*
+* RFC 8226 Section 9:
+* "The count field is only applicable to start fields whose values do not
+*  include "*" or "#" (i.e., a TelephoneNumber that does not include "*" or
+*  "#").  count MUST NOT make the number increase in length (i.e., a
+*  TelephoneNumberRange with TelephoneNumber=10 and count=91 is invalid);
+*  formally, given the inputs count and TelephoneNumber of length D,
+*  TelephoneNumber + count MUST be less than 10^D."
+*
+* The formal statement is off by one relative to its own example, so this
+* checks that the last number in the range (start + count - 1) has D digits.
+*/
+std::optional<TelephoneNumberRange> TelephoneNumberRange::from(const TelephoneNumber& start, uint64_t count) {
+   const auto pow10 = [](size_t n) -> uint64_t {
+      // Always in range since the input length is at most 15
+      uint64_t v = 1;
+      for(size_t i = 0; i != n; ++i) {
+         v *= 10;
+      }
+      return v;
+   };
+
+   const auto first = start.numeric_value();
+   if(!first.has_value() || count <= 1) {
+      return std::nullopt;
+   }
+   if(count > pow10(start.length()) - *first) {
+      return std::nullopt;
+   }
+   return TelephoneNumberRange(start, count);
+}
+
+TelephoneNumber TelephoneNumberRange::last() const {
+   uint64_t value = m_start.numeric_value().value() + m_count - 1;
+   std::string digits(m_start.length(), '0');
+   for(size_t i = digits.size(); i > 0; --i) {
+      digits[i - 1] = static_cast<char>('0' + (value % 10));
+      value /= 10;
+   }
+   auto tn = TelephoneNumber::from_string(digits);
+   BOTAN_ASSERT_NOMSG(tn.has_value());
+   return *tn;
+}
+
+bool TelephoneNumberRange::contains(const TelephoneNumber& tn) const {
+   const auto value = tn.numeric_value();
+   if(!value.has_value() || tn.length() != m_start.length()) {
+      return false;
+   }
+   const uint64_t first = m_start.numeric_value().value();
+   return *value >= first && (*value - first) < m_count;
+}
+
+bool TelephoneNumberRange::contains(const TelephoneNumberRange& other) const {
+   if(other.m_start.length() != m_start.length()) {
+      return false;
+   }
+   const uint64_t first = m_start.numeric_value().value();
+   const uint64_t other_first = other.m_start.numeric_value().value();
+   return other_first >= first && (other_first - first) + other.m_count <= m_count;
+}
+
+}  // namespace Botan
+/*
+* (C) 2026 Jack Lloyd
+*
+* Botan is released under the Simplified BSD License (see license.txt)
+*/
+
+
+
+namespace Botan {
+
 namespace {
 
 std::optional<uint16_t> parse_port(std::string_view s) {
@@ -46085,7 +50500,7 @@ std::optional<uint16_t> parse_port(std::string_view s) {
 }
 
 bool is_valid_percent_escape(char c1, char c2) {
-   auto is_hex_digit = [](char c) {
+   const auto is_hex_digit = [](char c) {
       return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
    };
 
@@ -46438,6 +50853,323 @@ std::vector<URI> URI::filter_scheme(std::string_view scheme, std::span<const URI
 
 }  // namespace Botan
 /*
+* Algorithm Specification Parsing and Matching
+* (C) 2008,2015,2026 Jack Lloyd
+*
+* Botan is released under the Simplified BSD License (see license.txt)
+*/
+
+
+
+namespace Botan {
+
+namespace {
+
+constexpr size_t MaxNestingDepth = 16;
+
+bool is_spec_separator(char c, bool slash_separates) {
+   return c == '(' || c == ')' || c == ',' || (slash_separates && c == '/');
+}
+
+}  // namespace
+
+//static
+AlgorithmSpec AlgorithmSpec::parse_name(std::string_view text, size_t& pos, size_t depth, bool mode_syntax) {
+   if(depth > MaxNestingDepth) {
+      throw Invalid_Algorithm_Name(text);
+   }
+
+   // The '/' separator is only significant at the top level of a cipher mode
+   const bool slash_separates = mode_syntax && (depth == 0);
+   const size_t start = pos;
+
+   while(pos < text.size() && !is_spec_separator(text[pos], slash_separates)) {
+      ++pos;
+   }
+
+   AlgorithmSpec node;
+   node.m_head = std::string(text.substr(start, pos - start));
+
+   if(node.m_head.empty()) {
+      throw Invalid_Algorithm_Name(text);
+   }
+
+   if(pos < text.size() && text[pos] == '(') {
+      do {       // NOLINT(*-avoid-do-while)
+         ++pos;  // skip the '(' or ','
+         node.m_args.push_back(parse_name(text, pos, depth + 1, mode_syntax));
+      } while(pos < text.size() && text[pos] == ',');
+
+      if(pos >= text.size() || text[pos] != ')') {
+         throw Invalid_Algorithm_Name(text);
+      }
+      ++pos;
+   }
+
+   node.m_text = std::string(text.substr(start, pos - start));
+   return node;
+}
+
+AlgorithmSpec::AlgorithmSpec(std::string_view spec, Syntax syntax) {
+   if(spec.empty()) {
+      throw Invalid_Algorithm_Name(spec);
+   }
+
+   const bool mode_syntax = (syntax == Syntax::CipherMode);
+
+   // Fast path for a bare name such as "SHA-256", which is the common case
+   if(spec.find_first_of(mode_syntax ? "(),/" : "(),") == std::string_view::npos) {
+      m_text = std::string(spec);
+      m_head = std::string(spec);
+      return;
+   }
+
+   size_t pos = 0;
+   std::vector<AlgorithmSpec> parts;
+   parts.push_back(parse_name(spec, pos, 0, mode_syntax));
+
+   while(mode_syntax && pos < spec.size() && spec[pos] == '/') {
+      ++pos;
+      parts.push_back(parse_name(spec, pos, 0, mode_syntax));
+   }
+
+   if(pos != spec.size()) {
+      throw Invalid_Algorithm_Name(spec);
+   }
+
+   if(parts.size() == 1) {
+      m_head = std::move(parts[0].m_head);
+      m_args = std::move(parts[0].m_args);
+   } else {
+      // Cipher/Mode(args)/Pad becomes Mode(Cipher,args,Pad)
+      AlgorithmSpec& mode = parts[1];
+      m_head = std::move(mode.m_head);
+      m_args.push_back(std::move(parts[0]));
+      for(auto& mode_arg : mode.m_args) {
+         m_args.push_back(std::move(mode_arg));
+      }
+      for(size_t i = 2; i < parts.size(); ++i) {
+         m_args.push_back(std::move(parts[i]));
+      }
+   }
+
+   m_text = std::string(spec);
+}
+
+const AlgorithmSpec& AlgorithmSpec::arg(size_t i) const {
+   if(i >= m_args.size()) {
+      throw Invalid_Argument(fmt("AlgorithmSpec::arg {} out of range for '{}'", i, m_text));
+   }
+   return m_args[i];
+}
+
+std::string AlgorithmSpec::text_with_head(std::string_view head) const {
+   std::string text(head);
+   if(!m_args.empty()) {
+      text += '(';
+      for(size_t i = 0; i != m_args.size(); ++i) {
+         if(i > 0) {
+            text += ',';
+         }
+         text += m_args[i].m_text;
+      }
+      text += ')';
+   }
+   return text;
+}
+
+std::optional<AlgorithmMatch> AlgorithmSpec::match(const AlgorithmPattern& pattern) const& {
+   // Factories try many patterns in turn, so reject on the head before
+   // setting up the (fairly large) match object
+   if(!pattern.any_head()) {
+      bool head_matches = false;
+      for(const auto alt : pattern.head_alternatives()) {
+         if(alt == m_head) {
+            head_matches = true;
+            break;
+         }
+      }
+      if(!head_matches) {
+         return std::nullopt;
+      }
+   }
+
+   AlgorithmMatch m(pattern, *this);
+
+   size_t idx = 0;
+   if(!match_args(pattern.elements(), idx, 0, m)) {
+      return std::nullopt;
+   }
+
+   return m;
+}
+
+bool AlgorithmSpec::match_args(std::span<const AlgorithmPattern::Element> elems,
+                               size_t& idx,
+                               uint8_t depth,
+                               AlgorithmMatch& m) const {
+   using Type = AlgorithmPattern::Type;
+
+   size_t arg_idx = 0;
+
+   while(idx < elems.size() && elems[idx].depth == depth) {
+      const auto& e = elems[idx];
+      ++idx;
+
+      if(arg_idx >= m_args.size()) {
+         // No argument was provided for this element
+         if(!e.optional) {
+            return false;
+         }
+
+         if(e.placeholder && e.has_default) {
+            auto& b = m.declared(e.text);
+            b.bound = true;
+            b.text = e.default_value;
+            if(e.type == Type::Int) {
+               // The pattern parser already checked this is a canonical decimal
+               const auto v = parse_sz(e.default_value, true);
+               BOTAN_ASSERT_NOMSG(v.has_value());
+               b.integer = *v;
+            }
+         }
+
+         continue;
+      }
+
+      const AlgorithmSpec& arg = m_args[arg_idx];
+
+      if(e.variadic) {
+         auto& b = m.declared(e.text);
+         b.bound = true;
+         b.rest = std::span(m_args).subspan(arg_idx);
+         arg_idx = m_args.size();
+         continue;
+      }
+
+      if(e.placeholder) {
+         auto& b = m.declared(e.text);
+
+         if(e.type == Type::Int) {
+            if(!arg.m_args.empty()) {
+               return false;
+            }
+            const auto v = parse_sz(arg.m_text, true);
+            if(!v) {
+               return false;
+            }
+            b.integer = *v;
+         }
+
+         b.bound = true;
+         b.text = arg.m_text;
+         b.node = &arg;
+      } else if(e.optional) {
+         // An optional literal which is not present is skipped without consuming the argument
+         if(arg.m_head != e.text || !arg.m_args.empty()) {
+            continue;
+         }
+      } else {
+         if(arg.m_head != e.text) {
+            return false;
+         }
+
+         if(idx < elems.size() && elems[idx].depth == depth + 1) {
+            if(!arg.match_args(elems, idx, depth + 1, m)) {
+               return false;
+            }
+         } else if(!arg.m_args.empty()) {
+            return false;
+         }
+      }
+
+      ++arg_idx;
+   }
+
+   return arg_idx == m_args.size();
+}
+
+AlgorithmMatch::AlgorithmMatch(const AlgorithmPattern& pattern, const AlgorithmSpec& spec) :
+      m_pattern(pattern.to_string()), m_head(spec.head()) {
+   for(const auto& e : pattern.elements()) {
+      if(e.placeholder) {
+         Binding b;
+         b.var = e.text;
+         b.type = e.type;
+         b.variadic = e.variadic;
+         m_bindings[m_binding_count++] = b;
+      }
+   }
+}
+
+AlgorithmMatch::Binding& AlgorithmMatch::declared(std::string_view var) {
+   for(size_t i = 0; i != m_binding_count; ++i) {
+      if(m_bindings[i].var == var) {
+         return m_bindings[i];
+      }
+   }
+   throw Internal_Error(fmt("AlgorithmMatch: no variable '{}' in pattern '{}'", var, m_pattern));
+}
+
+const AlgorithmMatch::Binding& AlgorithmMatch::bound(std::string_view var, const char* accessor) const {
+   for(size_t i = 0; i != m_binding_count; ++i) {
+      if(m_bindings[i].var == var) {
+         if(!m_bindings[i].bound) {
+            throw Internal_Error(
+               fmt("AlgorithmMatch::{}: variable '{}' in pattern '{}' was not bound; check has() first",
+                   accessor,
+                   var,
+                   m_pattern));
+         }
+         return m_bindings[i];
+      }
+   }
+   throw Internal_Error(fmt("AlgorithmMatch::{}: no variable '{}' in pattern '{}'", accessor, var, m_pattern));
+}
+
+bool AlgorithmMatch::has(std::string_view var) const {
+   for(size_t i = 0; i != m_binding_count; ++i) {
+      if(m_bindings[i].var == var) {
+         return m_bindings[i].bound;
+      }
+   }
+   throw Internal_Error(fmt("AlgorithmMatch::has: no variable '{}' in pattern '{}'", var, m_pattern));
+}
+
+std::string_view AlgorithmMatch::str(std::string_view var) const {
+   const auto& b = bound(var, "str");
+   if(b.variadic) {
+      throw Internal_Error(fmt("AlgorithmMatch::str: variable '{}' in pattern '{}' is variadic", var, m_pattern));
+   }
+   return b.text;
+}
+
+size_t AlgorithmMatch::integer(std::string_view var) const {
+   const auto& b = bound(var, "integer");
+   if(b.type != AlgorithmPattern::Type::Int) {
+      throw Internal_Error(fmt("AlgorithmMatch::integer: variable '{}' in pattern '{}' is not an int", var, m_pattern));
+   }
+   return b.integer;
+}
+
+const AlgorithmSpec& AlgorithmMatch::name(std::string_view var) const {
+   const auto& b = bound(var, "name");
+   if(b.type != AlgorithmPattern::Type::Name || b.variadic || b.node == nullptr) {
+      throw Internal_Error(fmt("AlgorithmMatch::name: variable '{}' in pattern '{}' is not a name", var, m_pattern));
+   }
+   return *b.node;
+}
+
+std::span<const AlgorithmSpec> AlgorithmMatch::rest(std::string_view var) const {
+   const auto& b = bound(var, "rest");
+   if(!b.variadic) {
+      throw Internal_Error(fmt("AlgorithmMatch::rest: variable '{}' in pattern '{}' is not variadic", var, m_pattern));
+   }
+   return b.rest;
+}
+
+}  // namespace Botan
+/*
 * (C) 2017,2023 Jack Lloyd
 *
 * Botan is released under the Simplified BSD License (see license.txt)
@@ -46755,7 +51487,7 @@ void append_utf8_for(std::string& s, uint32_t c) {
 }  // namespace
 
 uint32_t next_utf8_codepoint(std::string_view utf8, size_t& pos) {
-   auto read_continuation = [&]() -> uint32_t {
+   const auto read_continuation = [&]() -> uint32_t {
       if(pos >= utf8.size()) {
          throw Decoding_Error("Invalid UTF-8 sequence");
       }
@@ -46991,10 +51723,9 @@ CT::Option<size_t> CT::copy_output(CT::Choice accept,
    /*
    * We do not poison the input here because if we did we would have
    * to unpoison it at exit. We assume instead that callers have
-   * already poisoned the input and will unpoison it at their own
-   * time.
+   * already poisoned the input and will unpoison it, and the outputs,
+   * at their own time.
    */
-   CT::poison(offset);
 
    /**
    * Zeroize the entire output buffer to get started
@@ -47045,8 +51776,6 @@ CT::Option<size_t> CT::copy_output(CT::Choice accept,
    // This will always be zero if the input was invalid
    const size_t output_bytes = input.size() - offset;
 
-   CT::unpoison_all(output, output_bytes);
-
    return CT::Option<size_t>(output_bytes, accept);
 }
 
@@ -47058,23 +51787,6 @@ size_t CT::count_leading_zero_bytes(std::span<const uint8_t> input) {
       leading_zeros += only_zeros.if_set_return(1);
    }
    return leading_zeros;
-}
-
-secure_vector<uint8_t> CT::strip_leading_zeros(std::span<const uint8_t> input) {
-   const size_t leading_zeros = CT::count_leading_zero_bytes(input);
-
-   secure_vector<uint8_t> output(input.size());
-
-   const auto written = CT::copy_output(CT::Choice::yes(), output, input, leading_zeros);
-
-   /*
-   This is potentially not const time, depending on how std::vector is
-   implemented. But since we are always reducing length, it should
-   just amount to setting the member var holding the length.
-   */
-   output.resize(written.value_or(0));
-
-   return output;
 }
 
 }  // namespace Botan
@@ -47689,7 +52401,6 @@ void secure_zeroize_buffer(void* ptr, size_t n) {
 */
 
 
-#include <concepts>
 
 namespace Botan {
 
@@ -47754,63 +52465,6 @@ uint32_t to_u32bit(std::string_view input) {
    } else {
       throw Invalid_Argument(fmt("Failed to parse input '{}' as a 32-bit integer", input));
    }
-}
-
-/*
-* Parse a SCAN-style algorithm name
-*/
-std::vector<std::string> parse_algorithm_name(std::string_view scan_name) {
-   if(scan_name.find('(') == std::string::npos && scan_name.find(')') == std::string::npos) {
-      return {std::string(scan_name)};
-   }
-
-   std::string name(scan_name);
-   std::string substring;
-   std::vector<std::string> elems;
-   size_t level = 0;
-
-   elems.push_back(name.substr(0, name.find('(')));
-   name = name.substr(name.find('('));
-
-   for(auto i = name.begin(); i != name.end(); ++i) {
-      const char c = *i;
-
-      if(c == '(') {
-         ++level;
-      }
-      if(c == ')') {
-         if(level == 1 && i == name.end() - 1) {
-            if(elems.size() == 1) {
-               elems.push_back(substring.substr(1));
-            } else {
-               elems.push_back(substring);
-            }
-            return elems;
-         }
-
-         if(level == 0 || (level == 1 && i != name.end() - 1)) {
-            throw Invalid_Algorithm_Name(scan_name);
-         }
-         --level;
-      }
-
-      if(c == ',' && level == 1) {
-         if(elems.size() == 1) {
-            elems.push_back(substring.substr(1));
-         } else {
-            elems.push_back(substring);
-         }
-         substring.clear();
-      } else {
-         substring += c;
-      }
-   }
-
-   if(!substring.empty()) {
-      throw Invalid_Algorithm_Name(scan_name);
-   }
-
-   return elems;
 }
 
 std::vector<std::string> split_on(std::string_view str, char delim) {
@@ -47925,19 +52579,16 @@ namespace Botan {
 namespace {
 
 std::string clean_ws(std::string_view s) {
-   const char* ws = " \t\n";
-   auto start = s.find_first_not_of(ws);
-   auto end = s.find_last_not_of(ws);
+   // Includes \r so that files with CRLF line endings can be read
+   const char* ws = " \t\r\n";
+   const auto start = s.find_first_not_of(ws);
+   const auto end = s.find_last_not_of(ws);
 
    if(start == std::string::npos) {
       return "";
    }
 
-   if(end == std::string::npos) {
-      return std::string(s.substr(start, end));
-   } else {
-      return std::string(s.substr(start, start + end + 1));
-   }
+   return std::string(s.substr(start, end - start + 1));
 }
 
 }  // namespace
@@ -47963,7 +52614,7 @@ std::map<std::string, std::string> read_cfg(std::istream& is) {
          continue;
       }
 
-      auto eq = s.find('=');
+      const auto eq = s.find('=');
 
       if(eq == std::string::npos || eq == 0 || eq == s.size() - 1) {
          throw Decoding_Error("Bad read_cfg input '" + s + "' on line " + std::to_string(line));
@@ -47995,10 +52646,9 @@ std::map<std::string, std::string> read_kv(std::string_view kv) {
       return m;
    }
 
-   std::vector<std::string> parts;
-
    try {
-      parts = split_on(kv, ',');
+      // Validate input format before manual parsing
+      [[maybe_unused]] const auto _ = split_on(kv, ',');
    } catch(std::exception&) {
       throw Invalid_Argument("Bad KV spec");
    }
@@ -48034,10 +52684,7 @@ std::map<std::string, std::string> read_kv(std::string_view kv) {
          } else {
             cur_val += c;
          }
-
-         if(escaped) {
-            escaped = false;
-         }
+         escaped = false;
       }
    }
 
@@ -48053,168 +52700,6 @@ std::map<std::string, std::string> read_kv(std::string_view kv) {
    }
 
    return m;
-}
-
-}  // namespace Botan
-/*
-* SCAN Name Abstraction
-* (C) 2008-2009,2015 Jack Lloyd
-*
-* Botan is released under the Simplified BSD License (see license.txt)
-*/
-
-
-
-namespace Botan {
-
-namespace {
-
-std::string make_arg(const std::vector<std::pair<size_t, std::string>>& name, size_t start) {
-   std::string output = name[start].second;
-   size_t level = name[start].first;
-
-   size_t paren_depth = 0;
-
-   for(size_t i = start + 1; i != name.size(); ++i) {
-      if(name[i].first <= name[start].first) {
-         break;
-      }
-
-      if(name[i].first > level) {
-         for(size_t j = level; j < name[i].first; j++) {
-            output += "(";
-            ++paren_depth;
-         }
-         output += name[i].second;
-      } else if(name[i].first < level) {
-         for(size_t j = name[i].first; j < level; j++) {
-            output += ")";
-            BOTAN_ASSERT_NOMSG(paren_depth != 0);
-            --paren_depth;
-         }
-         output += "," + name[i].second;
-      } else {
-         if(output[output.size() - 1] != '(') {
-            output += ",";
-         }
-         output += name[i].second;
-      }
-
-      level = name[i].first;
-   }
-
-   for(size_t i = 0; i != paren_depth; ++i) {
-      output += ")";
-   }
-
-   return output;
-}
-
-}  // namespace
-
-SCAN_Name::SCAN_Name(std::string_view algo_spec) : m_orig_algo_spec(algo_spec) {
-   if(algo_spec.empty()) {
-      throw Invalid_Argument("Expected algorithm name, got empty string");
-   }
-
-   // Fast path for a bare name with no arguments or modes (eg "SHA-256"),
-   // which is the common case. Equivalent to the general parse below, which
-   // for such input produces a single token and no args/modes.
-   if(algo_spec.find_first_of("(),/") == std::string_view::npos) {
-      m_alg_name = std::string(algo_spec);
-      return;
-   }
-
-   std::vector<std::pair<size_t, std::string>> name;
-   size_t level = 0;
-   std::pair<size_t, std::string> accum = std::make_pair(level, "");
-
-   bool expect_token = true;
-
-   for(const char c : algo_spec) {
-      if(c == '/' || c == ',' || c == '(' || c == ')') {
-         if(c == '(') {
-            ++level;
-         } else if(c == ')') {
-            if(level == 0) {
-               throw Invalid_Algorithm_Name(m_orig_algo_spec);
-            }
-            --level;
-         }
-
-         if(c == '/' && level > 0) {
-            accum.second.push_back(c);
-            expect_token = false;
-         } else {
-            if(expect_token) {
-               throw Invalid_Algorithm_Name(m_orig_algo_spec);
-            }
-            if(!accum.second.empty()) {
-               name.push_back(accum);
-            }
-            accum = std::make_pair(level, "");
-            expect_token = (c != ')');
-         }
-      } else {
-         accum.second.push_back(c);
-         expect_token = false;
-      }
-   }
-
-   if(!accum.second.empty()) {
-      name.push_back(accum);
-   }
-
-   if(level != 0) {
-      throw Invalid_Algorithm_Name(m_orig_algo_spec);
-   }
-
-   if(expect_token) {
-      // A trailing separator with no following token, eg "Foo/" or "Foo,"
-      throw Invalid_Algorithm_Name(m_orig_algo_spec);
-   }
-
-   if(name.empty()) {
-      throw Invalid_Algorithm_Name(m_orig_algo_spec);
-   }
-
-   m_alg_name = name[0].second;
-
-   bool in_modes = false;
-
-   for(size_t i = 1; i != name.size(); ++i) {
-      if(name[i].first == 0) {
-         m_mode_info.push_back(make_arg(name, i));
-         in_modes = true;
-      } else if(name[i].first == 1 && !in_modes) {
-         m_args.push_back(make_arg(name, i));
-      }
-   }
-}
-
-std::string SCAN_Name::arg(size_t i) const {
-   if(i >= arg_count()) {
-      throw Invalid_Argument("SCAN_Name::arg " + std::to_string(i) + " out of range for '" + to_string() + "'");
-   }
-   return m_args[i];
-}
-
-std::string SCAN_Name::arg(size_t i, std::string_view def_value) const {
-   if(i >= arg_count()) {
-      return std::string(def_value);
-   }
-   return m_args[i];
-}
-
-size_t SCAN_Name::arg_as_integer(size_t i, size_t def_value) const {
-   if(i >= arg_count()) {
-      return def_value;
-   }
-   return to_u32bit(m_args[i]);
-}
-
-size_t SCAN_Name::arg_as_integer(size_t i) const {
-   return to_u32bit(arg(i));
 }
 
 }  // namespace Botan
@@ -48726,7 +53211,9 @@ std::string AlternativeName::get_first_attribute(std::string_view type) const {
 }
 
 std::vector<std::string> AlternativeName::get_attribute(std::string_view attr) const {
-   auto set_to_vector = [](const std::set<std::string>& s) -> std::vector<std::string> { return {s.begin(), s.end()}; };
+   const auto set_to_vector = [](const std::set<std::string>& s) -> std::vector<std::string> {
+      return {s.begin(), s.end()};
+   };
 
    if(attr == "DNS") {
       return set_to_vector(this->dns());
@@ -48873,6 +53360,8 @@ const char* to_string(Certificate_Status_Code code) {
          return "IP Address Blocks extension invalid";
       case Certificate_Status_Code::AS_BLOCKS_ERROR:
          return "AS Number Blocks extension invalid";
+      case Certificate_Status_Code::TN_AUTH_LIST_ERROR:
+         return "TN Authorization List not encompassed by a CA in the path";
       case Certificate_Status_Code::NO_REV_AVAIL_INVALID_USE:
          return "noRevAvail extension used in an invalid manner";
       case Certificate_Status_Code::INVALID_OCSP_NOCHECK:
@@ -49362,7 +53851,7 @@ std::string Key_Constraints::to_string() const {
 
    std::vector<std::string> str;
 
-   auto usage_set = [value = m_value](const Key_Constraints::Bits usage) { return ((value & usage) == usage); };
+   const auto usage_set = [value = m_value](const Key_Constraints::Bits usage) { return ((value & usage) == usage); };
 
    if(usage_set(Key_Constraints::DigitalSignature)) {
       str.push_back("digital_signature");
@@ -49849,7 +54338,7 @@ void GeneralName::encode_into(DER_Encoder& to) const {
         iPAddress                       [7]     OCTET STRING,
         registeredID                    [8]     OBJECT IDENTIFIER }
    */
-   auto emit_ia5_implicit = [&](uint32_t tag, std::string_view value) {
+   const auto emit_ia5_implicit = [&](uint32_t tag, std::string_view value) {
       const ASN1_String str(value, ASN1_Type::Ia5String);
       to.add_object(ASN1_Type(tag), ASN1_Class::ContextSpecific, str.value());
    };
@@ -50326,7 +54815,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
       }
    }
 
-   auto is_permitted_dn = [&](const X509_DN& dn) {
+   const auto is_permitted_dn = [&](const X509_DN& dn) {
       // If no restrictions, then immediate accept
       if(!m_permitted_name_types.contains(GeneralName::NameType::DN)) {
          return true;
@@ -50342,7 +54831,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
       return false;
    };
 
-   auto is_permitted_dns_name = [&](const DNSName& name) {
+   const auto is_permitted_dns_name = [&](const DNSName& name) {
       // If no restrictions, then immediate accept
       if(!m_permitted_name_types.contains(GeneralName::NameType::DNS)) {
          return true;
@@ -50368,7 +54857,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
    const bool ip_form_restricted = m_permitted_name_types.contains(GeneralName::NameType::IPv4) ||
                                    m_permitted_name_types.contains(GeneralName::NameType::IPv6);
 
-   auto is_permitted_ipv4 = [&](const IPv4Address& ipv4) {
+   const auto is_permitted_ipv4 = [&](const IPv4Address& ipv4) {
       if(!ip_form_restricted) {
          return true;
       }
@@ -50387,7 +54876,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
       return false;
    };
 
-   auto is_permitted_ipv6 = [&](const IPv6Address& ipv6) {
+   const auto is_permitted_ipv6 = [&](const IPv6Address& ipv6) {
       if(!ip_form_restricted) {
          return true;
       }
@@ -50402,7 +54891,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
       return false;
    };
 
-   auto is_permitted_uri = [&](const URI& uri) {
+   const auto is_permitted_uri = [&](const URI& uri) {
       // If no URI restrictions, accept.
       if(!m_permitted_name_types.contains(GeneralName::NameType::URI)) {
          return true;
@@ -50433,7 +54922,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
       return false;
    };
 
-   auto is_permitted_email = [&](const EmailAddress& addr) {
+   const auto is_permitted_email = [&](const EmailAddress& addr) {
       // If no email restrictions, accept.
       if(!m_permitted_name_types.contains(GeneralName::NameType::RFC822)) {
          return true;
@@ -50450,7 +54939,7 @@ bool NameConstraints::is_permitted(const X509_Certificate& cert, bool reject_unk
    // SAN entries (id-on-SmtpUTF8Mailbox otherNames). When rfc822Name
    // constraints are in effect, every SmtpUTF8Mailbox SAN must match
    // at least one permitted entry.
-   auto is_permitted_smtp_utf8 = [&](const SmtpUtf8Mailbox& mailbox) {
+   const auto is_permitted_smtp_utf8 = [&](const SmtpUtf8Mailbox& mailbox) {
       if(!m_permitted_name_types.contains(GeneralName::NameType::RFC822)) {
          return true;
       }
@@ -50585,7 +55074,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       }
    }
 
-   auto is_excluded_dn = [&](const X509_DN& dn) {
+   const auto is_excluded_dn = [&](const X509_DN& dn) {
       // If no restrictions, then immediate accept
       if(!m_excluded_name_types.contains(GeneralName::NameType::DN)) {
          return false;
@@ -50601,7 +55090,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       return false;
    };
 
-   auto is_excluded_dns_name = [&](const DNSName& name) {
+   const auto is_excluded_dns_name = [&](const DNSName& name) {
       // If no restrictions, then immediate accept
       if(!m_excluded_name_types.contains(GeneralName::NameType::DNS)) {
          return false;
@@ -50633,7 +55122,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       return false;
    };
 
-   auto is_excluded_ipv4 = [&](const IPv4Address& ipv4) {
+   const auto is_excluded_ipv4 = [&](const IPv4Address& ipv4) {
       if(m_excluded_name_types.contains(GeneralName::NameType::IPv4)) {
          for(const auto& c : m_excluded_subtrees) {
             if(c.base().matches_ipv4(ipv4)) {
@@ -50646,7 +55135,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       return false;
    };
 
-   auto is_excluded_ipv6 = [&](const IPv6Address& ipv6) {
+   const auto is_excluded_ipv6 = [&](const IPv6Address& ipv6) {
       if(m_excluded_name_types.contains(GeneralName::NameType::IPv6)) {
          for(const auto& c : m_excluded_subtrees) {
             if(c.base().matches_ipv6(ipv6)) {
@@ -50671,7 +55160,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       return false;
    };
 
-   auto is_excluded_uri = [&](const URI& uri) {
+   const auto is_excluded_uri = [&](const URI& uri) {
       if(!m_excluded_name_types.contains(GeneralName::NameType::URI)) {
          return false;
       }
@@ -50730,7 +55219,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
       return at != std::string::npos && san_domain.to_string() == constraint.substr(at + 1);
    };
 
-   auto is_excluded_email = [&](const EmailAddress& addr) {
+   const auto is_excluded_email = [&](const EmailAddress& addr) {
       if(m_excluded_name_types.contains(GeneralName::NameType::RFC822)) {
          for(const auto& c : m_excluded_subtrees) {
             if(c.base().matches_email(addr)) {
@@ -50748,7 +55237,7 @@ bool NameConstraints::is_excluded(const X509_Certificate& cert, bool reject_unkn
 
    // RFC 9598 Section 6: rfc822Name name constraints also apply to
    // SmtpUTF8Mailbox SAN entries. See is_permitted_smtp_utf8.
-   auto is_excluded_smtp_utf8 = [&](const SmtpUtf8Mailbox& mailbox) {
+   const auto is_excluded_smtp_utf8 = [&](const SmtpUtf8Mailbox& mailbox) {
       if(m_excluded_name_types.contains(GeneralName::NameType::RFC822)) {
          for(const auto& c : m_excluded_subtrees) {
             if(c.base().matches_email(mailbox)) {
@@ -51539,10 +56028,10 @@ Response online_check(const X509_Certificate& issuer,
                       std::chrono::milliseconds timeout) {
    const OCSP::Request req(issuer, subject_serial);
 
-   auto http = HTTP::POST_sync(ocsp_responder,
-                               "application/ocsp-request",
-                               req.BER_encode(),
-                               HTTP::RequestLimits().set_timeout(timeout).set_max_body_size(64 * 1024));
+   const auto http = HTTP::POST_sync(ocsp_responder,
+                                     "application/ocsp-request",
+                                     req.BER_encode(),
+                                     HTTP::RequestLimits().set_timeout(timeout).set_max_body_size(64 * 1024));
 
    http.throw_unless_ok();
 
@@ -51739,7 +56228,7 @@ void PKCS10_Request::force_decode() {
 
    m_data = decode_pkcs10(signed_body());
 
-   auto key = this->subject_public_key();
+   const auto key = this->subject_public_key();
    if(!this->check_signature(*key)) {
       throw Decoding_Error("PKCS #10 request: Bad signature detected");
    }
@@ -51923,7 +56412,7 @@ Extensions X509_CA::choose_extensions(const PKCS10_Request& req,
 Extensions X509_CA::choose_extensions(const PKCS10_Request& req, const X509_Certificate& ca_cert) {
    const auto constraints = req.is_CA() ? Key_Constraints::ca_constraints() : req.constraints();
 
-   auto key = req.subject_public_key();
+   const auto key = req.subject_public_key();
    if(!constraints.compatible_with(*key)) {
       throw Invalid_Argument("The requested key constraints are incompatible with the algorithm");
    }
@@ -51952,7 +56441,7 @@ X509_Certificate X509_CA::sign_request(const PKCS10_Request& req,
                                        const BigInt& serial_number,
                                        const X509_Time& not_before,
                                        const X509_Time& not_after) const {
-   auto extensions = choose_extensions(req, m_ca_cert);
+   const auto extensions = choose_extensions(req, m_ca_cert);
 
    return make_cert(*m_signer,
                     rng,
@@ -51973,7 +56462,7 @@ X509_Certificate X509_CA::sign_request(const PKCS10_Request& req,
                                        RandomNumberGenerator& rng,
                                        const X509_Time& not_before,
                                        const X509_Time& not_after) const {
-   auto extensions = choose_extensions(req, m_ca_cert);
+   const auto extensions = choose_extensions(req, m_ca_cert);
 
    return make_cert(*m_signer,
                     rng,
@@ -52095,7 +56584,7 @@ X509_CRL X509_CA::make_crl(const std::vector<CRL_Entry>& revoked,
                            std::chrono::seconds next_update) const {
    const size_t X509_CRL_VERSION = 2;
 
-   auto expire_time = issue_time + next_update;
+   const auto expire_time = issue_time + next_update;
 
    Extensions extensions;
    extensions.add(std::make_unique<Cert_Extension::Authority_Key_ID>(m_ca_cert.subject_key_id()));
@@ -52155,7 +56644,7 @@ X509_Certificate X509_Certificate_Cache::find_or_insert(std::span<const uint8_t>
    // Check for a cache hit
    {
       const lock_guard_type<mutex_type> lock(m_mutex);
-      if(auto it = m_cache.find(hash); it != m_cache.end()) {
+      if(const auto it = m_cache.find(hash); it != m_cache.end()) {
          return it->second;
       }
    }
@@ -52167,19 +56656,28 @@ X509_Certificate X509_Certificate_Cache::find_or_insert(std::span<const uint8_t>
    const lock_guard_type<mutex_type> lock(m_mutex);
 
    // Check for a cache hit (possibly racing with another thread)
-   if(auto it = m_cache.find(hash); it != m_cache.end()) {
+   if(const auto it = m_cache.find(hash); it != m_cache.end()) {
       return it->second;
    }
 
    // Evict if required
    //
-   // Effectively this is just a random drop, might make sense to add LRU here
-   while(m_cache.size() >= m_max_entries) {
-      m_cache.erase(m_cache.begin());
+   // Drop a pseudo-random entry, chosen by the hash of the new one. Erasing
+   // begin() is not a random drop: the standard library implementations
+   // insert a node whose bucket was empty at the front of the list, so that
+   // would often evict the entry inserted immediately before, and two
+   // certificates that are looked up alternately could evict each other on
+   // every lookup.
+   //
+   // Might make sense to add LRU here
+   if(m_cache.size() >= m_max_entries) {
+      auto victim = m_cache.begin();
+      std::advance(victim, hash.hash() % m_cache.size());
+      m_cache.erase(victim);
    }
 
    // Add the newly deserialized cert to the cache
-   auto it = m_cache.emplace(hash, std::move(cert)).first;
+   const auto it = m_cache.emplace(hash, std::move(cert)).first;
    return it->second;
 }
 
@@ -52528,7 +57026,7 @@ namespace {
 * distribution point (RFC 5280 4.2.1.13 and 5.2.5) so they are ignored here.
 */
 bool dp_names_overlap(const AlternativeName& a, const AlternativeName& b) {
-   auto has_common = [](const auto& s1, const auto& s2) {
+   const auto has_common = [](const auto& s1, const auto& s2) {
       return std::ranges::any_of(s1, [&](const auto& e) { return s2.contains(e); });
    };
 
@@ -52810,6 +57308,54 @@ class X500_Char_Iterator final {
       size_t m_pos;
 };
 
+/*
+* Canonical form of an RDN's AVAs: each value is X.500-canonicalized
+* (case-fold and whitespace collapse) and the resulting (OID, value)
+* pairs are sorted, so an RDN's SET semantics reduce to vector equality.
+*/
+std::vector<std::pair<OID, std::string>> canonicalize_rdn(const std::vector<std::pair<OID, ASN1_String>>& rdn) {
+   std::vector<std::pair<OID, std::string>> result;
+   result.reserve(rdn.size());
+   for(const auto& ava : rdn) {
+      result.emplace_back(ava.first, X500_Char_Iterator::canonicalize(ava.second.value()));
+   }
+   if(result.size() != 1) {
+      std::sort(result.begin(), result.end());
+   }
+   return result;
+}
+
+/*
+* The canonical encoding of a DN is the concatenation of the encodings of
+* each RDN, so appending an RDN to a DN only requires appending its encoding.
+*/
+void append_canonical_rdn(std::vector<uint8_t>& canonical_bits, const std::vector<std::pair<OID, ASN1_String>>& rdn) {
+   const auto append_canonical_data = []<typename T>(std::vector<uint8_t>& out, const T& data) {
+      const std::array<uint8_t, 8> data_len = store_le(static_cast<uint64_t>(data.size()));
+      out.insert(out.end(), data_len.begin(), data_len.end());
+      out.insert(out.end(), data.begin(), data.end());
+   };
+
+   std::vector<uint8_t> rdn_bits;
+
+   for(const auto& [oid, value] : canonicalize_rdn(rdn)) {
+      append_canonical_data(rdn_bits, oid.BER_encode());
+      append_canonical_data(rdn_bits, value);
+   }
+
+   append_canonical_data(canonical_bits, rdn_bits);
+}
+
+std::vector<uint8_t> canonicalize_dn(const std::vector<std::vector<std::pair<OID, ASN1_String>>>& rdns) {
+   std::vector<uint8_t> canonical_bits;
+
+   for(const auto& rdn : rdns) {
+      append_canonical_rdn(canonical_bits, rdn);
+   }
+
+   return canonical_bits;
+}
+
 }  // namespace
 
 /*
@@ -52828,18 +57374,16 @@ void X509_DN::add_attribute(const OID& oid, const ASN1_String& str) {
    }
 
    // Each programmatic add appends a new single-AVA RDN.
-   m_rdn.push_back({std::make_pair(oid, str)});
-   m_dn_bits.clear();
-   update_canonical_bits();
+   add_rdn({std::make_pair(oid, str)});
 }
 
 void X509_DN::add_rdn(std::vector<std::pair<OID, ASN1_String>> rdn) {
    if(rdn.empty()) {
       return;
    }
+   append_canonical_rdn(m_canonical_dn_bits, rdn);
    m_rdn.push_back(std::move(rdn));
    m_dn_bits.clear();
-   update_canonical_bits();
 }
 
 std::vector<std::pair<OID, ASN1_String>> X509_DN::dn_info() const {
@@ -52970,50 +57514,6 @@ std::string X509_DN::deref_info_field(std::string_view info) {
    return std::string(info);
 }
 
-namespace {
-
-/*
-* Canonical form of an RDN's AVAs: each value is X.500-canonicalized
-* (case-fold and whitespace collapse) and the resulting (OID, value)
-* pairs are sorted, so an RDN's SET semantics reduce to vector equality.
-*/
-std::vector<std::pair<OID, std::string>> canonicalize_rdn(const std::vector<std::pair<OID, ASN1_String>>& rdn) {
-   std::vector<std::pair<OID, std::string>> result;
-   result.reserve(rdn.size());
-   for(const auto& ava : rdn) {
-      result.emplace_back(ava.first, X500_Char_Iterator::canonicalize(ava.second.value()));
-   }
-   if(result.size() != 1) {
-      std::sort(result.begin(), result.end());
-   }
-   return result;
-}
-
-std::vector<uint8_t> canonicalize_dn(const std::vector<std::vector<std::pair<OID, ASN1_String>>>& rdns) {
-   auto append_canonical_data = []<typename T>(std::vector<uint8_t>& out, const T& data) {
-      const std::array<uint8_t, 8> data_len = store_le(static_cast<uint64_t>(data.size()));
-      out.insert(out.end(), data_len.begin(), data_len.end());
-      out.insert(out.end(), data.begin(), data.end());
-   };
-
-   std::vector<uint8_t> canonical_bits;
-
-   for(const auto& rdn : rdns) {
-      std::vector<uint8_t> rdn_bits;
-
-      for(const auto& [oid, value] : canonicalize_rdn(rdn)) {
-         append_canonical_data(rdn_bits, oid.BER_encode());
-         append_canonical_data(rdn_bits, value);
-      }
-
-      append_canonical_data(canonical_bits, rdn_bits);
-   }
-
-   return canonical_bits;
-}
-
-}  // namespace
-
 /*
 * Compare two X509_DNs for equality
 */
@@ -53045,10 +57545,6 @@ bool x509_dn_subtree_match(const X509_DN& name, const X509_DN& constraint) {
    }
 
    return std::equal(constraint_bits.begin(), constraint_bits.end(), name_bits.begin());
-}
-
-void X509_DN::update_canonical_bits() {
-   m_canonical_dn_bits = canonicalize_dn(m_rdn);
 }
 
 std::vector<uint8_t> X509_DN::DER_encode() const {
@@ -53174,7 +57670,7 @@ std::ostream& operator<<(std::ostream& out, const X509_DN& dn) {
 
    // Escape characters as a backslash plus two hex digits per byte
    // See RFC 4514 Sections 2.4 and 4
-   auto hex_escape = [](std::ostream& s, char c) {
+   const auto hex_escape = [](std::ostream& s, char c) {
       const auto b = static_cast<uint8_t>(c);
       s << '\\' << nibble_to_hex(b >> 4) << nibble_to_hex(b);
    };
@@ -53555,28 +58051,13 @@ std::unique_ptr<Certificate_Extension> extension_from_oid(const OID& oid) {
    return nullptr;  // unknown
 }
 
-bool is_valid_telephone_number(const ASN1_String& tn) {
-   //TelephoneNumber ::= IA5String (SIZE (1..15)) (FROM ("0123456789#*"))
-   const std::string valid_tn_chars("0123456789#*");
-
-   if(tn.empty() || (tn.size() > 15)) {
-      return false;
-   }
-
-   if(tn.value().find_first_not_of(valid_tn_chars) != std::string::npos) {
-      return false;
-   }
-
-   return true;
-}
-
 }  // namespace
 
 std::vector<OID> Extensions::critical_extensions() const {
    std::vector<OID> crit;
 
    for(const auto& oid : m_extension_oids) {
-      auto ext_info = m_extension_info.find(oid);
+      const auto ext_info = m_extension_info.find(oid);
       BOTAN_ASSERT_NOMSG(ext_info != m_extension_info.end());
       if(ext_info->second.is_critical()) {
          crit.push_back(oid);
@@ -53684,7 +58165,7 @@ bool Extensions::extension_set(const OID& oid) const {
 }
 
 bool Extensions::critical_extension_set(const OID& oid) const {
-   auto i = m_extension_info.find(oid);
+   const auto i = m_extension_info.find(oid);
    if(i != m_extension_info.end()) {
       return i->second.is_critical();
    }
@@ -53692,7 +58173,7 @@ bool Extensions::critical_extension_set(const OID& oid) const {
 }
 
 std::vector<uint8_t> Extensions::get_extension_bits(const OID& oid) const {
-   auto i = m_extension_info.find(oid);
+   const auto i = m_extension_info.find(oid);
    if(i == m_extension_info.end()) {
       throw Invalid_Argument("Extensions::get_extension_bits no such extension set");
    }
@@ -53701,7 +58182,7 @@ std::vector<uint8_t> Extensions::get_extension_bits(const OID& oid) const {
 }
 
 const Certificate_Extension* Extensions::get_extension_object(const OID& oid) const {
-   auto extn = m_extension_info.find(oid);
+   const auto extn = m_extension_info.find(oid);
    if(extn == m_extension_info.end()) {
       return nullptr;
    }
@@ -53793,14 +58274,15 @@ void Extensions::decode_from(BER_Decoder& from_source, std::optional<Extension_C
       if(critical && obj->oid_name().empty()) {
          m_has_unknown_critical_extension = true;
       }
-      Extensions_Info info(critical, bits, std::move(obj));
+      Extensions_Info info(critical, std::move(bits), std::move(obj));
+
+      m_extension_oids.push_back(oid);
 
       // RFC 5280 4.2: "A certificate MUST NOT include more than one
       // instance of a particular extension."
-      if(!m_extension_info.emplace(oid, info).second) {
+      if(!m_extension_info.emplace(std::move(oid), std::move(info)).second) {
          throw Decoding_Error("Duplicate certificate extension encountered");
       }
-      m_extension_oids.push_back(oid);
    }
    sequence.verify_end();
 }
@@ -54964,7 +59446,7 @@ std::vector<uint8_t> CRL_Issuing_Distribution_Point::encode_inner() const {
          "At most one of onlyContainsUserCerts, onlyContainsCACerts, onlyContainsAttributeCerts may be TRUE");
    }
 
-   auto emit_optional_boolean_implicit = [](DER_Encoder& der, uint32_t tag, bool value) {
+   const auto emit_optional_boolean_implicit = [](DER_Encoder& der, uint32_t tag, bool value) {
       // All of the values encoded here are DEFAULT FALSE so skip encoding if false
       if(value == true) {
          // Encode a BOOLEAN TRUE (0xFF) as [tag] IMPLICIT BOOLEAN
@@ -55069,70 +59551,149 @@ void CRL_Issuing_Distribution_Point::decode_inner(const std::vector<uint8_t>& bu
    }
 }
 
-void TNAuthList::Entry::encode_into(DER_Encoder& /*to*/) const {
-   throw Not_Implemented("TNAuthList extension entry serialization is not supported");
+TNAuthList::Entry TNAuthList::Entry::from_service_provider_code(std::string_view spc) {
+   if(spc.empty()) {
+      throw Invalid_Argument("TNAuthList service provider code cannot be empty");
+   }
+   Entry entry;
+   entry.m_type = ServiceProviderCode;
+   // Constructing the ASN1_String checks that the code is valid IA5
+   entry.m_data = ASN1_String(spc, ASN1_Type::Ia5String).value();
+   return entry;
 }
 
-void TNAuthList::Entry::decode_from(class BER_Decoder& ber) {
+TNAuthList::Entry TNAuthList::Entry::from_telephone_number_range(const Botan::TelephoneNumberRange& range) {
+   // count INTEGER (2..MAX)
+   if(range.count() < 2) {
+      throw Invalid_Argument("TNAuthList range must contain at least two numbers");
+   }
+   Entry entry;
+   entry.set_range(range);
+   return entry;
+}
+
+TNAuthList::Entry TNAuthList::Entry::from_telephone_number(const Botan::TelephoneNumber& tn) {
+   Entry entry;
+   entry.m_type = TelephoneNumber;
+   entry.m_data = tn;
+   return entry;
+}
+
+void TNAuthList::Entry::encode_into(DER_Encoder& to) const {
+   switch(m_type) {
+      case ServiceProviderCode:
+         to.start_explicit(ServiceProviderCode)
+            .encode(ASN1_String(service_provider_code(), ASN1_Type::Ia5String))
+            .end_cons();
+         return;
+      case TelephoneNumberRange:
+         to.start_explicit(TelephoneNumberRange)
+            .start_sequence()
+            .encode(ASN1_String(range().start().to_string(), ASN1_Type::Ia5String))
+            .encode(BigInt::from_u64(range().count()))
+            .end_cons()
+            .end_cons();
+         return;
+      case TelephoneNumber:
+         to.start_explicit(TelephoneNumber).encode(ASN1_String(number().to_string(), ASN1_Type::Ia5String)).end_cons();
+         return;
+   }
+
+   throw Invalid_State("TNAuthList::Entry has an invalid type");
+}
+
+void TNAuthList::Entry::decode_from(BER_Decoder& ber) {
+   const auto decode_ia5_string = [](BER_Decoder& from, std::string_view what) {
+      ASN1_String str;
+      from.decode(str);
+      if(str.tagging() != ASN1_Type::Ia5String) {
+         throw Decoding_Error(fmt("TNAuthList {} must be an IA5String", what));
+      }
+      return str.value();
+   };
+
    const BER_Object obj = ber.get_next_object();
 
+   // The TNEntry alternatives are explicitly tagged so each is constructed
    if(obj.get_class() != (ASN1_Class::ContextSpecific | ASN1_Class::Constructed)) {
       throw Decoding_Error(fmt("Unexpected TNEntry class tag {}", static_cast<uint32_t>(obj.get_class())));
    }
 
    const uint32_t type_tag = static_cast<uint32_t>(obj.type_tag());
+   BER_Decoder inner(obj, ber.limits());
 
    if(type_tag == ServiceProviderCode) {
       m_type = ServiceProviderCode;
-      ASN1_String spc_string;
-      BER_Decoder(obj, ber.limits()).decode(spc_string).verify_end();
-      m_data = std::move(spc_string);
+      m_data = decode_ia5_string(inner, "ServiceProviderCode");
    } else if(type_tag == TelephoneNumberRange) {
-      m_type = TelephoneNumberRange;
-      m_data = RangeContainer();
-      auto& range_items = std::get<RangeContainer>(m_data);
-      BER_Decoder outer(obj, ber.limits());
-      BER_Decoder list = outer.start_sequence();
-      while(list.more_items()) {
-         TelephoneNumberRangeData entry;
+      BER_Decoder range = inner.start_sequence();
 
-         list.decode(entry.start);
-         if(!is_valid_telephone_number(entry.start)) {
-            throw Decoding_Error(fmt("Invalid TelephoneNumberRange start {}", entry.start.value()));
-         }
-
-         list.decode(entry.count);
-         if(entry.count < 2) {
-            throw Decoding_Error(fmt("Invalid TelephoneNumberRange count {}", entry.count));
-         }
-
-         range_items.emplace_back(std::move(entry));
+      const auto start = Botan::TelephoneNumber::from_string(decode_ia5_string(range, "TelephoneNumberRange start"));
+      if(!start.has_value()) {
+         throw Decoding_Error("Invalid TelephoneNumberRange start");
       }
-      list.end_cons();
-      outer.verify_end();
 
-      if(range_items.empty()) {
-         throw Decoding_Error("TelephoneNumberRange is empty");
+      BigInt count;
+      range.decode(count);
+      // count INTEGER (2..MAX), but no value over 64 bits fits within a 15 digit number
+      if(count.is_negative() || count.bits() > 64) {
+         throw Decoding_Error("Invalid TelephoneNumberRange count");
       }
+      uint64_t count_value = 0;
+      for(size_t i = 0; i != 8; ++i) {
+         count_value = (count_value << 8) | count.byte_at(7 - i);
+      }
+      if(count_value < 2) {
+         throw Decoding_Error("Invalid TelephoneNumberRange count");
+      }
+
+      auto tn_range = Botan::TelephoneNumberRange::from(*start, count_value);
+      if(!tn_range.has_value()) {
+         throw Decoding_Error("Invalid TelephoneNumberRange");
+      }
+
+      // TelephoneNumberRange is extensible; skip any additions following count
+      while(range.more_items()) {
+         range.get_next_object();
+      }
+      range.end_cons();
+
+      set_range(std::move(*tn_range));
    } else if(type_tag == TelephoneNumber) {
       m_type = TelephoneNumber;
-      ASN1_String one_string;
-      BER_Decoder(obj, ber.limits()).decode(one_string).verify_end();
-      if(!is_valid_telephone_number(one_string)) {
-         throw Decoding_Error(fmt("Invalid TelephoneNumber {}", one_string.value()));
+      auto tn = Botan::TelephoneNumber::from_string(decode_ia5_string(inner, "TelephoneNumber"));
+      if(!tn.has_value()) {
+         throw Decoding_Error("Invalid TelephoneNumber");
       }
-      m_data = std::move(one_string);
+      m_data = std::move(*tn);
    } else {
       throw Decoding_Error(fmt("Unexpected TNEntry type code {}", type_tag));
-   };
+   }
+
+   inner.verify_end();
+}
+
+TNAuthList::TNAuthList(std::vector<Entry> entries) : m_tn_entries(std::move(entries)) {
+   if(m_tn_entries.empty()) {
+      throw Invalid_Argument("TNAuthList requires at least one entry");
+   }
+}
+
+TNAuthList TNAuthList::from_der(std::span<const uint8_t> der) {
+   TNAuthList list;
+   list.decode_inner(std::vector<uint8_t>(der.begin(), der.end()));
+   return list;
 }
 
 std::vector<uint8_t> TNAuthList::encode_inner() const {
-   throw Not_Implemented("TNAuthList extension serialization is not supported");
+   std::vector<uint8_t> output;
+   DER_Encoder(output).start_sequence().encode_list(m_tn_entries).end_cons();
+   return output;
 }
 
 void TNAuthList::decode_inner(const std::vector<uint8_t>& in) {
    /* RFC 8226 Section 9 - TNAuthorizationList ::= SEQUENCE SIZE (1..MAX) OF TNEntry */
+   m_tn_entries.clear();
    BER_Decoder(in, BER_Decoder::Limits::DER()).decode_list(m_tn_entries).verify_end();
    if(m_tn_entries.empty()) {
       throw Decoding_Error("TNAuthorizationList is empty");
@@ -55141,17 +59702,181 @@ void TNAuthList::decode_inner(const std::vector<uint8_t>& in) {
 
 const std::string& TNAuthList::Entry::service_provider_code() const {
    BOTAN_STATE_CHECK(type() == Type::ServiceProviderCode);
-   return std::get<ASN1_String>(m_data).value();
+   return std::get<std::string>(m_data);
+}
+
+const Botan::TelephoneNumberRange& TNAuthList::Entry::range() const {
+   BOTAN_STATE_CHECK(type() == Type::TelephoneNumberRange);
+   return std::get<Botan::TelephoneNumberRange>(m_data);
+}
+
+const Botan::TelephoneNumber& TNAuthList::Entry::number() const {
+   BOTAN_STATE_CHECK(type() == Type::TelephoneNumber);
+   return std::get<Botan::TelephoneNumber>(m_data);
+}
+
+void TNAuthList::Entry::set_range(Botan::TelephoneNumberRange range) {
+   m_type = TelephoneNumberRange;
+   m_legacy_range.clear();
+   if(std::in_range<size_t>(range.count())) {
+      m_legacy_range.push_back(TelephoneNumberRangeData{ASN1_String(range.start().to_string(), ASN1_Type::Ia5String),
+                                                        static_cast<size_t>(range.count())});
+   }
+   m_data = std::move(range);
 }
 
 const TNAuthList::Entry::RangeContainer& TNAuthList::Entry::telephone_number_range() const {
    BOTAN_STATE_CHECK(type() == Type::TelephoneNumberRange);
-   return std::get<RangeContainer>(m_data);
+   if(m_legacy_range.empty()) {
+      throw Invalid_State("TNAuthList range count does not fit in size_t, use range() instead");
+   }
+   return m_legacy_range;
 }
 
 const std::string& TNAuthList::Entry::telephone_number() const {
-   BOTAN_STATE_CHECK(type() == Type::TelephoneNumber);
-   return std::get<ASN1_String>(m_data).value();
+   return number().to_string();
+}
+
+/*
+* RFC 9060 Section 4:
+* "each delegate certificate MUST have a TNAuthList scope that is equal to or
+*  a subset of its parent certificate's scope: it must be "encompassed"."
+*
+* RFC 9060 Section 4.1:
+* "this specification explicitly permits SPC-only parent certificates to
+*  delegate individual telephone numbers or ranges to a child certificate"
+*/
+bool TNAuthList::encompasses(const TNAuthList& delegate) const {
+   // A block of numbers as (length, first, last); a number of another length is a
+   // different number even if its value falls inside
+   class TN_Interval final {
+      public:
+         explicit TN_Interval(const TelephoneNumber& tn) :
+               m_length(tn.length()), m_first(tn.numeric_value().value()), m_last(m_first) {}
+
+         explicit TN_Interval(const TelephoneNumberRange& range) :
+               m_length(range.start().length()),
+               m_first(range.start().numeric_value().value()),
+               m_last(m_first + range.count() - 1) {}
+
+         size_t length() const { return m_length; }
+
+         uint64_t first() const { return m_first; }
+
+         uint64_t last() const { return m_last; }
+
+         void update_last(uint64_t last) { m_last = last; }
+
+         bool operator<(const TN_Interval& other) const {
+            return std::tie(m_length, m_first) < std::tie(other.m_length, other.m_first);
+         }
+
+      private:
+         size_t m_length;
+         uint64_t m_first;
+         uint64_t m_last;
+   };
+
+   // Sort by (length, first) and coalesce overlapping or adjacent blocks of the same length
+   const auto merge_intervals = [](std::vector<TN_Interval> intervals) {
+      std::sort(intervals.begin(), intervals.end());
+      std::vector<TN_Interval> merged;
+      for(const auto& interval : intervals) {
+         if(!merged.empty() && merged.back().length() == interval.length() &&
+            interval.first() <= merged.back().last() + 1) {
+            merged.back().update_last(std::max(merged.back().last(), interval.last()));
+         } else {
+            merged.push_back(interval);
+         }
+      }
+      return merged;
+   };
+
+   const auto is_covered = [](const TN_Interval& child, std::span<const TN_Interval> merged) {
+      // The blocks are disjoint and sorted, so the only candidate is the last one starting at or before the child
+      const auto after = std::upper_bound(merged.begin(), merged.end(), child);
+      if(after == merged.begin()) {
+         return false;
+      }
+      const TN_Interval& block = *(after - 1);
+      return block.length() == child.length() && block.first() <= child.first() && child.last() <= block.last();
+   };
+
+   std::set<std::string> spcs;
+   std::set<TelephoneNumber> wildcards;
+   std::vector<TN_Interval> intervals;
+
+   for(const auto& entry : m_tn_entries) {
+      switch(entry.type()) {
+         case Entry::ServiceProviderCode:
+            spcs.insert(entry.service_provider_code());
+            break;
+         case Entry::TelephoneNumber:
+            if(entry.number().is_wildcard()) {
+               wildcards.insert(entry.number());
+            } else {
+               intervals.emplace_back(entry.number());
+            }
+            break;
+         case Entry::TelephoneNumberRange:
+            intervals.emplace_back(entry.range());
+            break;
+      }
+   }
+
+   const std::vector<TN_Interval> merged = merge_intervals(std::move(intervals));
+
+   for(const auto& entry : delegate.entries()) {
+      switch(entry.type()) {
+         case Entry::ServiceProviderCode:
+            if(!spcs.contains(entry.service_provider_code())) {
+               return false;
+            }
+            break;
+         case Entry::TelephoneNumber:
+            if(!spcs.empty()) {
+               break;
+            }
+            if(entry.number().is_wildcard()) {
+               if(!wildcards.contains(entry.number())) {
+                  return false;
+               }
+            } else if(!is_covered(TN_Interval(entry.number()), merged)) {
+               return false;
+            }
+            break;
+         case Entry::TelephoneNumberRange:
+            if(!spcs.empty()) {
+               break;
+            }
+            if(!is_covered(TN_Interval(entry.range()), merged)) {
+               return false;
+            }
+            break;
+      }
+   }
+
+   return true;
+}
+
+/*
+* RFC 8226 Section 9:
+* "In a CA certificate, the TN Authorization List limits the set of TNs for
+*  certification paths that include this certificate."
+*/
+void TNAuthList::validate(const X509_Certificate& /*subject*/,
+                          const std::optional<X509_Certificate>& /*issuer*/,
+                          const std::vector<X509_Certificate>& cert_path,
+                          std::vector<std::set<Certificate_Status_Code>>& cert_status,
+                          size_t pos) const {
+   for(size_t i = pos + 1; i < cert_path.size(); ++i) {
+      // A CA list that failed to decode is reported against the CA by Unknown_Extension
+      const auto* ancestor = cert_path[i].v3_extensions().get_extension_object_as<TNAuthList>();
+      if(ancestor != nullptr && !ancestor->encompasses(*this)) {
+         cert_status.at(pos).insert(Certificate_Status_Code::TN_AUTH_LIST_ERROR);
+         return;
+      }
+   }
 }
 
 std::vector<uint8_t> IPAddressBlocks::encode_inner() const {
@@ -55163,7 +59888,34 @@ std::vector<uint8_t> IPAddressBlocks::encode_inner() const {
 void IPAddressBlocks::decode_inner(const std::vector<uint8_t>& in) {
    /* RFC 3779 Section 2.2.3.1 - IPAddrBlocks ::= SEQUENCE OF IPAddressFamily */
    BER_Decoder(in, BER_Decoder::Limits::DER()).decode_list(m_ip_addr_blocks).verify_end();
-   sort_and_merge();
+
+   /* RFC 3779 Section 2.2.3.3
+   *
+   *    There MUST be only one IPAddressFamily SEQUENCE per unique combination of
+   *    AFI and SAFI. Each SEQUENCE MUST be ordered by ascending addressFamily
+   *    values (treating the octets as unsigned quantities).
+   *
+   * Comparing (afi, safi) pairs matches the octet string ordering, since
+   * a std::nullopt safi sorts before any actual safi value.
+   */
+   for(size_t i = 1; i < m_ip_addr_blocks.size(); i++) {
+      const auto prev = std::make_pair(m_ip_addr_blocks[i - 1].afi(), m_ip_addr_blocks[i - 1].safi());
+      const auto cur = std::make_pair(m_ip_addr_blocks[i].afi(), m_ip_addr_blocks[i].safi());
+      if(prev >= cur) {
+         throw Decoding_Error("IPAddrBlocks families must be sorted by AFI/SAFI and not repeat");
+      }
+   }
+
+   // IPAddressFamily::decode_from only accepts AFI 1 (IPv4) or 2 (IPv6)
+   m_v4_count = 0;
+   m_v6_count = 0;
+   for(const IPAddressFamily& block : m_ip_addr_blocks) {
+      if(block.afi() == 1) {
+         m_v4_count++;
+      } else {
+         m_v6_count++;
+      }
+   }
 }
 
 void IPAddressBlocks::IPAddressFamily::encode_into(Botan::DER_Encoder& into) const {
@@ -55222,6 +59974,56 @@ void IPAddressBlocks::IPAddressFamily::decode_from(Botan::BER_Decoder& from) {
    seq_dec.end_cons();
 }
 
+namespace {
+
+template <IPAddressBlocks::Version V>
+IPAddressBlocks::IPAddressFamily merge(std::vector<IPAddressBlocks::IPAddressFamily>& blocks) {
+   // Merge IPAddressFamilies that have the same afi/safi combination
+   //
+   // see: https://www.rfc-editor.org/rfc/rfc3779.html#section-2.2.3.3
+
+   BOTAN_ASSERT(!blocks.empty(), "Cannot merge an empty set of IP address blocks into a single family");
+
+   // nothing to merge
+   if(blocks.size() == 1) {
+      return blocks[0];
+   }
+
+   bool all_inherit = true;
+   bool none_inherit = true;
+   for(const IPAddressBlocks::IPAddressFamily& block : blocks) {
+      const auto choice = std::get<IPAddressBlocks::IPAddressChoice<V>>(block.addr_choice());
+      all_inherit = !choice.ranges().has_value() && all_inherit;  // all the blocks have the 'inherit' value
+      none_inherit = choice.ranges().has_value() && none_inherit;
+   }
+
+   // they are all 'inherit', short-circuit using default constructor for nullopt
+   if(all_inherit) {
+      return IPAddressBlocks::IPAddressFamily(IPAddressBlocks::IPAddressChoice<V>(), blocks[0].safi());
+   }
+
+   // some are inherit, and some have values - no sensible way to merge them
+   if(!all_inherit && !none_inherit) {
+      throw Decoding_Error("Invalid IPAddressBlocks: Only one of 'inherit' or 'do not inherit' is allowed per family");
+   }
+
+   std::vector<IPAddressBlocks::IPAddressOrRange<V>> merged_ranges;
+   for(const auto& block : blocks) {
+      const auto choice = std::get<IPAddressBlocks::IPAddressChoice<V>>(block.addr_choice());
+      const auto ranges = choice.ranges().value();
+      for(const auto& r : ranges) {
+         merged_ranges.push_back(r);
+      }
+   }
+
+   // we have extracted all the ranges, and now rely on the constructor of IPAddressChoice to merge them
+   IPAddressBlocks::IPAddressChoice<V> choice(merged_ranges);
+   IPAddressBlocks::IPAddressFamily fam(choice, blocks[0].safi());
+   return fam;
+}
+
+}  // namespace
+
 void IPAddressBlocks::sort_and_merge() {
    // Sort IPAddressFamilies by afi/safi values
    //
@@ -55235,7 +60037,7 @@ void IPAddressBlocks::sort_and_merge() {
    // std::map is ordered, so using a pair (afi, optional(safi)) here works - std::nullopt is sorted before any actual values
    std::map<std::pair<uint16_t, std::optional<uint8_t>>, std::vector<IPAddressFamily>> afam_map;
    for(const IPAddressFamily& block : m_ip_addr_blocks) {
-      auto key = std::make_pair(block.afi(), block.safi());
+      const auto key = std::make_pair(block.afi(), block.safi());
       std::vector<IPAddressFamily>& fams = afam_map[key];
       fams.push_back(block);
    }
@@ -55260,55 +60062,9 @@ void IPAddressBlocks::sort_and_merge() {
       }
    }
    BOTAN_ASSERT_NOMSG(v4_count + v6_count == merged_blocks.size());
-   m_ip_addr_blocks = merged_blocks;
+   m_ip_addr_blocks = std::move(merged_blocks);
    m_v4_count = v4_count;
    m_v6_count = v6_count;
-}
-
-template <IPAddressBlocks::Version V>
-IPAddressBlocks::IPAddressFamily IPAddressBlocks::merge(std::vector<IPAddressFamily>& blocks) {
-   // Merge IPAddressFamilies that have the same afi/safi combination
-   //
-   // see: https://www.rfc-editor.org/rfc/rfc3779.html#section-2.2.3.3
-
-   BOTAN_ASSERT(!blocks.empty(), "Cannot merge an empty set of IP address blocks into a single family");
-
-   // nothing to merge
-   if(blocks.size() == 1) {
-      return blocks[0];
-   }
-
-   bool all_inherit = true;
-   bool none_inherit = true;
-   for(const IPAddressFamily& block : blocks) {
-      const IPAddressChoice<V> choice = std::get<IPAddressChoice<V>>(block.addr_choice());
-      all_inherit = !choice.ranges().has_value() && all_inherit;  // all the blocks have the 'inherit' value
-      none_inherit = choice.ranges().has_value() && none_inherit;
-   }
-
-   // they are all 'inherit', short-circuit using default constructor for nullopt
-   if(all_inherit) {
-      return IPAddressFamily(IPAddressChoice<V>(), blocks[0].safi());
-   }
-
-   // some are inherit, and some have values - no sensible way to merge them
-   if(!all_inherit && !none_inherit) {
-      throw Decoding_Error("Invalid IPAddressBlocks: Only one of 'inherit' or 'do not inherit' is allowed per family");
-   }
-
-   std::vector<IPAddressOrRange<V>> merged_ranges;
-   for(const IPAddressFamily& block : blocks) {
-      const IPAddressChoice<V> choice = std::get<IPAddressChoice<V>>(block.addr_choice());
-      const std::vector<IPAddressOrRange<V>> ranges = choice.ranges().value();
-      for(const IPAddressOrRange<V>& r : ranges) {
-         merged_ranges.push_back(r);
-      }
-   }
-
-   // we have extracted all the ranges, and now rely on the constructor of IPAddressChoice to merge them
-   IPAddressChoice<V> choice(merged_ranges);
-   IPAddressFamily fam(choice, blocks[0].safi());
-   return fam;
 }
 
 namespace {
@@ -55323,6 +60079,25 @@ using IPRangeVec = std::vector<IPAddressBlocks::IPAddressOrRange<V>>;
 // the pointer can be null, in which case the boolean will be false, as such the pointer's value will never be looked at
 template <IPAddressBlocks::Version V>
 using IPValidationMap = std::map<uint32_t, std::pair<bool, const IPRangeVec<V>*>>;
+
+// The next address/AS number, wrapping to zero after the maximum value
+template <IPAddressBlocks::Version V>
+IPAddressBlocks::IPAddress<V> successor(const IPAddressBlocks::IPAddress<V>& addr) {
+   auto bytes = addr.to_bytes();
+   for(auto it = bytes.rbegin(); it != bytes.rend(); ++it) {
+      (*it)++;
+      if(*it != 0) {
+         break;
+      }
+   }
+   using Address = std::conditional_t<V == IPv4, IPv4Address, IPv6Address>;
+   return IPAddressBlocks::IPAddress<V>(Address(bytes));
+}
+
+template <std::unsigned_integral T>
+T successor(T x) {
+   return static_cast<T>(x + 1);
+}
 
 template <typename T>
 std::optional<std::vector<T>> sort_and_merge_ranges(std::optional<std::span<const T>> ranges) {
@@ -55351,7 +60126,7 @@ std::optional<std::vector<T>> sort_and_merge_ranges(std::optional<std::span<cons
    for(size_t i = 1; i < sorted.size(); ++i) {
       auto& back = merged.back();
       // they either overlap or are adjacent
-      if(sorted[i].min() <= back.max() || sorted[i].min() == (back.max() + 1)) {
+      if(sorted[i].min() <= back.max() || sorted[i].min() == successor(back.max())) {
          back = T(back.min(), std::max(back.max(), sorted[i].max()));
       } else {
          merged.push_back(sorted[i]);
@@ -55359,6 +60134,61 @@ std::optional<std::vector<T>> sort_and_merge_ranges(std::optional<std::span<cons
    }
 
    return merged;
+}
+
+// Used to check that decoded IPAddressOrRange or ASIdOrRange entries were
+// encoded in the (unique) canonical form RFC 3779 requires of issuers
+template <typename T>
+bool ranges_are_sorted_and_merged(const std::vector<T>& ranges) {
+   for(size_t i = 1; i < ranges.size(); i++) {
+      // Required sorted order without overlaps implies the previous maximum
+      // is strictly below the next minimum
+      if(!(ranges[i - 1].max() < ranges[i].min())) {
+         return false;
+      }
+      // Contiguous entries were required to be combined by the issuer. The
+      // increment cannot wrap since max() < min() <= the all-ones value.
+      if(successor(ranges[i - 1].max()) == ranges[i].min()) {
+         return false;
+      }
+   }
+   return true;
+}
+
+// If [min,max] covers exactly the address set of some prefix, return its length
+template <IPAddressBlocks::Version V>
+std::optional<size_t> range_prefix_length(const IPAddressBlocks::IPAddress<V>& min_addr,
+                                          const IPAddressBlocks::IPAddress<V>& max_addr) {
+   const auto min = min_addr.to_bytes();
+   const auto max = max_addr.to_bytes();
+
+   size_t i = 0;
+   while(i < min.size() && min[i] == max[i]) {
+      i++;
+   }
+   if(i == min.size()) {
+      // min == max is a single address, ie a full length prefix
+      return 8 * min.size();
+   }
+
+   // From the first differing bit on, min must be all zero bits and max all one bits
+   const size_t common_bits = std::countl_zero(static_cast<uint8_t>(min[i] ^ max[i]));
+   const uint8_t diff_mask = static_cast<uint8_t>(0xFF >> common_bits);
+   if((min[i] & diff_mask) != 0 || (max[i] & diff_mask) != diff_mask) {
+      return std::nullopt;
+   }
+   for(size_t j = i + 1; j < min.size(); j++) {
+      if(min[j] != 0x00 || max[j] != 0xFF) {
+         return std::nullopt;
+      }
+   }
+   return 8 * i + common_bits;
+}
+
+template <IPAddressBlocks::Version V>
+bool range_is_expressible_as_prefix(const IPAddressBlocks::IPAddress<V>& min_addr,
+                                    const IPAddressBlocks::IPAddress<V>& max_addr) {
+   return range_prefix_length<V>(min_addr, max_addr).has_value();
 }
 
 template <typename T>
@@ -55412,7 +60242,7 @@ std::pair<IPValidationMap<IPv4>, IPValidationMap<IPv6>> create_validation_map(
    for(const IPAddressBlocks::IPAddressFamily& block : addr_blocks) {
       uint32_t afam = block.afi();
       if(block.safi().has_value()) {
-         afam = static_cast<uint32_t>(afam << 8) | block.safi().value();
+         afam = (afam << 8) | block.safi().value();
       }
 
       const IPAddressBlocks::IPAddressFamily::AddrChoice& a_choice = block.addr_choice();
@@ -55454,7 +60284,17 @@ void IPAddressBlocks::IPAddressChoice<V>::decode_from(Botan::BER_Decoder& from) 
    } else if(next_tag == ASN1_Type::Sequence) {
       std::vector<IPAddressOrRange<V>> ip_ranges;
       from.decode_list(ip_ranges);
-      m_ip_addr_ranges = sort_and_merge_ranges<IPAddressOrRange<V>>(ip_ranges);
+
+      /* RFC 3779 Section 2.2.3.6 -
+      *
+      *    Any pair of IPAddressOrRange choices in an extension MUST NOT overlap
+      *    each other. Any contiguous address prefixes or ranges MUST be combined
+      *    into a single range or, whenever possible, a single prefix.
+      */
+      if(!ranges_are_sorted_and_merged(ip_ranges)) {
+         throw Decoding_Error("IPAddressChoice entries must be sorted, non-overlapping and fully merged");
+      }
+      m_ip_addr_ranges = std::move(ip_ranges);
    } else {
       throw Decoding_Error(fmt("Unexpected type for IPAddressChoice {}", static_cast<uint32_t>(next_tag)));
    }
@@ -55478,8 +60318,8 @@ void IPAddressBlocks::IPAddressOrRange<V>::encode_into(Botan::DER_Encoder& into)
 
    const size_t version_octets = static_cast<size_t>(V);
 
-   std::array<uint8_t, version_octets> min = m_min.value();
-   std::array<uint8_t, version_octets> max = m_max.value();
+   std::array<uint8_t, version_octets> min = m_min.to_bytes();
+   std::array<uint8_t, version_octets> max = m_max.to_bytes();
 
    uint8_t zeros = 0;
    uint8_t ones = 0;
@@ -55582,11 +60422,42 @@ void IPAddressBlocks::IPAddressOrRange<V>::decode_from(Botan::BER_Decoder& from)
 
       from.start_sequence().decode_bitstring(addr_min).decode_bitstring(addr_max).end_cons();
 
+      /* RFC 3779 Section 2.2.3.9 -
+      *
+      *    The BIT STRING for the minimum address results from removing all the
+      *    least-significant zero-bits from the minimum address.  The BIT STRING
+      *    for the maximum address results from removing all the least-significant
+      *    one-bits from the maximum address.
+      *
+      * So a canonically encoded minimum ends in a one bit (or is empty) and
+      * a canonically encoded maximum ends in a zero bit (or is empty).
+      * Section 2.2.3.9 also requires that a maximum "MUST contain at least
+      * one bit whose value is 1", but verified erratum 2537 removes that
+      * sentence as it contradicts the removal rule, so it is not checked.
+      */
+      if(!addr_min.bytes().empty() && ((addr_min.bytes().back() >> addr_min.unused_bits()) & 1) == 0) {
+         throw Decoding_Error("IPAddressRange minimum must have trailing zero bits removed");
+      }
+      if(!addr_max.bytes().empty() && ((addr_max.bytes().back() >> addr_max.unused_bits()) & 1) == 1) {
+         throw Decoding_Error("IPAddressRange maximum must have trailing one bits removed");
+      }
+
       m_min = decode_single_address(addr_min, true);
       m_max = decode_single_address(addr_max, false);
 
       if(m_min > m_max) {
          throw Decoding_Error("IP address ranges must be sorted.");
+      }
+
+      /* RFC 3779 Section 2.2.3.7 -
+      *
+      *    This specification requires that any range of addresses that can be
+      *    encoded as a prefix MUST be encoded using an IPAddress element (a BIT
+      *    STRING), and any range that cannot be encoded as a prefix MUST be
+      *    encoded using an IPAddressRange
+      */
+      if(range_is_expressible_as_prefix<V>(m_min, m_max)) {
+         throw Decoding_Error("IPAddressRange expressible as a prefix must be encoded as a prefix");
       }
    } else {
       throw Decoding_Error(fmt("Unexpected type for IPAddressOrRange {}", static_cast<uint32_t>(next_tag)));
@@ -55604,43 +60475,45 @@ IPAddressBlocks::IPAddress<V> IPAddressBlocks::IPAddressOrRange<V>::decode_singl
       throw Decoding_Error(fmt("IP address range entries must have a length between 0 and {} bytes.", version_octets));
    }
 
-   const uint8_t unused = static_cast<uint8_t>(decoded.unused_bits());
-   const uint8_t discarded_octets = version_octets - static_cast<uint8_t>(decoded.bytes().size());
-
    std::vector<uint8_t> address(decoded.bytes().begin(), decoded.bytes().end());
 
-   if(address.empty() && unused != 0) {
-      throw Decoding_Error("IP address range entry specified unused bits, but did not provide any octets.");
+   // ASN1_BitString guarantees the unused bits are zero (and absent if empty),
+   // which is already correct for a min address; for a max address set them
+   if(!min && decoded.unused_bits() > 0) {
+      address.back() |= static_cast<uint8_t>((1 << decoded.unused_bits()) - 1);
    }
 
    // pad to version length with 0's for min addresses, 255's (0xff) for max addresses
-   const uint8_t fill_discarded = min ? 0 : 0xff;
-   for(size_t i = 0; i < discarded_octets; i++) {
-      address.push_back(fill_discarded);
-   }
+   address.resize(version_octets, min ? 0x00 : 0xFF);
 
-   // for min addresses they should already be 0, but we set them to zero regardless
-   // for max addresses this turns the unused bits to 1
-   for(size_t i = 0; i < unused; i++) {
-      if(min) {
-         address[version_octets - 1 - discarded_octets] &= ~(1 << i);
-      } else {
-         address[version_octets - 1 - discarded_octets] |= (1 << i);
-      }
-   }
-
-   return IPAddressBlocks::IPAddress<V>(address);
+   return IPAddressBlocks::IPAddress<V>::from_bytes(address);
 }
 
 template <IPAddressBlocks::Version V>
-IPAddressBlocks::IPAddress<V>::IPAddress(std::span<const uint8_t> v) {
+auto IPAddressBlocks::IPAddressOrRange<V>::as_subnet() const -> std::optional<Subnet> {
+   if(auto prefix_len = range_prefix_length<V>(m_min, m_max)) {
+      return Subnet(m_min, *prefix_len);
+   }
+   return std::nullopt;
+}
+
+template <IPAddressBlocks::Version V>
+IPAddressBlocks::IPAddress<V>::IPAddress(std::span<const uint8_t> v) : m_value(from_bytes(v).m_value) {}
+
+template <IPAddressBlocks::Version V>
+IPAddressBlocks::IPAddress<V> IPAddressBlocks::IPAddress<V>::successor() const {
+   return Cert_Extension::successor(*this);
+}
+
+template <IPAddressBlocks::Version V>
+IPAddressBlocks::IPAddress<V> IPAddressBlocks::IPAddress<V>::from_bytes(std::span<const uint8_t> v) {
    if(v.size() != Length) {
       throw Decoding_Error("number of bytes does not match IP version used");
    }
 
-   for(size_t i = 0; i < Length; i++) {
-      m_value[i] = v[i];
-   }
+   IPAddress<V> addr{};
+   std::copy(v.begin(), v.end(), addr.m_value.begin());
+   return addr;
 }
 
 void IPAddressBlocks::validate(const X509_Certificate& /* unused */,
@@ -55653,7 +60526,7 @@ void IPAddressBlocks::validate(const X509_Certificate& /* unused */,
 
    if(pos == cert_path.size() - 1) {
       // checks if any range / family has 'inherit' as a value somewhere, not allowed for the root cert
-      auto validate_root_cert_ext = [&](const auto& map) {
+      const auto validate_root_cert_ext = [&](const auto& map) {
          // check if any range has a value of 'false', indicating 'inherit'
          return std::any_of(map.begin(), map.end(), [&](const auto& it) {
             const auto& [_1, validation_info] = it;
@@ -55677,7 +60550,7 @@ void IPAddressBlocks::validate(const X509_Certificate& /* unused */,
       }
       auto [issuer_v4, issuer_v6] = create_validation_map(parent_ip->addr_blocks());
 
-      auto validate_against_issuer = [&](auto& subject_map, const auto& issuer_map) {
+      const auto validate_against_issuer = [&](auto& subject_map, const auto& issuer_map) {
          for(auto map_it = subject_map.begin(); map_it != subject_map.end(); map_it++) {
             auto& [afam, validation_info] = *map_it;
 
@@ -55708,7 +60581,7 @@ void IPAddressBlocks::validate(const X509_Certificate& /* unused */,
          return;
       }
 
-      auto validate_no_checks_left = [&](const auto& map) {
+      const auto validate_no_checks_left = [&](const auto& map) {
          // check if all ranges have been checked, either by comparing their ranges if they have any,
          // or if they are inherit, their parent(s) will be validated later
          return std::all_of(map.begin(), map.end(), [&](const auto& it) {
@@ -55785,39 +60658,44 @@ void ASBlocks::ASIdentifiers::decode_from(Botan::BER_Decoder& from) {
    BER_Decoder seq_dec = from.start_sequence();
 
    const BER_Object elem_obj = seq_dec.get_next_object();
-   const uint32_t elem_type_tag = static_cast<uint32_t>(elem_obj.type_tag());
 
    // asnum, potentially followed by an rdi
-   if(elem_type_tag == 0) {
+   if(elem_obj.is_a(0, ASN1_Class::ExplicitContextSpecific)) {
       BER_Decoder as_obj_ber = BER_Decoder(elem_obj, seq_dec.limits());
       ASIdentifierChoice asnum;
       as_obj_ber.decode(asnum).verify_end();
       m_asnum = asnum;
 
       const BER_Object rdi_obj = seq_dec.get_next_object();
-      const ASN1_Type rdi_type_tag = rdi_obj.type_tag();
-      if(static_cast<uint32_t>(rdi_type_tag) == 1) {
+      if(rdi_obj.is_a(1, ASN1_Class::ExplicitContextSpecific)) {
          BER_Decoder rdi_obj_ber = BER_Decoder(rdi_obj, seq_dec.limits());
          ASIdentifierChoice rdi;
          rdi_obj_ber.decode(rdi).verify_end();
          m_rdi = rdi;
-      } else if(rdi_type_tag != ASN1_Type::NoObject) {
-         throw Decoding_Error(fmt("Unexpected type for ASIdentifiers rdi: {}", static_cast<uint32_t>(rdi_type_tag)));
+      } else if(rdi_obj.type_tag() != ASN1_Type::NoObject) {
+         throw Decoding_Error(
+            fmt("Unexpected type for ASIdentifiers rdi: {}", static_cast<uint32_t>(rdi_obj.type_tag())));
       }
-   }
-
-   // just an rdi
-   if(elem_type_tag == 1) {
+   } else if(elem_obj.is_a(1, ASN1_Class::ExplicitContextSpecific)) {
+      // just an rdi
       BER_Decoder rdi_obj_ber = BER_Decoder(elem_obj, seq_dec.limits());
       ASIdentifierChoice rdi;
       rdi_obj_ber.decode(rdi).verify_end();
       m_rdi = rdi;
       const BER_Object end = seq_dec.get_next_object();
-      const ASN1_Type end_type_tag = end.type_tag();
-      if(end_type_tag != ASN1_Type::NoObject) {
+      if(end.type_tag() != ASN1_Type::NoObject) {
          throw Decoding_Error(
-            fmt("Unexpected element with type {} in ASIdentifiers", static_cast<uint32_t>(end_type_tag)));
+            fmt("Unexpected element with type {} in ASIdentifiers", static_cast<uint32_t>(end.type_tag())));
       }
+   } else if(elem_obj.type_tag() == ASN1_Type::NoObject) {
+      /* RFC 3779 Section 3.2.3.1 -
+      *    "The ASIdentifiers type is a SEQUENCE containing one or more forms of
+      *    autonomous system identifiers"
+      */
+      throw Decoding_Error("ASIdentifiers must contain an asnum or rdi element");
+   } else {
+      throw Decoding_Error(
+         fmt("Unexpected element with type {} in ASIdentifiers", static_cast<uint32_t>(elem_obj.type_tag())));
    }
 
    seq_dec.end_cons();
@@ -55849,7 +60727,16 @@ void ASBlocks::ASIdentifierChoice::decode_from(Botan::BER_Decoder& from) {
       std::vector<ASIdOrRange> as_ranges;
       from.decode_list(as_ranges);
 
-      m_as_ranges = sort_and_merge_ranges<ASIdOrRange>(as_ranges);
+      /* RFC 3779 Section 3.2.3.4 -
+      *    "Any pair of items in the asIdsOrRanges SEQUENCE MUST NOT overlap.
+      *    Any contiguous series of AS identifiers MUST be combined into a
+      *    single range whenever possible.  The AS identifiers in the
+      *    asIdsOrRanges element MUST be sorted by increasing numeric value."
+      */
+      if(!ranges_are_sorted_and_merged(as_ranges)) {
+         throw Decoding_Error("ASIdentifierChoice entries must be sorted, non-overlapping and fully merged");
+      }
+      m_as_ranges = std::move(as_ranges);
    } else {
       throw Decoding_Error(fmt("Unexpected type for ASIdentifierChoice {}", static_cast<uint32_t>(next_tag)));
    }
@@ -56199,7 +61086,7 @@ std::pair<Certificate_Status_Code, std::string> X509_Object::verify_signature(co
       }
    } catch(Decoding_Error&) {
       return std::make_pair(Certificate_Status_Code::SIGNATURE_ALGO_BAD_PARAMS, "");
-   } catch(Algorithm_Not_Found&) {
+   } catch(Lookup_Error&) {
       return std::make_pair(Certificate_Status_Code::SIGNATURE_ALGO_UNKNOWN, "");
    } catch(...) {
       // This shouldn't happen, fallback to generic signature error
@@ -56333,6 +61220,7 @@ std::unique_ptr<PK_Signer> X509_Object::choose_sig_format(const Private_Key& key
 */
 
 
+#include <cstring>
 
 namespace Botan {
 
@@ -56759,7 +61647,6 @@ std::unique_ptr<X509_Certificate_Data> parse_x509_cert_body(const X509_Object& o
    /*
    Determine if this certificate appears to be self-issued (subject == issuer).
    This is only a heuristic used for path building so it's ok it is not precise.
-   The self-signature is verified during path validation.
    */
    if(data->m_subject_dn == data->m_issuer_dn) {
       if(!data->m_subject_key_id.empty() && !data->m_authority_key_id.empty()) {
@@ -57518,6 +62405,23 @@ std::string X509_Certificate::to_string() const {
       out << "CRL " << cdp.original_input() << "\n";
    }
 
+   if(const auto* tn_auth = v3_extensions().get_extension_object_as<Cert_Extension::TNAuthList>()) {
+      out << "TN Authorization List:\n";
+      for(const auto& entry : tn_auth->entries()) {
+         switch(entry.type()) {
+            case Cert_Extension::TNAuthList::Entry::ServiceProviderCode:
+               out << "   SPC: " << escape_control_chars(entry.service_provider_code()) << "\n";
+               break;
+            case Cert_Extension::TNAuthList::Entry::TelephoneNumberRange:
+               out << "   Range: " << entry.range().start().to_string() << " count " << entry.range().count() << "\n";
+               break;
+            case Cert_Extension::TNAuthList::Entry::TelephoneNumber:
+               out << "   TN: " << entry.number().to_string() << "\n";
+               break;
+         }
+      }
+   }
+
    out << "Signature algorithm: " << this->signature_algorithm().oid().to_formatted_string() << "\n";
 
    out << "Serial number: " << this->serial().to_string() << "\n";
@@ -57606,7 +62510,7 @@ void X509_Cert_Options::set_padding_scheme(std::string_view scheme) {
 * Initialize the certificate options
 */
 X509_Cert_Options::X509_Cert_Options(std::string_view initial_opts, uint32_t expiration_time) {
-   auto now = std::chrono::system_clock::now();
+   const auto now = std::chrono::system_clock::now();
 
    start = X509_Time(now);
    end = X509_Time(now + std::chrono::seconds(expiration_time));
@@ -57978,21 +62882,21 @@ CertificatePathStatusCodes PKIX::check_chain(const std::vector<X509_Certificate>
    CertificatePathStatusCodes cert_status(cert_path.size());
 
    // Before anything else verify the entire chain of signatures
-   for(size_t i = 0; i != cert_path.size(); ++i) {
+   // starting from the certificate issued by the trust anchor and
+   // working towards the leaf. This precludes denial of service
+   // attacks based on long certificate chains which are valid except
+   // for the final forged (invalid) signature purportedly by the
+   // trust root.
+   //
+   // The trust anchor's own signature is not checked. RFC 5280 6.1.1:
+   // "The trust anchor information is trusted because it was
+   // delivered to the path processing procedure by some trustworthy
+   // out-of-band procedure."
+   for(size_t i = cert_path.size() - 1; i-- > 0;) {
       std::set<Certificate_Status_Code>& status = cert_status.at(i);
 
-      const bool at_trust_anchor = (i == cert_path.size() - 1);
-
       const X509_Certificate& subject = cert_path[i];
-
-      // If using intermediate CAs as trust anchors, the signature of the trust
-      // anchor cannot be verified since the issuer is not part of the
-      // certificate chain
-      if(!restrictions.require_self_signed_trust_anchors() && at_trust_anchor && !subject.is_self_signed()) {
-         continue;
-      }
-
-      const X509_Certificate& issuer = cert_path[at_trust_anchor ? (i) : (i + 1)];
+      const X509_Certificate& issuer = cert_path[i + 1];
 
       // Check the signature algorithm is known
       if(!subject.signature_algorithm().oid().registered_oid()) {
@@ -58020,28 +62924,22 @@ CertificatePathStatusCodes PKIX::check_chain(const std::vector<X509_Certificate>
                BOTAN_ASSERT_NOMSG(!hash_used_for_signature.empty());
                const auto& trusted_hashes = restrictions.trusted_hashes();
 
-               // Ignore untrusted hashes on self-signed roots
-               if(!trusted_hashes.empty() && !at_trust_anchor) {
-                  if(!trusted_hashes.contains(hash_used_for_signature)) {
-                     status.insert(Certificate_Status_Code::UNTRUSTED_HASH);
-                  }
+               if(!trusted_hashes.empty() && !trusted_hashes.contains(hash_used_for_signature)) {
+                  status.insert(Certificate_Status_Code::UNTRUSTED_HASH);
                }
             }
          }
       }
-   }
 
-   // If any of the signatures were invalid, return immediately; we know the
-   // chain is invalid and signature failure is always considered the most
-   // critical result. This does mean other problems in the certificate (eg
-   // expired) will not be reported, but we'd have to assume any such data is
-   // anyway arbitrary considering we couldn't verify the signature chain
-
-   for(size_t i = 0; i != cert_path.size(); ++i) {
-      for(auto status : cert_status.at(i)) {
+      // If any of the signatures were invalid, return immediately; we know the
+      // chain is invalid and signature failure is always considered the most
+      // critical result. This does mean other problems in the certificate (eg
+      // expired) will not be reported, but we'd have to assume any such data is
+      // anyway arbitrary considering we couldn't verify the signature chain
+      for(const auto s : status) {
          // This ignores errors relating to the key or hash being weak since
          // these are somewhat advisory
-         if(static_cast<uint32_t>(status) >= 5000) {
+         if(static_cast<uint32_t>(s) >= 5000) {
             return cert_status;
          }
       }
@@ -58311,14 +63209,14 @@ std::set<Certificate_Status_Code> evaluate_ocsp_response(const OCSP::Response& o
    }
 
    // Verify the signing certificate is trusted
-   auto cert_status = verify_ocsp_signing_cert(
+   const auto cert_status = verify_ocsp_signing_cert(
       signing_cert.value(), ca, concat(ocsp_response.certificates(), cert_path), certstores, ref_time, restrictions);
    if(cert_status >= Certificate_Status_Code::FIRST_ERROR_STATUS) {
       return {cert_status, Certificate_Status_Code::OCSP_ISSUER_NOT_TRUSTED};
    }
 
    // Verify the cryptographic signature on the OCSP response
-   auto sig_status = ocsp_response.verify_signature(signing_cert.value(), restrictions);
+   const auto sig_status = ocsp_response.verify_signature(signing_cert.value(), restrictions);
    if(sig_status != Certificate_Status_Code::OCSP_SIGNATURE_OK) {
       return {sig_status};
    }
@@ -58365,6 +63263,13 @@ CertificatePathStatusCodes PKIX::check_ocsp(const std::vector<X509_Certificate>&
 CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
                                            const std::vector<std::optional<X509_CRL>>& crls,
                                            std::chrono::system_clock::time_point ref_time) {
+   return PKIX::check_crl(cert_path, crls, ref_time, Path_Validation_Restrictions());
+}
+
+CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
+                                           const std::vector<std::optional<X509_CRL>>& crls,
+                                           std::chrono::system_clock::time_point ref_time,
+                                           const Path_Validation_Restrictions& restrictions) {
    if(cert_path.empty()) {
       throw Invalid_Argument("PKIX::check_crl cert_path empty");
    }
@@ -58405,9 +63310,14 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
             status.insert(Certificate_Status_Code::CRL_HAS_EXPIRED);
          }
 
-         auto ca_key = ca.subject_public_key();
-         if(crls[i]->check_signature(*ca_key) == false) {
+         const auto ca_key = ca.subject_public_key();
+         const auto sig_status = crls[i]->verify_signature(*ca_key);
+         const auto& trusted_hashes = restrictions.trusted_hashes();
+
+         if(sig_status.first != Certificate_Status_Code::VERIFIED) {
             status.insert(Certificate_Status_Code::CRL_BAD_SIGNATURE);
+         } else if(!trusted_hashes.empty() && !trusted_hashes.contains(sig_status.second)) {
+            status.insert(Certificate_Status_Code::UNTRUSTED_HASH);
          } else {
             /*
             RFC 5280 5.2 "If a CRL contains a critical extension that the
@@ -58451,6 +63361,13 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
 CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
                                            const std::vector<Certificate_Store*>& certstores,
                                            std::chrono::system_clock::time_point ref_time) {
+   return PKIX::check_crl(cert_path, certstores, ref_time, Path_Validation_Restrictions());
+}
+
+CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
+                                           const std::vector<Certificate_Store*>& certstores,
+                                           std::chrono::system_clock::time_point ref_time,
+                                           const Path_Validation_Restrictions& restrictions) {
    if(cert_path.empty()) {
       throw Invalid_Argument("PKIX::check_crl cert_path empty");
    }
@@ -58465,7 +63382,7 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
       if(cert_path[i].skip_revocation_check()) {
          continue;
       }
-      for(auto* certstore : certstores) {
+      for(const auto* certstore : certstores) {
          crls[i] = certstore->find_crl_for(cert_path[i]);
          if(crls[i]) {
             break;
@@ -58473,7 +63390,7 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
       }
    }
 
-   return PKIX::check_crl(cert_path, crls, ref_time);
+   return PKIX::check_crl(cert_path, crls, ref_time, restrictions);
 }
 
 #if defined(BOTAN_HAS_ONLINE_REVOCATION_CHECKS)
@@ -58513,7 +63430,7 @@ CertificatePathStatusCodes PKIX::check_ocsp_online(const std::vector<X509_Certif
                return OCSP::Response::dummy_no_revocation_url_response();
             }));
          } else {
-            auto ocsp_req = OCSP::Request(issuer, subject);
+            const auto ocsp_req = OCSP::Request(issuer, subject);
             ocsp_response_futures.emplace_back(
                std::async(std::launch::async, [ocsp_urls, ocsp_req, timeout]() -> std::optional<OCSP::Response> {
                   HTTP::Response http;
@@ -58563,6 +63480,15 @@ CertificatePathStatusCodes PKIX::check_crl_online(const std::vector<X509_Certifi
                                                   Certificate_Store_In_Memory* crl_store,
                                                   std::chrono::system_clock::time_point ref_time,
                                                   std::chrono::milliseconds timeout) {
+   return PKIX::check_crl_online(cert_path, certstores, crl_store, ref_time, timeout, Path_Validation_Restrictions());
+}
+
+CertificatePathStatusCodes PKIX::check_crl_online(const std::vector<X509_Certificate>& cert_path,
+                                                  const std::vector<Certificate_Store*>& certstores,
+                                                  Certificate_Store_In_Memory* crl_store,
+                                                  std::chrono::system_clock::time_point ref_time,
+                                                  std::chrono::milliseconds timeout,
+                                                  const Path_Validation_Restrictions& restrictions) {
    if(cert_path.empty()) {
       throw Invalid_Argument("PKIX::check_crl_online cert_path empty");
    }
@@ -58582,7 +63508,7 @@ CertificatePathStatusCodes PKIX::check_crl_online(const std::vector<X509_Certifi
          continue;
       }
 
-      for(auto* certstore : certstores) {
+      for(const auto* certstore : certstores) {
          crls[i] = certstore->find_crl_for(cert);
          if(crls[i].has_value()) {
             break;
@@ -58607,7 +63533,7 @@ CertificatePathStatusCodes PKIX::check_crl_online(const std::vector<X509_Certifi
             }));
          } else {
             future_crls.emplace_back(std::async(std::launch::async, [cdp_uris, timeout]() -> std::optional<X509_CRL> {
-               auto http = HTTP::GET_sync(
+               const auto http = HTTP::GET_sync(
                   cdp_uris[0], HTTP::RequestLimits().set_timeout(timeout).set_max_body_size(32 * 1024 * 1024));
 
                http.throw_unless_ok();
@@ -58629,7 +63555,7 @@ CertificatePathStatusCodes PKIX::check_crl_online(const std::vector<X509_Certifi
       }
    }
 
-   auto crl_status = PKIX::check_crl(cert_path, crls, ref_time);
+   auto crl_status = PKIX::check_crl(cert_path, crls, ref_time, restrictions);
 
    if(crl_store != nullptr) {
       for(size_t i = 0; i != crl_status.size(); ++i) {
@@ -58784,7 +63710,7 @@ Certificate_Status_Code PKIX::overall_status(const CertificatePathStatusCodes& c
    // take the "worst" error as overall
    for(const std::set<Certificate_Status_Code>& s : cert_status) {
       if(!s.empty()) {
-         auto worst = *s.rbegin();
+         const auto worst = *s.rbegin();
          // Leave informative OCSP/CRL confirmations on cert-level status only
          if(worst >= Certificate_Status_Code::FIRST_ERROR_STATUS && worst > overall_status) {
             overall_status = worst;
@@ -58836,7 +63762,8 @@ Path_Validation_Result x509_path_validate(const std::vector<X509_Certificate>& e
 
       // Skip revocation checks if the chain already has fatal errors.
       if(PKIX::overall_status(status) < Certificate_Status_Code::FIRST_ERROR_STATUS_TO_SKIP_REVOCATION) {
-         const CertificatePathStatusCodes crl_status = PKIX::check_crl(*cert_path, trusted_roots, ref_time);
+         const CertificatePathStatusCodes crl_status =
+            PKIX::check_crl(*cert_path, trusted_roots, ref_time, restrictions);
 
          CertificatePathStatusCodes ocsp_status;
 
@@ -58990,6 +63917,12 @@ Path_Validation_Restrictions::Path_Validation_Restrictions(bool require_rev,
    m_trusted_hashes.insert("SHAKE-256(336)");  // SLH-DSA-SHAKE-192f
    m_trusted_hashes.insert("SHAKE-256(376)");  // SLH-DSA-SHAKE-256s
    m_trusted_hashes.insert("SHAKE-256(392)");  // SLH-DSA-SHAKE-256f
+
+   // Hashes used by HSS-LMS and XMSS parameter sets
+   m_trusted_hashes.insert("SHAKE-128(256)");          // XMSS-SHAKE_*_256
+   m_trusted_hashes.insert("SHAKE-256(192)");          // HSS-LMS and XMSS with SHAKE-256/192
+   m_trusted_hashes.insert("SHAKE-256(256)");          // HSS-LMS and XMSS with SHAKE-256/256
+   m_trusted_hashes.insert("Truncated(SHA-256,192)");  // HSS-LMS and XMSS with SHA-256/192
 }
 
 namespace {
@@ -59061,7 +63994,7 @@ std::string Path_Validation_Result::warnings_string() const {
    const std::string sep(", ");
    std::ostringstream oss;
    for(size_t i = 0; i < m_warnings.size(); i++) {
-      for(auto code : m_warnings[i]) {
+      for(const auto code : m_warnings[i]) {
          oss << "[" << std::to_string(i) << "] " << status_string(code) << sep;
       }
    }

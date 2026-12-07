@@ -1,5 +1,5 @@
 /*
-* Botan 3.13.0 Amalgamation
+* Botan 3.14.1 Amalgamation
 * (C) 1999-2023 The Botan Authors
 *
 * Botan is released under the Simplified BSD License (see license.txt)
@@ -34,9 +34,21 @@
 #include <variant>
 #include <vector>
 
+#ifndef BOTAN_ALLOCATOR_HELPERS_H_
+#define BOTAN_ALLOCATOR_HELPERS_H_
+
+#ifndef BOTAN_TYPES_H_
+#define BOTAN_TYPES_H_
+
+#ifndef BOTAN_API_ANNOTATIONS_H_
+#define BOTAN_API_ANNOTATIONS_H_
+
+#ifndef BOTAN_BUILD_INFO_H_
+#define BOTAN_BUILD_INFO_H_
+
 /**
 * @file  build.h
-* @brief Build configuration for Botan 3.13.0
+* @brief Build configuration for Botan 3.14.1
 */
 
 /* NOLINTBEGIN(*-macro-usage,*-macro-to-enum) */
@@ -59,12 +71,12 @@
 /**
 * The minor version of the release
 */
-#define BOTAN_VERSION_MINOR 13
+#define BOTAN_VERSION_MINOR 14
 
 /**
 * The patch version of the release
 */
-#define BOTAN_VERSION_PATCH 0
+#define BOTAN_VERSION_PATCH 1
 
 /**
  * Expands to an integer of the form YYYYMMDD if this is an official
@@ -75,7 +87,7 @@
  *
  * TODO(Botan4) remove this
  */
-#define BOTAN_VERSION_DATESTAMP 20260813
+#define BOTAN_VERSION_DATESTAMP 20261106
 
 /**
  * A string set to the release type
@@ -95,7 +107,7 @@
  *
  * TODO(Botan4) remove this
  */
-#define BOTAN_VERSION_VC_REVISION "git:2a81eef56c96c237e590c27f9a75e60317c9c700"
+#define BOTAN_VERSION_VC_REVISION "git:01af88c039fcfaedc418b1af4d6d3a139674e591"
 
 /**
  * A macro expanding to a string that is set at build time using the
@@ -183,8 +195,7 @@
 #define BOTAN_HAS_PEM_CODEC 20131128
 #define BOTAN_HAS_PKCS11 20160219
 #define BOTAN_HAS_PKCS5_PBES2 20141119
-#define BOTAN_HAS_PUBLIC_KEY_CRYPTO 20131128
-#define BOTAN_HAS_RSA_ENCRYPTION_PADDING 20250720
+#define BOTAN_HAS_PUBLIC_KEY_CRYPTO 20260815
 #define BOTAN_HAS_SHA1 20131128
 #define BOTAN_HAS_SHA2_32 20131128
 #define BOTAN_HAS_SHA2_64 20131128
@@ -195,6 +206,7 @@
 #define BOTAN_HAS_SHA_512_256 20250130
 #define BOTAN_HAS_STATEFUL_RNG 20160819
 #define BOTAN_HAS_SYSTEM_RNG 20141202
+#define BOTAN_HAS_TELEPHONE_NUMBER 20260928
 #define BOTAN_HAS_URI 20260512
 #define BOTAN_HAS_X509 20260519
 #define BOTAN_HAS_X509_CERTIFICATES 20260519
@@ -224,6 +236,8 @@
  */
 
 /* NOLINTEND(*-macro-usage,*-macro-to-enum) */
+
+#endif
 
 // NOLINTBEGIN(*-macro-usage)
 
@@ -345,6 +359,8 @@
 #endif
 
 // NOLINTEND(*-macro-usage)
+
+#endif
 
 /**
 * MSVC does define __cplusplus but pins it at 199711L, because "legacy".
@@ -481,6 +497,8 @@ constexpr size_t DefaultBufferSize = 4096;
 
 }  // namespace Botan
 
+#endif
+
 namespace Botan {
 
 /*
@@ -530,6 +548,14 @@ class Allocator_Initializer final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_ASN1_OBJECT_TYPES_H_
+#define BOTAN_ASN1_OBJECT_TYPES_H_
+
+#ifndef BOTAN_EXCEPTION_H_
+#define BOTAN_EXCEPTION_H_
+
 
 namespace Botan {
 
@@ -1034,6 +1060,8 @@ inline void do_throw_error(const char* file, int line, const char* func, Args...
 }
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -1789,6 +1817,9 @@ to avoid breaking applications which would expect it to still be available.
 TODO(Botan4) remove this
 */
 #if defined(BOTAN_AMALGAMATION_H_) || (!defined(BOTAN_IS_BEING_BUILT) && !defined(__clang_analyzer__))
+#ifndef BOTAN_ASN1_TIME_TYPE_H_
+#define BOTAN_ASN1_TIME_TYPE_H_
+
 
 namespace Botan {
 
@@ -1913,7 +1944,14 @@ BOTAN_PUBLIC_API(2, 0) bool operator<(const ASN1_Time& x, const ASN1_Time& y);
 BOTAN_PUBLIC_API(2, 0) bool operator>(const ASN1_Time& x, const ASN1_Time& y);
 
 }  // namespace Botan
+
 #endif
+#endif
+
+#endif
+#ifndef BOTAN_ASN1_PRINT_H_
+#define BOTAN_ASN1_PRINT_H_
+
 
 namespace Botan {
 
@@ -2043,6 +2081,140 @@ class BOTAN_PUBLIC_API(2, 4) ASN1_Pretty_Printer final : public ASN1_Formatter {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_ASN1_TIME_TYPE_H_
+#define BOTAN_ASN1_TIME_TYPE_H_
+
+
+namespace Botan {
+
+/**
+* Time (GeneralizedTime/UniversalTime)
+*/
+class BOTAN_PUBLIC_API(2, 0) ASN1_Time final : public ASN1_Object {
+   public:
+      /// DER encode a ASN1_Time
+      void encode_into(DER_Encoder& to) const override;
+
+      // Decode a BER encoded ASN1_Time
+      void decode_from(BER_Decoder& from) override;
+
+      /// Return an internal string representation of the time
+      std::string to_string() const;
+
+      /// Returns a human friendly string representation of no particular formatting
+      std::string readable_string() const;
+
+      /// Return if the time has been set somehow
+      bool time_is_set() const;
+
+      /// Return the tag (UtcTime or GeneralizedTime) this time was encoded with
+      ASN1_Type tagging() const { return m_tag; }
+
+      ///  Compare this time against another
+      int32_t cmp(const ASN1_Time& other) const;
+
+      /// Create an invalid ASN1_Time
+      ASN1_Time() = default;
+
+      /// Create an ASN1_Time from seconds since epoch
+      static ASN1_Time from_seconds_since_epoch(uint64_t seconds);
+
+      /// Create a ASN1_Time from a time point
+      static ASN1_Time from_time_point(const std::chrono::system_clock::time_point& time);
+
+      /// Create a ASN1_Time from a string
+      ///
+      /// Only the fixed 13 or 15 char RFC 5280 format (eg [YY]YYMMDDHHMMSSZ) is accepted,
+      /// tag is set based on the use of 2 or 4 digit year, 2-digit years use the
+      /// 1950 breakeven point (see RFC 5280 Section 4.1.2.5.1)
+      static ASN1_Time from_string(std::string_view t_spec);
+
+      /// Create a ASN1_Time from a string
+      ///
+      /// Only the fixed 13 or 15 char RFC 5280 format (eg [YY]YYMMDDHHMMSSZ) is accepted,
+      /// based on the provided tag (which must be UtcTime or GeneralizedTime)
+      static ASN1_Time from_string(std::string_view t_spec, ASN1_Type tag);
+
+      /// Create a ASN1_Time from a time point
+      explicit ASN1_Time(const std::chrono::system_clock::time_point& time) {
+         *this = ASN1_Time::from_time_point(time);
+      }
+
+      /// Create an ASN1_Time from string
+      BOTAN_FUTURE_EXPLICIT ASN1_Time(std::string_view t_spec) { *this = ASN1_Time::from_string(t_spec); }
+
+      /// Create an ASN1_Time from string and a specified tagging (Utc or Generalized)
+      ASN1_Time(std::string_view t_spec, ASN1_Type tag) { *this = ASN1_Time::from_string(t_spec, tag); }
+
+      /// Returns a STL timepoint object
+      std::chrono::system_clock::time_point to_std_timepoint() const;
+
+      /// Return time since epoch
+      uint64_t time_since_epoch() const;
+
+   private:
+      ASN1_Time(uint16_t year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second, ASN1_Type tag);
+
+      uint16_t m_year = 0;   // range 0-9999
+      uint8_t m_month = 0;   // range 1-12
+      uint8_t m_day = 0;     // range 1-31
+      uint8_t m_hour = 0;    // range 0-23
+      uint8_t m_minute = 0;  // range 0-59
+      uint8_t m_second = 0;  // range 0-59 (leap seconds not supported)
+      ASN1_Type m_tag = ASN1_Type::NoObject;
+};
+
+/*
+* Comparison Operations
+*
+* These compare the instants represented, and ignore whether the times were
+* tagged as UtcTime or GeneralizedTime.
+*/
+
+/**
+* Compare two times
+* @return true if x is equal to y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator==(const ASN1_Time& x, const ASN1_Time& y);
+
+/**
+* Compare two times
+* @return true if x is not equal to y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator!=(const ASN1_Time& x, const ASN1_Time& y);
+
+/**
+* Compare two times
+* @return true if x is not later than y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator<=(const ASN1_Time& x, const ASN1_Time& y);
+
+/**
+* Compare two times
+* @return true if x is not earlier than y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator>=(const ASN1_Time& x, const ASN1_Time& y);
+
+/**
+* Compare two times
+* @return true if x is earlier than y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator<(const ASN1_Time& x, const ASN1_Time& y);
+
+/**
+* Compare two times
+* @return true if x is later than y
+*/
+BOTAN_PUBLIC_API(2, 0) bool operator>(const ASN1_Time& x, const ASN1_Time& y);
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_ASSERTION_CHECKING_H_
+#define BOTAN_ASSERTION_CHECKING_H_
+
+
 BOTAN_FUTURE_INTERNAL_HEADER(assert.h)
 
 namespace Botan {
@@ -2086,6 +2258,13 @@ namespace Botan {
          /* NOLINTNEXTLINE(bugprone-lambda-function-name) */    \
          Botan::throw_invalid_state(#expr, __func__, __FILE__); \
       }                                                         \
+   } while(0)
+
+#define BOTAN_STATE_CHECK_MSG(expr, msg)                      \
+   /* NOLINTNEXTLINE(*-avoid-do-while) */                     \
+   do {                                                       \
+      if(!(expr))                                             \
+         Botan::throw_invalid_state(msg, __func__, __FILE__); \
    } while(0)
 
 /**
@@ -2201,6 +2380,17 @@ constexpr void ignore_params([[maybe_unused]] const T&... args) {}
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_AUTO_SEEDING_RNG_H_
+#define BOTAN_AUTO_SEEDING_RNG_H_
+
+#ifndef BOTAN_RANDOM_NUMBER_GENERATOR_H_
+#define BOTAN_RANDOM_NUMBER_GENERATOR_H_
+
+#ifndef BOTAN_CONCEPTS_H_
+#define BOTAN_CONCEPTS_H_
+
+
 namespace Botan {
 
 /**
@@ -2275,9 +2465,19 @@ template <typename T>
 concept resizable_byte_buffer =
    contiguous_container<T> && resizable_container<T> && std::same_as<typename T::value_type, uint8_t>;
 
+/// The concept of a std::vector<uint8_t> with an arbitrary allocator. In our
+/// context, that's usually std::vector<uint8_t> or secure_vector<uint8_t>.
+template <typename T>
+concept ordinary_byte_vector = std::same_as<T, std::vector<uint8_t, typename T::allocator_type>>;
+
 }  // namespace concepts
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_SECURE_MEMORY_BUFFERS_H_
+#define BOTAN_SECURE_MEMORY_BUFFERS_H_
+
 
 #if !defined(BOTAN_IS_BEING_BUILT) && !defined(BOTAN_DISABLE_DEPRECATED_FEATURES)
    // TODO(Botan4) remove this
@@ -2531,6 +2731,8 @@ void zap(std::vector<T, Alloc>& vec) {
 
 }  // namespace Botan
 
+#endif
+
 
 /*
 * We only include <chrono> in downstream applications to avoid
@@ -2616,26 +2818,33 @@ class BOTAN_PUBLIC_API(2, 0) RandomNumberGenerator {
       virtual bool accepts_input() const = 0;
 
       /**
-      * Incorporate some additional data into the RNG state. For
-      * example adding nonces or timestamps from a peer's protocol
-      * message can help hedge against VM state rollback attacks.
+      * Provide seed material to the RNG.
+      *
+      * The caller asserts that the input is full entropy seed material. For a
+      * stateful RNG such as HMAC_DRBG, an input of at least security_level()
+      * bits marks the RNG as seeded.
+      *
+      * To mix in data of unknown quality (nonces, timestamps, values from a
+      * peer's protocol message) without affecting the seeded state, instead
+      * call randomize_with_input with an empty output buffer.
+      *
       * A few RNG types do not accept any externally provided input,
       * in which case this function is a no-op.
       *
       * @param input a byte array containing the entropy to be added
       * @throws Exception may throw if the RNG accepts input, but adding the entropy failed.
       */
-      void add_entropy(std::span<const uint8_t> input) { this->fill_bytes_with_input({}, input); }
+      void add_entropy(std::span<const uint8_t> input) { this->accept_seed_material(input); }
 
       /**
-      * Incorporate some additional data into the RNG state
+      * Provide seed material to the RNG, see add_entropy
       * @param input a byte array containing the entropy to be added
       * @param length the number of bytes in input
       */
       void add_entropy(const uint8_t input[], size_t length) { this->add_entropy(std::span(input, length)); }
 
       /**
-      * Incorporate some additional data into the RNG state.
+      * Provide seed material to the RNG, see add_entropy
       */
       template <typename T>
          requires std::is_standard_layout_v<T> && std::is_trivial_v<T>
@@ -2644,14 +2853,17 @@ class BOTAN_PUBLIC_API(2, 0) RandomNumberGenerator {
       }
 
       /**
-      * Incorporate entropy into the RNG state then produce output.
-      * Some RNG types implement this using a single operation, default
-      * calls add_entropy + randomize in sequence.
+      * Incorporate additional input into the RNG state then produce output.
       *
       * Use this to further bind the outputs to your current
       * process/protocol state. For instance if generating a new key
       * for use in a session, include a session ID or other such
       * value. See NIST SP 800-90 A, B, C series for more ideas.
+      *
+      * The input is never credited as entropy: if the output buffer is
+      * empty, the input is mixed into the state of a stateful RNG without
+      * affecting whether it is considered seeded. Use add_entropy to
+      * provide seed material.
       *
       * @param output buffer to hold the random output
       * @param input entropy buffer to incorporate
@@ -2678,9 +2890,9 @@ class BOTAN_PUBLIC_API(2, 0) RandomNumberGenerator {
       * This calls `randomize_with_input` using system specific values
       *
       * This first attempts to provide input to the underlying RNG from some system
-      * specific source. If a system RNG is available, it is queried and the output from
-      * the system RNG is used as the additional input. Otherwise 12 bytes consisting of
-      * the local clock plus the current process ID are used.
+      * specific source. The additional input consists of an 8 byte timestamp from the
+      * local clock. The remainder of the 22 byte input is filled from the system RNG if
+      * available, otherwise the current process ID is appended.
       *
       * For a stateful RNG that was already correctly seeded with sufficient
       * cryptographically secure material, using non-random but potentially unique data
@@ -2867,6 +3079,17 @@ class BOTAN_PUBLIC_API(2, 0) RandomNumberGenerator {
                                          size_t poll_bits = RandomNumberGenerator::DefaultPollBits);
 
       /**
+      * Consume seed material provided via add_entropy
+      *
+      * This is the only path through which application provided input may
+      * mark an RNG as seeded. The default implementation forwards the input
+      * to fill_bytes_with_input with an empty output buffer, which is
+      * appropriate for RNGs which do not track a seeded state. RNGs which do
+      * track a seeded state must override this function.
+      */
+      virtual void accept_seed_material(std::span<const uint8_t> input);
+
+      /**
       * Generic interface to provide entropy to a concrete implementation and to
       * fill a given buffer with random output. Both @p output and @p input may
       * be empty and should be ignored in that case. If both buffers are
@@ -2934,6 +3157,8 @@ class BOTAN_PUBLIC_API(2, 0) Null_RNG final : public RandomNumberGenerator {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -3031,6 +3256,9 @@ class BOTAN_PUBLIC_API(2, 0) AutoSeeded_RNG final : public RandomNumberGenerator
       AutoSeeded_RNG(const AutoSeeded_RNG& other) = delete;
       /**
       * Move constructor
+      *
+      * The moved-from object reports itself as unseeded and all other
+      * operations on it throw Invalid_State.
       */
       AutoSeeded_RNG(AutoSeeded_RNG&& other) noexcept;
       AutoSeeded_RNG& operator=(const AutoSeeded_RNG& other) = delete;
@@ -3041,11 +3269,18 @@ class BOTAN_PUBLIC_API(2, 0) AutoSeeded_RNG final : public RandomNumberGenerator
    private:
       void fill_bytes_with_input(std::span<uint8_t> out, std::span<const uint8_t> in) override;
 
+      void accept_seed_material(std::span<const uint8_t> input) override;
+
    private:
       std::unique_ptr<Stateful_RNG> m_rng;
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_BASE64_CODEC_H_
+#define BOTAN_BASE64_CODEC_H_
+
 
 namespace Botan {
 
@@ -3171,6 +3406,154 @@ size_t BOTAN_PUBLIC_API(2, 1) base64_encode_max_output(size_t input_length);
 size_t BOTAN_PUBLIC_API(2, 1) base64_decode_max_output(size_t input_length);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_BER_DECODER_H_
+#define BOTAN_BER_DECODER_H_
+
+#ifndef BOTAN_STRONG_TYPE_HELPERS_H_
+#define BOTAN_STRONG_TYPE_HELPERS_H_
+
+
+namespace Botan {
+
+template <typename T, typename Tag, typename... Capabilities>
+class Strong;
+
+/**
+ * Trait that detects whether the given types are a Strong<> instantiation
+ */
+template <typename... Ts>
+struct is_strong_type : std::false_type {};
+
+/// @copydoc is_strong_type
+template <typename... Ts>
+struct is_strong_type<Strong<Ts...>> : std::true_type {};
+
+template <typename... Ts>
+constexpr bool is_strong_type_v = is_strong_type<std::remove_const_t<Ts>...>::value;
+
+namespace concepts {
+
+template <class T>
+concept strong_type = is_strong_type_v<T>;
+
+template <class T>
+concept contiguous_strong_type = strong_type<T> && contiguous_container<T>;
+
+template <class T>
+concept integral_strong_type = strong_type<T> && std::integral<typename T::wrapped_type>;
+
+template <class T>
+concept unsigned_integral_strong_type = strong_type<T> && std::unsigned_integral<typename T::wrapped_type>;
+
+}  // namespace concepts
+
+template <concepts::contiguous_strong_type T>
+class StrongSpan;
+
+/**
+ * Trait that detects whether the given type is a StrongSpan<> instantiation
+ */
+template <typename>
+struct is_strong_span : std::false_type {};
+
+/// @copydoc is_strong_span
+template <typename T>
+struct is_strong_span<StrongSpan<T>> : std::true_type {};
+
+template <typename T>
+constexpr bool is_strong_span_v = is_strong_span<T>::value;
+
+namespace detail {
+
+/**
+ * Resolves to the type wrapped by a strong type, or to T itself if T is
+ * not a strong type
+ */
+template <typename T>
+struct wrapped_type_helper {
+      /// The resolved type
+      using type = T;
+};
+
+/// @copydoc wrapped_type_helper
+template <concepts::strong_type T>
+struct wrapped_type_helper<T> {
+      /// The resolved type
+      using type = typename T::wrapped_type;
+};
+
+}  // namespace detail
+
+/**
+ * @brief Extracts the wrapped type from a strong type.
+ *
+ * If the provided type is not a strong type, it is returned as is.
+ *
+ * @note This is meant as a helper for generic code that needs to deal with both
+ *       wrapped strong types and bare objects. Use the ordinary `::wrapped_type`
+ *       declaration if you know that you are dealing with a strong type.
+ */
+template <typename T>
+using strong_type_wrapped_type = typename detail::wrapped_type_helper<std::remove_cvref_t<T>>::type;
+
+/**
+ * @brief Generically unwraps a strong type to its underlying type.
+ *
+ * If the provided type is not a strong type, it is returned as is.
+ *
+ * @note This is meant as a helper for generic code that needs to deal with both
+ *       wrapped strong types and bare objects. Use the ordinary `get()` method
+ *       if you know that you are dealing with a strong type.
+ *
+ * @param t  value to be unwrapped
+ * @return   the unwrapped value
+ */
+template <typename T>
+[[nodiscard]] constexpr decltype(auto) unwrap_strong_type(T&& t) {
+   if constexpr(!concepts::strong_type<std::remove_cvref_t<T>>) {
+      // If the parameter type isn't a strong type, return it as is.
+      return std::forward<T>(t);
+   } else {
+      // Unwrap the strong type and return the underlying value.
+      return std::forward<T>(t).get();
+   }
+}
+
+/**
+ * @brief Wraps a value into a caller-defined (strong) type.
+ *
+ * If the provided object @p t is already of type @p T, it is returned as is.
+ *
+ * @note This is meant as a helper for generic code that needs to deal with both
+ *       wrapped strong types and bare objects. Use the ordinary constructor if
+ *       you know that you are dealing with a bare value type.
+ *
+ * @param t  value to be wrapped
+ * @return   the wrapped value
+ */
+template <typename T, typename ParamT>
+   requires std::constructible_from<T, ParamT> ||
+            (concepts::strong_type<T> && std::constructible_from<typename T::wrapped_type, ParamT>)
+[[nodiscard]] constexpr decltype(auto) wrap_strong_type(ParamT&& t) {
+   if constexpr(std::same_as<std::remove_cvref_t<ParamT>, T>) {
+      // Noop, if the parameter type already is the desired return type.
+      return std::forward<ParamT>(t);
+   } else if constexpr(std::constructible_from<T, ParamT>) {
+      // Implicit conversion from the parameter type to the return type.
+      return T{std::forward<ParamT>(t)};
+   } else {
+      // Explicitly calling the wrapped type's constructor to support
+      // implicit conversions on types that mark their constructors as explicit.
+      static_assert(concepts::strong_type<T> && std::constructible_from<typename T::wrapped_type, ParamT>);
+      return T{typename T::wrapped_type{std::forward<ParamT>(t)}};
+   }
+}
+
+}  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -3298,6 +3681,8 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
             std::optional<size_t> m_max_object_size;
             bool m_reject_default_value_encoding;
       };
+
+      // TODO(Botan4) have the various Limits arguments default to Limits::DER()
 
       /**
       * Set up to BER decode the data in buf of length len
@@ -3488,17 +3873,16 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       /**
       * Save all the bytes remaining in the source
       *
-      * @param out where the remaining bytes are written
+      * @param out_wrapped where the remaining bytes are written
       */
-      template <typename Alloc>
-      BER_Decoder& raw_bytes(std::vector<uint8_t, Alloc>& out) {
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& raw_bytes(T& out_wrapped) {
+         auto& out = unwrap_strong_type(out_wrapped);
          out.clear();
-         for(;;) {
-            if(auto next = this->read_next_byte()) {
-               out.push_back(*next);
-            } else {
-               break;
-            }
+         uint8_t buf[64];
+         while(const size_t got = this->read_bytes(std::span{buf})) {
+            out.insert(out.end(), buf, buf + got);
          }
          return (*this);
       }
@@ -3538,9 +3922,27 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       * @param out where the contents are written
       * @param real_type either ASN1_Type::OctetString or ASN1_Type::BitString
       */
-      template <typename Alloc>
-      BER_Decoder& decode(std::vector<uint8_t, Alloc>& out, ASN1_Type real_type) {
-         return decode(out, real_type, real_type, ASN1_Class::Universal);
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode(T& out, ASN1_Type real_type) {
+         return decode(unwrap_strong_type(out), real_type, real_type, ASN1_Class::Universal);
+      }
+
+      /**
+      * Decode a BIT STRING or OCTET STRING with an IMPLICIT tagging
+      *
+      * @param v where the contents are written
+      * @param real_type either ASN1_Type::OctetString or ASN1_Type::BitString
+      * @param type_tag the expected type tag
+      * @param class_tag the expected class tag
+      */
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode(T& v,
+                          ASN1_Type real_type,
+                          ASN1_Type type_tag,
+                          ASN1_Class class_tag = ASN1_Class::ContextSpecific) {
+         return decode_into_byte_vector(unwrap_strong_type(v), real_type, type_tag, class_tag);
       }
 
       /**
@@ -3571,32 +3973,6 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       BER_Decoder& decode(BigInt& v, ASN1_Type type_tag, ASN1_Class class_tag = ASN1_Class::ContextSpecific);
 
       /**
-      * Decode a BIT STRING or OCTET STRING with an IMPLICIT tagging
-      *
-      * @param v where the contents are written
-      * @param real_type either ASN1_Type::OctetString or ASN1_Type::BitString
-      * @param type_tag the expected type tag
-      * @param class_tag the expected class tag
-      */
-      BER_Decoder& decode(std::vector<uint8_t>& v,
-                          ASN1_Type real_type,
-                          ASN1_Type type_tag,
-                          ASN1_Class class_tag = ASN1_Class::ContextSpecific);
-
-      /**
-      * Decode a BIT STRING or OCTET STRING with an IMPLICIT tagging
-      *
-      * @param v where the contents are written
-      * @param real_type either ASN1_Type::OctetString or ASN1_Type::BitString
-      * @param type_tag the expected type tag
-      * @param class_tag the expected class tag
-      */
-      BER_Decoder& decode(secure_vector<uint8_t>& v,
-                          ASN1_Type real_type,
-                          ASN1_Type type_tag,
-                          ASN1_Class class_tag = ASN1_Class::ContextSpecific);
-
-      /**
       * Decode a BIT STRING, retaining the count of unused bits
       *
       * @param out where the value is written
@@ -3610,14 +3986,16 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       /**
       * Decode a BIT STRING, throwing unless it has no unused bits
       *
-      * @param out where the bits are written
+      * @param out_wrapped where the bits are written
       * @param type_tag the expected type tag
       * @param class_tag the expected class tag
       */
-      template <typename Alloc>
-      BER_Decoder& decode_octet_aligned_bitstring(std::vector<uint8_t, Alloc>& out,
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode_octet_aligned_bitstring(T& out_wrapped,
                                                   ASN1_Type type_tag = ASN1_Type::BitString,
                                                   ASN1_Class class_tag = ASN1_Class::Universal) {
+         auto& out = unwrap_strong_type(out_wrapped);
          ASN1_BitString bits;
          decode_bitstring(bits, type_tag, class_tag);
 
@@ -3868,17 +4246,19 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       /**
       * Decode an OPTIONAL string type, clearing @p out if it is absent
       *
-      * @param out where the contents are written
+      * @param out_wrapped where the contents are written
       * @param real_type the type tag the contents should be parsed as
       * @param expected_tag the expected tag number
       * @param class_tag the expected class tag
       */
-      template <typename Alloc>
-      BER_Decoder& decode_optional_string(std::vector<uint8_t, Alloc>& out,
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode_optional_string(T& out_wrapped,
                                           ASN1_Type real_type,
                                           uint32_t expected_tag,
                                           ASN1_Class class_tag = ASN1_Class::ContextSpecific) {
          BER_Object obj = get_next_object();
+         auto& out = unwrap_strong_type(out_wrapped);
 
          const ASN1_Type type_tag = static_cast<ASN1_Type>(expected_tag);
 
@@ -3905,8 +4285,9 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       * @param expected_tag the expected type tag
       * @param class_tag the expected class tag
       */
-      template <typename Alloc>
-      BER_Decoder& decode_optional_string(std::vector<uint8_t, Alloc>& out,
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode_optional_string(T& out,
                                           ASN1_Type real_type,
                                           ASN1_Type expected_tag,
                                           ASN1_Class class_tag = ASN1_Class::ContextSpecific) {
@@ -3917,15 +4298,17 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       * Decode an OPTIONAL BIT STRING with no unused bits, clearing @p out if it
       * is absent
       *
-      * @param out where the bits are written
+      * @param out_wrapped where the bits are written
       * @param expected_tag the expected tag number
       * @param class_tag the expected class tag
       */
-      template <typename Alloc>
-      BER_Decoder& decode_optional_octet_aligned_bitstring(std::vector<uint8_t, Alloc>& out,
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode_optional_octet_aligned_bitstring(T& out_wrapped,
                                                            uint32_t expected_tag,
                                                            ASN1_Class class_tag = ASN1_Class::ContextSpecific) {
          BER_Object obj = get_next_object();
+         auto& out = unwrap_strong_type(out_wrapped);
 
          const ASN1_Type type_tag = static_cast<ASN1_Type>(expected_tag);
 
@@ -3952,8 +4335,9 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
       * @param expected_tag the expected type tag
       * @param class_tag the expected class tag
       */
-      template <typename Alloc>
-      BER_Decoder& decode_optional_octet_aligned_bitstring(std::vector<uint8_t, Alloc>& out,
+      template <typename T>
+         requires concepts::ordinary_byte_vector<strong_type_wrapped_type<T>>
+      BER_Decoder& decode_optional_octet_aligned_bitstring(T& out,
                                                            ASN1_Type expected_tag,
                                                            ASN1_Class class_tag = ASN1_Class::ContextSpecific) {
          return decode_optional_octet_aligned_bitstring(out, static_cast<uint32_t>(expected_tag), class_tag);
@@ -3966,7 +4350,19 @@ class BOTAN_PUBLIC_API(2, 0) BER_Decoder final {
 
       std::optional<uint8_t> read_next_byte();
 
+      size_t read_bytes(std::span<uint8_t> out);
+
       BER_Object get_next_value(size_t sizeofT, ASN1_Type type_tag, ASN1_Class class_tag);
+
+      BER_Decoder& decode_into_byte_vector(std::vector<uint8_t>& v,
+                                           ASN1_Type real_type,
+                                           ASN1_Type type_tag,
+                                           ASN1_Class class_tag = ASN1_Class::ContextSpecific);
+
+      BER_Decoder& decode_into_byte_vector(secure_vector<uint8_t>& v,
+                                           ASN1_Type real_type,
+                                           ASN1_Type type_tag,
+                                           ASN1_Class class_tag = ASN1_Class::ContextSpecific);
 
       Limits m_limits;
       BER_Decoder* m_parent = nullptr;
@@ -4062,6 +4458,11 @@ bool BER_Decoder::decode_optional_list(std::vector<T>& vec, ASN1_Type type_tag, 
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_BIGINT_H_
+#define BOTAN_BIGINT_H_
+
+
 namespace Botan {
 
 class RandomNumberGenerator;
@@ -4125,7 +4526,7 @@ class BOTAN_PUBLIC_API(2, 0) BigInt final {
        *
        * Prefer BigInt::from_u64
        */
-      BigInt(uint64_t n);  // NOLINT(*-explicit-conversions) TODO(Botan4) make this explicit
+      BigInt(uint64_t n);  // NOLINT(*-explicit-conversions,*-explicit-constructor) TODO(Botan4) make this explicit
 
       /**
        * Copy Constructor
@@ -5152,9 +5553,6 @@ class BOTAN_PUBLIC_API(2, 0) BigInt final {
             void set_word_at(size_t i, word w) {
                invalidate_sig_words();
                if(i >= m_reg.size()) {
-                  if(w == 0) {
-                     return;
-                  }
                   grow_to(i + 1);
                }
                m_reg[i] = w;
@@ -5490,6 +5888,14 @@ BOTAN_PUBLIC_API(2, 0) std::istream& operator>>(std::istream& stream, BigInt& n)
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_BLOCK_CIPHER_H_
+#define BOTAN_BLOCK_CIPHER_H_
+
+#ifndef BOTAN_SYMMETRIC_ALGORITHM_H_
+#define BOTAN_SYMMETRIC_ALGORITHM_H_
+
+
 namespace Botan {
 
 class OctetString;
@@ -5678,6 +6084,8 @@ class BOTAN_PUBLIC_API(2, 0) SymmetricAlgorithm {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -5913,6 +6321,11 @@ class Block_Cipher_Fixed_Params : public BaseClass {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_BUFFERED_COMPUTATION_H_
+#define BOTAN_BUFFERED_COMPUTATION_H_
+
+
 namespace Botan {
 
 /**
@@ -6084,6 +6497,17 @@ class BOTAN_PUBLIC_API(2, 0) Buffered_Computation /* NOLINT(*special-member-func
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_CERT_STORE_H_
+#define BOTAN_CERT_STORE_H_
+
+#ifndef BOTAN_PKIX_TYPES_H_
+#define BOTAN_PKIX_TYPES_H_
+
+
+#ifndef BOTAN_DNS_NAME_H_
+#define BOTAN_DNS_NAME_H_
+
 
 namespace Botan {
 
@@ -6177,6 +6601,11 @@ class BOTAN_PUBLIC_API(3, 13) DNSName final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_EMAIL_ADDRESS_H_
+#define BOTAN_EMAIL_ADDRESS_H_
+
 
 namespace Botan {
 
@@ -6291,6 +6720,11 @@ class BOTAN_PUBLIC_API(3, 13) SmtpUtf8Mailbox final {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_IPV4_ADDRESS_H_
+#define BOTAN_IPV4_ADDRESS_H_
+
+
 namespace Botan {
 
 /**
@@ -6303,6 +6737,18 @@ class BOTAN_PUBLIC_API(3, 12) IPv4Address final {
       * @param ip the address as a 32-bit big-endian integer
       */
       explicit IPv4Address(uint32_t ip) : m_ip(ip) {}
+
+      /**
+      * Create an address from its 4 byte big-endian encoding
+      * @param ip the bytes of the address
+      */
+      explicit IPv4Address(std::span<const uint8_t, 4> ip);
+
+      /**
+      * Create an address from its 4 byte big-endian encoding
+      * @param ip the bytes of the address
+      */
+      explicit IPv4Address(std::array<uint8_t, 4> ip) : IPv4Address(std::span<const uint8_t, 4>(ip)) {}
 
       /**
       * Convert a dotted-decimal string to an IPv4Address
@@ -6416,6 +6862,9 @@ class BOTAN_PUBLIC_API(3, 12) IPv4Subnet final {
       /// True iff @p ip falls within this subnet.
       bool contains(const IPv4Address& ip) const;
 
+      /// The last address in this subnet (all host bits set)
+      IPv4Address last_address() const;
+
       /// CIDR-style "10.0.0.0/8".
       std::string to_string() const;
 
@@ -6435,6 +6884,11 @@ class BOTAN_PUBLIC_API(3, 12) IPv4Subnet final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_IPV6_ADDRESS_H_
+#define BOTAN_IPV6_ADDRESS_H_
+
 
 namespace Botan {
 
@@ -6498,6 +6952,9 @@ class BOTAN_PUBLIC_API(3, 12) IPv6Address final {
       * @return the 16 byte big-endian encoding of the address
       */
       std::array<uint8_t, 16> address() const { return m_ip; }
+
+      /// The address as sixteen bytes, network-byte-order.
+      std::array<uint8_t, 16> to_bytes() const { return m_ip; }
 
       /**
       * Convert an IPv6 address to the RFC 5952 canonical text form:
@@ -6579,6 +7036,9 @@ class BOTAN_PUBLIC_API(3, 12) IPv6Subnet final {
       /// True iff @p ip falls within this subnet.
       bool contains(const IPv6Address& ip) const;
 
+      /// The last address in this subnet (all host bits set)
+      IPv6Address last_address() const;
+
       /// CIDR-style "2001:db8::/32".
       std::string to_string() const;
 
@@ -6598,6 +7058,11 @@ class BOTAN_PUBLIC_API(3, 12) IPv6Subnet final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_PKIX_ENUMS_H_
+#define BOTAN_X509_PKIX_ENUMS_H_
+
 
 namespace Botan {
 
@@ -6680,6 +7145,7 @@ enum class Certificate_Status_Code : uint16_t {
    NO_REV_AVAIL_INVALID_USE = 4013,
    INVALID_OCSP_NOCHECK = 4014,
    CRL_HAS_UNKNOWN_CRITICAL_EXTENSION = 4015,
+   TN_AUTH_LIST_ERROR = 4016,
 
    // OCSP errors
    OCSP_SIGNATURE_ERROR = 4501,
@@ -6746,7 +7212,7 @@ class BOTAN_PUBLIC_API(3, 0) Key_Constraints final {
       Key_Constraints& operator=(Key_Constraints&& other) = default;
       ~Key_Constraints() = default;
 
-      // NOLINTNEXTLINE(*-explicit-conversions)
+      // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
       Key_Constraints(Key_Constraints::Bits bits) : m_value(bits) {}
 
       explicit Key_Constraints(uint32_t bits) : m_value(bits) {}
@@ -6829,7 +7295,7 @@ class BOTAN_PUBLIC_API(3, 13) ReasonFlags final {
                                                     CessationOfOperation | CertificateHold | PrivilegeWithdrawn |
                                                     AaCompromise;
 
-      // NOLINTNEXTLINE(*-explicit-conversions)
+      // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
       ReasonFlags(ReasonFlags::Bits bits) : ReasonFlags(static_cast<uint16_t>(bits)) {}
 
       explicit ReasonFlags(uint16_t bits) : m_value(bits) {
@@ -6883,6 +7349,11 @@ enum class Usage_Type : uint8_t {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_URI_H_
+#define BOTAN_URI_H_
+
 
 namespace Botan {
 
@@ -7082,6 +7553,8 @@ class BOTAN_PUBLIC_API(3, 13) URI final {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -7326,8 +7799,6 @@ class BOTAN_PUBLIC_API(2, 0) X509_DN final : public ASN1_Object {
       const std::vector<uint8_t>& _canonical_bytes() const { return m_canonical_dn_bits; }
 
    private:
-      void update_canonical_bits();
-
       // Outer vector: sequence of RDNs. Inner vector: AVAs within
       // one RDN (X.501 SET OF AttributeTypeAndValue).
       std::vector<std::vector<std::pair<OID, ASN1_String>>> m_rdn;
@@ -8039,7 +8510,7 @@ class BOTAN_PUBLIC_API(2, 0) Extensions final : public ASN1_Object {
       */
       template <typename T>
       std::unique_ptr<T> get_raw(const OID& oid) const {
-         auto extn_info = m_extension_info.find(oid);
+         const auto extn_info = m_extension_info.find(oid);
 
          if(extn_info != m_extension_info.end()) {
             // Unknown_Extension oid_name is empty
@@ -8099,10 +8570,8 @@ class BOTAN_PUBLIC_API(2, 0) Extensions final : public ASN1_Object {
             Extensions_Info(bool critical, std::unique_ptr<Certificate_Extension> ext) :
                   m_obj(std::move(ext)), m_bits(m_obj->encode_inner()), m_critical(critical) {}
 
-            Extensions_Info(bool critical,
-                            const std::vector<uint8_t>& encoding,
-                            std::unique_ptr<Certificate_Extension> ext) :
-                  m_obj(std::move(ext)), m_bits(encoding), m_critical(critical) {}
+            Extensions_Info(bool critical, std::vector<uint8_t> encoding, std::unique_ptr<Certificate_Extension> ext) :
+                  m_obj(std::move(ext)), m_bits(std::move(encoding)), m_critical(critical) {}
 
             bool is_critical() const { return m_critical; }
 
@@ -8122,6 +8591,14 @@ class BOTAN_PUBLIC_API(2, 0) Extensions final : public ASN1_Object {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_CRL_H_
+#define BOTAN_X509_CRL_H_
+
+#ifndef BOTAN_X509_OBJECT_H_
+#define BOTAN_X509_OBJECT_H_
+
 
 namespace Botan {
 
@@ -8245,6 +8722,8 @@ class BOTAN_PUBLIC_API(2, 0) X509_Object : public ASN1_Object {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -8507,6 +8986,11 @@ class BOTAN_PUBLIC_API(2, 0) X509_CRL final : public X509_Object {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_X509_CERTS_H_
+#define BOTAN_X509_CERTS_H_
+
+
 namespace Botan {
 
 class AlternativeName;
@@ -8720,9 +9204,9 @@ class BOTAN_PUBLIC_API(2, 0) X509_Certificate : public X509_Object {
       const std::vector<uint8_t>& subject_key_id() const;
 
       /**
-      * Check whether this certificate is self signed.
-      * If the DN issuer and subject agree,
-      * @return true if this certificate is self signed
+      * Check whether this certificate appears to be self signed, based on
+      * the issuer/subject names and key identifiers. The signature is not checked.
+      * @return true if this certificate appears to be self signed
       */
       bool is_self_signed() const;
 
@@ -9078,6 +9562,8 @@ BOTAN_PUBLIC_API(2, 0) bool operator!=(const X509_Certificate& cert1, const X509
 
 }  // namespace Botan
 
+#endif
+
 namespace Botan {
 
 /**
@@ -9250,6 +9736,14 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Store_In_Memory final : public Certific
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_CERT_STORE_SQL_H_
+#define BOTAN_CERT_STORE_SQL_H_
+
+#ifndef BOTAN_SQL_DATABASE_H_
+#define BOTAN_SQL_DATABASE_H_
+
 
 namespace Botan {
 
@@ -9595,6 +10089,8 @@ class BOTAN_PUBLIC_API(2, 0) SQL_Database /* NOLINT(*-special-member-functions) 
 
 }  // namespace Botan
 
+#endif
+
 namespace Botan {
 
 class Private_Key;
@@ -9704,6 +10200,10 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Store_In_SQL : public Certificate_Store
 };
 
 }  // namespace Botan
+#endif
+#ifndef BOTAN_CERT_STORE_SQLITE_H_
+#define BOTAN_CERT_STORE_SQLITE_H_
+
 
 namespace Botan {
 
@@ -9725,6 +10225,10 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Store_In_SQLite final : public Certific
                                   std::string_view table_prefix = "");
 };
 }  // namespace Botan
+#endif
+#ifndef BOTAN_CIPHER_MODE_H_
+#define BOTAN_CIPHER_MODE_H_
+
 
 namespace Botan {
 
@@ -10007,6 +10511,11 @@ inline Cipher_Mode* get_cipher_mode(std::string_view algo_spec, Cipher_Dir direc
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_UTIL_COMPILER_FLAGS_H_
+#define BOTAN_UTIL_COMPILER_FLAGS_H_
+
+
 // NOLINTBEGIN(*-macro-usage)
 
 BOTAN_FUTURE_INTERNAL_HEADER(compiler.h)
@@ -10086,6 +10595,11 @@ BOTAN_FUTURE_INTERNAL_HEADER(compiler.h)
 #endif
 
 // NOLINTEND(*-macro-usage)
+
+#endif
+#ifndef BOTAN_DATA_SRC_H_
+#define BOTAN_DATA_SRC_H_
+
 
 namespace Botan {
 
@@ -10352,6 +10866,11 @@ class BOTAN_PUBLIC_API(2, 0) DataSource_Stream final : public DataSource {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_DER_ENCODER_H_
+#define BOTAN_DER_ENCODER_H_
+
 
 namespace Botan {
 
@@ -10856,9 +11375,19 @@ class BOTAN_PUBLIC_API(2, 0) DER_Encoder final {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_EC_APOINT_H_
+#define BOTAN_EC_APOINT_H_
+
+#ifndef BOTAN_EC_POINT_FORMAT_H_
+#define BOTAN_EC_POINT_FORMAT_H_
+
+
 /*
 * This header is public, but avoid including it directly. Instead
 * get the contents via ec_group.h.
+*
+* TODO(Botan4) move EC_Point_Format to ec_group.h and remove this header
 */
 
 namespace Botan {
@@ -10897,6 +11426,8 @@ enum class EC_Point_Format : uint8_t {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -11033,6 +11564,9 @@ class BOTAN_PUBLIC_API(3, 6) EC_AffinePoint final {
       /// Point negation
       EC_AffinePoint negate() const;
 
+      /// Return the elliptic curve group this point is associated with
+      EC_Group group() const;
+
       /// Return the number of bytes of a field element
       ///
       /// A point consists of two field elements, plus possibly a header
@@ -11040,6 +11574,9 @@ class BOTAN_PUBLIC_API(3, 6) EC_AffinePoint final {
 
       /// Return true if this point is the identity element
       bool is_identity() const;
+
+      /// Convert *this to two BigInts (x, y)
+      std::pair<BigInt, BigInt> to_bigint_xy() const;
 
       /// Write the fixed length encoding of affine x coordinate
       ///
@@ -11227,6 +11764,22 @@ class BOTAN_PUBLIC_API(3, 6) EC_AffinePoint final {
       */
       const std::shared_ptr<const EC_Group_Data>& _group() const;
 
+      /**
+       * Mark this point as holding secret data
+       *
+       * @warning this is an implementation detail which is not for
+       * public use and not covered by SemVer.
+       */
+      void _const_time_poison() const;
+
+      /**
+       * Mark this point as no longer holding secret data
+       *
+       * @warning this is an implementation detail which is not for
+       * public use and not covered by SemVer.
+       */
+      void _const_time_unpoison() const;
+
    private:
       friend class EC_Mul2Table;
 
@@ -11238,6 +11791,14 @@ class BOTAN_PUBLIC_API(3, 6) EC_AffinePoint final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_ECC_DOMAIN_PARAMETERS_H_
+#define BOTAN_ECC_DOMAIN_PARAMETERS_H_
+
+#ifndef BOTAN_EC_SCALAR_H_
+#define BOTAN_EC_SCALAR_H_
+
 
 namespace Botan {
 
@@ -11343,6 +11904,11 @@ class BOTAN_PUBLIC_API(3, 6) EC_Scalar final {
          gk_x_mod_order(const EC_Scalar& scalar, RandomNumberGenerator& rng, std::vector<BigInt>& /*ws*/) {
          return EC_Scalar::gk_x_mod_order(scalar, rng);
       }
+
+      /**
+      * Return the elliptic curve group this scalar is associated with
+      */
+      EC_Group group() const;
 
       /**
       * Return the byte size of this scalar
@@ -11507,6 +12073,22 @@ class BOTAN_PUBLIC_API(3, 6) EC_Scalar final {
       */
       static EC_Scalar _from_inner(std::unique_ptr<EC_Scalar_Data> inner);
 
+      /**
+       * Mark this scalar as holding secret data
+       *
+       * @warning this is an implementation detail which is not for
+       * public use and not covered by SemVer.
+       */
+      void _const_time_poison() const;
+
+      /**
+       * Mark this scalar as no longer holding secret data
+       *
+       * @warning this is an implementation detail which is not for
+       * public use and not covered by SemVer.
+       */
+      void _const_time_unpoison() const;
+
    private:
       friend class EC_AffinePoint;
 
@@ -11518,6 +12100,8 @@ class BOTAN_PUBLIC_API(3, 6) EC_Scalar final {
 };
 
 }  // namespace Botan
+
+#endif
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
 #endif
@@ -11596,7 +12180,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       * @warning Support for explicitly encoded curve parameters is deprecated.
       * An OID must be assigned.
       */
-      BOTAN_DEPRECATED("Use alternate constructor")
+      BOTAN_DEPRECATED("Use EC_Group::register_custom_group")
       EC_Group(const BigInt& p,
                const BigInt& a,
                const BigInt& b,
@@ -11611,19 +12195,78 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       *
       * This is used for example to create custom (application-specific) curves.
       *
+      * Calling this function registers these parameters within the persistent state
+      * of the library; for example once this call completes, an ECDSA key
+      * specifying its namedCurve matching the provided OID can be decoded, and
+      * this remains true even after the EC_Group created has been destroyed.
+      * If necessary you can unregister the group using EC_Group::unregister.
+      *
       * Some build configurations do not support application specific curves, in
-      * which case this constructor will throw an exception. You can check for
+      * which case this function will throw an exception. You can check for
       * this situation beforehand using the function
       * EC_Group::supports_application_specific_group()
       *
-      * Unlike the deprecated constructor, this constructor imposes additional
+      * The following constraints are imposed on the parameters:
+      *
+      *  - An object identifier must be provided
+      *
+      *  - The prime must be at least 192 bits and at most 512 bits, and a multiple
+      *    of 32 bits.
+      *
+      *  - As an extension of the above restriction, the prime can also be exactly
+      *    the 521-bit Mersenne prime (2**521-1) or exactly the 239-bit prime used in
+      *    X9.62 239 bit groups (2**239 - 2**143 - 2**95 + 2**47 - 1)
+      *
+      *  - The prime must be congruent to 3 modulo 4
+      *
+      *  - The group order must have the same bit length as the prime. It is allowed
+      *    for the order to be larger than p, but they must have the same bit length.
+      *
+      *  - Only prime order curves (with cofactor == 1) are allowed
+      *
+      * @warning use only elliptic curve parameters that you trust
+      *
+      * @param oid an object identifier used to identify this curve
+      * @param p the elliptic curve prime (at most 521 bits)
+      * @param a the elliptic curve a param
+      * @param b the elliptic curve b param
+      * @param base_x the x coordinate of the group generator
+      * @param base_y the y coordinate of the group generator
+      * @param order the order of the group
+      */
+      BOTAN_DEPRECATED("Use EC_Group::register_custom_group")
+      EC_Group(const OID& oid,
+               const BigInt& p,
+               const BigInt& a,
+               const BigInt& b,
+               const BigInt& base_x,
+               const BigInt& base_y,
+               const BigInt& order);
+
+      /**
+      * Construct elliptic curve from the specified parameters
+      *
+      * This is used for example to create custom (application-specific) curves.
+      *
+      * This function registers these parameters within the persistent state
+      * of the library; for example once this call completes, an ECDSA key
+      * specifying its namedCurve matching the provided OID can be decoded, and
+      * this remains true even after the EC_Group returned here has been destroyed.
+      * If necessary you can unregister the group using EC_Group::unregister.
+      *
+      * Some build configurations do not support application specific curves, in
+      * which case this function will throw an exception. You can check for
+      * this situation beforehand using the function
+      * EC_Group::supports_application_specific_group()
+      *
+      * Unlike the deprecated constructor, this function imposes additional
       * restrictions on the parameters, namely:
       *
       *  - An object identifier must be provided
       *
       *  - The prime must be at least 192 bits and at most 512 bits, and a multiple
       *    of 32 bits. Currently, as long as BOTAN_DISABLE_DEPRECATED_FEATURES is not
-      *    set, this constructor accepts primes as small as 128 bits - this lower
+      *    set, this function will accept primes as small as 128 bits - this lower
       *    bound will be removed in the next major release.
       *
       *  - As an extension of the above restriction, the prime can also be exactly
@@ -11647,13 +12290,13 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       * @param base_y the y coordinate of the group generator
       * @param order the order of the group
       */
-      EC_Group(const OID& oid,
-               const BigInt& p,
-               const BigInt& a,
-               const BigInt& b,
-               const BigInt& base_x,
-               const BigInt& base_y,
-               const BigInt& order);
+      static EC_Group register_custom_group(const OID& oid,
+                                            const BigInt& p,
+                                            const BigInt& a,
+                                            const BigInt& b,
+                                            const BigInt& base_x,
+                                            const BigInt& base_y,
+                                            const BigInt& order);
 
       /**
       * Decode a DER encoded ECC domain parameter set
@@ -12041,7 +12684,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       * For internal use only
       * @return the inner representation of this group
       */
-      const std::shared_ptr<EC_Group_Data>& _data() const { return m_data; }
+      const std::shared_ptr<const EC_Group_Data>& _data() const { return m_data; }
 
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
       /**
@@ -12094,9 +12737,9 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       */
       BOTAN_DEPRECATED("Use EC_Group::Mul2Table")
       EC_Point point_multiply(const BigInt& x_bn, const EC_Point& h_pt, const BigInt& y_bn) const {
-         auto x = EC_Scalar::from_bigint(*this, x_bn);
-         auto y = EC_Scalar::from_bigint(*this, y_bn);
-         auto h = EC_AffinePoint(*this, h_pt);
+         const auto x = EC_Scalar::from_bigint(*this, x_bn);
+         const auto y = EC_Scalar::from_bigint(*this, y_bn);
+         const auto h = EC_AffinePoint(*this, h_pt);
 
          const Mul2Table gh_mul(h);
 
@@ -12117,8 +12760,8 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       EC_Point blinded_base_point_multiply(const BigInt& k_bn,
                                            RandomNumberGenerator& rng,
                                            std::vector<BigInt>& /*ws*/) const {
-         auto k = EC_Scalar::from_bigint(*this, k_bn);
-         auto pt = EC_AffinePoint::g_mul(k, rng);
+         const auto k = EC_Scalar::from_bigint(*this, k_bn);
+         const auto pt = EC_AffinePoint::g_mul(k, rng);
          return pt.to_legacy_point();
       }
 
@@ -12134,7 +12777,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       BigInt blinded_base_point_multiply_x(const BigInt& k_bn,
                                            RandomNumberGenerator& rng,
                                            std::vector<BigInt>& /*ws*/) const {
-         auto k = EC_Scalar::from_bigint(*this, k_bn);
+         const auto k = EC_Scalar::from_bigint(*this, k_bn);
          return BigInt(EC_AffinePoint::g_mul(k, rng).x_bytes());
       }
 
@@ -12150,8 +12793,8 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
                                           const BigInt& k_bn,
                                           RandomNumberGenerator& rng,
                                           std::vector<BigInt>& /*ws*/) const {
-         auto k = EC_Scalar::from_bigint(*this, k_bn);
-         auto pt = EC_AffinePoint(*this, point);
+         const auto k = EC_Scalar::from_bigint(*this, k_bn);
+         const auto pt = EC_AffinePoint(*this, point);
          return pt.mul(k, rng).to_legacy_point();
       }
 
@@ -12182,8 +12825,8 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
                              const uint8_t domain_sep[],
                              size_t domain_sep_len,
                              bool random_oracle = true) const {
-         auto inp = std::span{input, input_len};
-         auto dst = std::span{domain_sep, domain_sep_len};
+         const auto inp = std::span{input, input_len};
+         const auto dst = std::span{domain_sep, domain_sep_len};
 
          if(random_oracle) {
             return EC_AffinePoint::hash_to_curve_ro(*this, hash_fn, inp, dst).to_legacy_point();
@@ -12210,7 +12853,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
                              size_t input_len,
                              std::string_view domain_sep,
                              bool random_oracle = true) const {
-         auto inp = std::span{input, input_len};
+         const auto inp = std::span{input, input_len};
 
          if(random_oracle) {
             return EC_AffinePoint::hash_to_curve_ro(*this, hash_fn, inp, domain_sep).to_legacy_point();
@@ -12284,8 +12927,8 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       * @return (x*y) reduced modulo the group order
       */
       BOTAN_DEPRECATED("Use EC_Scalar") BigInt multiply_mod_order(const BigInt& x, const BigInt& y) const {
-         auto xs = EC_Scalar::from_bigint(*this, x);
-         auto ys = EC_Scalar::from_bigint(*this, y);
+         const auto xs = EC_Scalar::from_bigint(*this, x);
+         const auto ys = EC_Scalar::from_bigint(*this, y);
          return (xs * ys).to_bigint();
       }
 
@@ -12298,9 +12941,9 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       */
       BOTAN_DEPRECATED("Use EC_Scalar")
       BigInt multiply_mod_order(const BigInt& x, const BigInt& y, const BigInt& z) const {
-         auto xs = EC_Scalar::from_bigint(*this, x);
-         auto ys = EC_Scalar::from_bigint(*this, y);
-         auto zs = EC_Scalar::from_bigint(*this, z);
+         const auto xs = EC_Scalar::from_bigint(*this, x);
+         const auto ys = EC_Scalar::from_bigint(*this, y);
+         const auto zs = EC_Scalar::from_bigint(*this, z);
          return (xs * ys * zs).to_bigint();
       }
 
@@ -12310,7 +12953,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       * @return (x*x*x) reduced modulo the group order
       */
       BOTAN_DEPRECATED("Deprecated no replacement") BigInt cube_mod_order(const BigInt& x) const {
-         auto xs = EC_Scalar::from_bigint(*this, x);
+         const auto xs = EC_Scalar::from_bigint(*this, x);
          return (xs * xs * xs).to_bigint();
       }
 
@@ -12329,9 +12972,15 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       }
 
    private:
+      friend class EC_Group_Data_Map;
+      friend class EC_Scalar;
+      friend class EC_AffinePoint;
+
       static EC_Group_Data_Map& ec_group_data();
 
-      explicit EC_Group(std::shared_ptr<EC_Group_Data>&& data);
+      explicit EC_Group(std::shared_ptr<const EC_Group_Data> data);
+
+      static bool verify_generator_order(std::shared_ptr<const EC_Group_Data> data);
 
       static std::pair<std::shared_ptr<EC_Group_Data>, bool> DER_decode_EC_group(std::span<const uint8_t> der,
                                                                                  EC_Group_Source source);
@@ -12347,7 +12996,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       const EC_Group_Data& data() const;
 
       // Member data
-      std::shared_ptr<EC_Group_Data> m_data;
+      std::shared_ptr<const EC_Group_Data> m_data;
       bool m_explicit_encoding = false;
 };
 
@@ -12362,6 +13011,17 @@ inline bool operator!=(const EC_Group& lhs, const EC_Group& rhs) {
 }
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_ECC_PUBLIC_KEY_BASE_H_
+#define BOTAN_ECC_PUBLIC_KEY_BASE_H_
+
+#ifndef BOTAN_PK_KEYS_H_
+#define BOTAN_PK_KEYS_H_
+
+#ifndef BOTAN_PK_OPERATIONS_FWD_H_
+#define BOTAN_PK_OPERATIONS_FWD_H_
+
 namespace Botan::PK_Ops {
 
 class Encryption;
@@ -12374,11 +13034,17 @@ class KEM_Decryption;
 
 }  // namespace Botan::PK_Ops
 
+#endif
+
 
 namespace Botan {
 
 class BigInt;
 class RandomNumberGenerator;
+class PK_Signature_Options_Reader;
+class PK_Encryption_Options_Reader;
+class PK_KEM_Options_Reader;
+class PK_Key_Agreement_Options_Reader;
 
 /**
 * Enumeration specifying the signature format.
@@ -12605,6 +13271,21 @@ class BOTAN_PUBLIC_API(2, 0) Public_Key : public virtual Asymmetric_Key {
       * This is an internal library function exposed on key types.
       * In almost all cases applications should use wrappers in pubkey.h
       *
+      * Return an encryption operation for this key/options or throw
+      *
+      * @param rng a random number generator. The PK_Op may maintain a
+      * reference to the RNG and use it many times. The rng must outlive
+      * any operations which reference it.
+      * @param options which specify parameters of the encryption beyond those
+      * implicit to the public key itself
+      */
+      virtual std::unique_ptr<PK_Ops::Encryption> _create_encryption_op(
+         RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In almost all cases applications should use wrappers in pubkey.h
+      *
       * Return an encryption operation for this key/params or throw
       *
       * @param rng a random number generator. The PK_Op may maintain a
@@ -12613,9 +13294,22 @@ class BOTAN_PUBLIC_API(2, 0) Public_Key : public virtual Asymmetric_Key {
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::Encryption> create_encryption_op(RandomNumberGenerator& rng,
-                                                                       std::string_view params,
-                                                                       std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_Encryptor_EME")
+      std::unique_ptr<PK_Ops::Encryption> create_encryption_op(RandomNumberGenerator& rng,
+                                                               std::string_view params,
+                                                               std::string_view provider) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In almost all cases applications should use wrappers in pubkey.h
+      *
+      * Return a KEM encryption operation for this key/options or throw
+      *
+      * @param options which specify parameters of the KEM beyond those
+      * implicit to the public key itself
+      */
+      virtual std::unique_ptr<PK_Ops::KEM_Encryption> _create_kem_encryption_op(
+         const PK_KEM_Options_Reader& options) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12626,19 +13320,34 @@ class BOTAN_PUBLIC_API(2, 0) Public_Key : public virtual Asymmetric_Key {
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::KEM_Encryption> create_kem_encryption_op(std::string_view params,
-                                                                               std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_KEM_Encryptor")
+      std::unique_ptr<PK_Ops::KEM_Encryption> create_kem_encryption_op(std::string_view params,
+                                                                       std::string_view provider) const;
 
       /**
       * This is an internal library function exposed on key types.
       * In all cases applications should use wrappers in pubkey.h
       *
       * Return a verification operation for this key/params or throw
+      *
+      * @param options which specify parameters of the signature beyond those
+      * implicit to the public key itself
+      */
+      virtual std::unique_ptr<PK_Ops::Verification> _create_verification_op(
+         const PK_Signature_Options_Reader& options) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In all cases applications should use wrappers in pubkey.h
+      *
+      * Return a verification operation for this key/params or throw
+      *
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::Verification> create_verification_op(std::string_view params,
-                                                                           std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_Verifier")
+      std::unique_ptr<PK_Ops::Verification> create_verification_op(std::string_view params,
+                                                                   std::string_view provider) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12715,9 +13424,29 @@ class BOTAN_PUBLIC_API(2, 0) Private_Key : public virtual Public_Key {
       // Declarations for internal library functions not covered by SemVer follow
 
       /**
-       * @return Hash of the PKCS #8 encoding for this key object
+       * @return Hash of the algorithm specific private key encoding
+       *
+       * @warning This hashes private_key_bits(), which does not include the
+       * algorithm identifier; keys of different algorithms with identical raw
+       * encodings (such as an Ed25519 and an X25519 key built from the same 32
+       * bytes) share a fingerprint.
        */
       std::string fingerprint_private(std::string_view alg) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In all cases applications should use wrappers in pubkey.h
+      *
+      * Return a decryption operation for this key/options or throw
+      *
+      * @param rng a random number generator. The PK_Op may maintain a
+      * reference to the RNG and use it many times. The rng must outlive
+      * any operations which reference it.
+      * @param options which specify parameters of the encryption beyond those
+      * implicit to the key itself
+      */
+      virtual std::unique_ptr<PK_Ops::Decryption> _create_decryption_op(
+         RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12732,9 +13461,25 @@ class BOTAN_PUBLIC_API(2, 0) Private_Key : public virtual Public_Key {
       * @param provider the provider to use
       *
       */
-      virtual std::unique_ptr<PK_Ops::Decryption> create_decryption_op(RandomNumberGenerator& rng,
-                                                                       std::string_view params,
-                                                                       std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_Decryptor_EME")
+      std::unique_ptr<PK_Ops::Decryption> create_decryption_op(RandomNumberGenerator& rng,
+                                                               std::string_view params,
+                                                               std::string_view provider) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In all cases applications should use wrappers in pubkey.h
+      *
+      * Return a KEM decryption operation for this key/options or throw
+      *
+      * @param rng a random number generator. The PK_Op may maintain a
+      * reference to the RNG and use it many times. The rng must outlive
+      * any operations which reference it.
+      * @param options which specify parameters of the KEM beyond those
+      * implicit to the key itself
+      */
+      virtual std::unique_ptr<PK_Ops::KEM_Decryption> _create_kem_decryption_op(
+         RandomNumberGenerator& rng, const PK_KEM_Options_Reader& options) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12748,9 +13493,10 @@ class BOTAN_PUBLIC_API(2, 0) Private_Key : public virtual Public_Key {
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::KEM_Decryption> create_kem_decryption_op(RandomNumberGenerator& rng,
-                                                                               std::string_view params,
-                                                                               std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_KEM_Decryptor")
+      std::unique_ptr<PK_Ops::KEM_Decryption> create_kem_decryption_op(RandomNumberGenerator& rng,
+                                                                       std::string_view params,
+                                                                       std::string_view provider) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12761,12 +13507,44 @@ class BOTAN_PUBLIC_API(2, 0) Private_Key : public virtual Public_Key {
       * @param rng a random number generator. The PK_Op may maintain a
       * reference to the RNG and use it many times. The rng must outlive
       * any operations which reference it.
+      *
+      * @param options allow controlling behavior
+      */
+      virtual std::unique_ptr<PK_Ops::Signature> _create_signature_op(RandomNumberGenerator& rng,
+                                                                      const PK_Signature_Options_Reader& options) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In all cases applications should use wrappers in pubkey.h
+      *
+      * Return a signature operation for this key/params or throw
+      *
+      * @param rng a random number generator. The PK_Op may maintain a
+      * reference to the RNG and use it many times. The rng must outlive
+      * any operations which reference it.
+      *
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::Signature> create_signature_op(RandomNumberGenerator& rng,
-                                                                     std::string_view params,
-                                                                     std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_Signer")
+      std::unique_ptr<PK_Ops::Signature> create_signature_op(RandomNumberGenerator& rng,
+                                                             std::string_view params,
+                                                             std::string_view provider) const;
+
+      /**
+      * This is an internal library function exposed on key types.
+      * In all cases applications should use wrappers in pubkey.h
+      *
+      * Return a key agreement operation for this key/options or throw
+      *
+      * @param rng a random number generator. The PK_Op may maintain a
+      * reference to the RNG and use it many times. The rng must outlive
+      * any operations which reference it.
+      * @param options which specify parameters of the key agreement beyond
+      * those implicit to the key itself
+      */
+      virtual std::unique_ptr<PK_Ops::Key_Agreement> _create_key_agreement_op(
+         RandomNumberGenerator& rng, const PK_Key_Agreement_Options_Reader& options) const;
 
       /**
       * This is an internal library function exposed on key types.
@@ -12780,9 +13558,10 @@ class BOTAN_PUBLIC_API(2, 0) Private_Key : public virtual Public_Key {
       * @param params additional parameters
       * @param provider the provider to use
       */
-      virtual std::unique_ptr<PK_Ops::Key_Agreement> create_key_agreement_op(RandomNumberGenerator& rng,
-                                                                             std::string_view params,
-                                                                             std::string_view provider) const;
+      BOTAN_DEPRECATED("Use PK_Key_Agreement")
+      std::unique_ptr<PK_Ops::Key_Agreement> create_key_agreement_op(RandomNumberGenerator& rng,
+                                                                     std::string_view params,
+                                                                     std::string_view provider) const;
 };
 
 /**
@@ -12814,6 +13593,8 @@ inline std::string create_hex_fingerprint(const uint8_t bits[], size_t len, std:
 }
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -12907,7 +13688,13 @@ class BOTAN_PUBLIC_API(2, 0) EC_PublicKey : public virtual Public_Key {
 
       const BigInt& get_int_field(std::string_view field) const override;
 
-      const EC_AffinePoint& _public_ec_point() const;
+      /**
+      * Return the public point of this key
+      */
+      const EC_AffinePoint& public_ec_point() const;
+
+      // TODO(Botan4) remove this
+      const EC_AffinePoint& _public_ec_point() const { return public_ec_point(); }
 
    protected:
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
@@ -13035,6 +13822,11 @@ BOTAN_DIAGNOSTIC_POP
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_ECDSA_KEY_H_
+#define BOTAN_ECDSA_KEY_H_
+
+
 namespace Botan {
 
 /**
@@ -13092,8 +13884,8 @@ class BOTAN_PUBLIC_API(2, 0) ECDSA_PublicKey : public virtual EC_PublicKey {
 
       uint8_t recovery_param(const std::vector<uint8_t>& msg, const BigInt& r, const BigInt& s) const;
 
-      std::unique_ptr<PK_Ops::Verification> create_verification_op(std::string_view params,
-                                                                   std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Verification> _create_verification_op(
+         const PK_Signature_Options_Reader& options) const override;
 
       std::unique_ptr<PK_Ops::Verification> create_x509_verification_op(const AlgorithmIdentifier& signature_algorithm,
                                                                         std::string_view provider) const override;
@@ -13148,14 +13940,18 @@ class BOTAN_PUBLIC_API(2, 0) ECDSA_PrivateKey final : public ECDSA_PublicKey,
 
       std::unique_ptr<Public_Key> public_key() const override;
 
-      std::unique_ptr<PK_Ops::Signature> create_signature_op(RandomNumberGenerator& rng,
-                                                             std::string_view params,
-                                                             std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Signature> _create_signature_op(
+         RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const override;
 };
 
 BOTAN_DIAGNOSTIC_POP
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_HASH_FUNCTION_BASE_CLASS_H_
+#define BOTAN_HASH_FUNCTION_BASE_CLASS_H_
+
 
 namespace Botan {
 
@@ -13245,6 +14041,11 @@ class BOTAN_PUBLIC_API(2, 0) HashFunction : public Buffered_Computation {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_HEX_CODEC_H_
+#define BOTAN_HEX_CODEC_H_
+
 
 namespace Botan {
 
@@ -13366,6 +14167,17 @@ secure_vector<uint8_t> BOTAN_PUBLIC_API(3, 0) hex_decode_locked(std::string_view
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_HMAC_DRBG_H_
+#define BOTAN_HMAC_DRBG_H_
+
+#ifndef BOTAN_STATEFUL_RNG_H_
+#define BOTAN_STATEFUL_RNG_H_
+
+#ifndef BOTAN_UTIL_MUTEX_H_
+#define BOTAN_UTIL_MUTEX_H_
+
+
 #if defined(BOTAN_TARGET_OS_HAS_THREADS)
    #include <mutex>
 #endif
@@ -13418,7 +14230,13 @@ using lock_guard_type = lock_guard<T>;
 
 }  // namespace Botan
 
+#endif
+
 namespace Botan {
+
+namespace OS {
+class Fork_Detector;
+}
 
 /**
 * Inherited by RNGs which maintain in-process state, like HMAC_DRBG.
@@ -13442,8 +14260,7 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
       * @param reseed_interval specifies a limit of how many times
       * the RNG will be called before automatic reseeding is performed
       */
-      Stateful_RNG(RandomNumberGenerator& rng, Entropy_Sources& entropy_sources, size_t reseed_interval) :
-            m_underlying_rng(&rng), m_entropy_sources(&entropy_sources), m_reseed_interval(reseed_interval) {}
+      Stateful_RNG(RandomNumberGenerator& rng, Entropy_Sources& entropy_sources, size_t reseed_interval);
 
       /**
       * Create a Stateful_RNG which reseeds from another RNG
@@ -13453,8 +14270,7 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
       * @param reseed_interval specifies a limit of how many times
       * the RNG will be called before automatic reseeding is performed
       */
-      Stateful_RNG(RandomNumberGenerator& rng, size_t reseed_interval) :
-            m_underlying_rng(&rng), m_reseed_interval(reseed_interval) {}
+      Stateful_RNG(RandomNumberGenerator& rng, size_t reseed_interval);
 
       /**
       * Create a Stateful_RNG which reseeds from entropy sources
@@ -13463,24 +14279,33 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
       * @param reseed_interval specifies a limit of how many times
       * the RNG will be called before automatic reseeding is performed
       */
-      Stateful_RNG(Entropy_Sources& entropy_sources, size_t reseed_interval) :
-            m_entropy_sources(&entropy_sources), m_reseed_interval(reseed_interval) {}
+      Stateful_RNG(Entropy_Sources& entropy_sources, size_t reseed_interval);
 
       /**
       * In this case, automatic reseeding is impossible
       */
-      Stateful_RNG() : m_reseed_interval(0) {}
+      Stateful_RNG();
+
+      ~Stateful_RNG() override;
+
+      Stateful_RNG(const Stateful_RNG& other) = delete;
+      Stateful_RNG(Stateful_RNG&& other) = delete;
+      Stateful_RNG& operator=(const Stateful_RNG& other) = delete;
+      Stateful_RNG& operator=(Stateful_RNG&& other) = delete;
 
       /**
-      * Consume this input and mark the RNG as initialized regardless
-      * of the length of the input or the current seeded state of
-      * the RNG.
+      * Reset the RNG then consume this input as seed material
+      *
+      * The RNG is marked as seeded only if the input is at least
+      * security_level() bits long.
       */
       void initialize_with(std::span<const uint8_t> input);
 
       /**
-      * Consume this input and mark the RNG as initialized regardless
-      * of the length of the input or the current seeded state of the RNG.
+      * Reset the RNG then consume this input as seed material
+      *
+      * The RNG is marked as seeded only if the input is at least
+      * security_level() bits long.
       * @param input the seed material
       * @param length the number of bytes in input
       */
@@ -13576,7 +14401,13 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
 
       void fill_bytes_with_input(std::span<uint8_t> output, std::span<const uint8_t> input) final;
 
+      void accept_seed_material(std::span<const uint8_t> input) final;
+
+      size_t finish_reseed(size_t bits_collected);
+
       void reset_reseed_counter();
+
+      bool fork_detected() const;
 
       mutable recursive_mutex_type m_mutex;
 
@@ -13587,7 +14418,9 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
       Entropy_Sources* m_entropy_sources = nullptr;
 
       const size_t m_reseed_interval;
-      uint32_t m_last_pid = 0;
+
+      // Never null; rebaselined by clear() and by each successful seeding
+      std::unique_ptr<OS::Fork_Detector> m_fork_detector;
 
       /*
       * Set to 1 after a successful seeding, then incremented.  Reset
@@ -13598,6 +14431,8 @@ class BOTAN_PUBLIC_API(2, 0) Stateful_RNG : public RandomNumberGenerator {
 };
 
 }  // namespace Botan
+
+#endif
 
 namespace Botan {
 
@@ -13753,6 +14588,11 @@ class BOTAN_PUBLIC_API(2, 0) HMAC_DRBG final : public Stateful_RNG {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_KDF_BASE_H_
+#define BOTAN_KDF_BASE_H_
+
 
 namespace Botan {
 
@@ -14022,6 +14862,11 @@ inline KDF* get_kdf(std::string_view algo_spec) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_MESSAGE_AUTH_CODE_BASE_H_
+#define BOTAN_MESSAGE_AUTH_CODE_BASE_H_
+
+
 namespace Botan {
 
 /**
@@ -14148,6 +14993,14 @@ typedef MessageAuthenticationCode MAC;
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_MEMORY_OPS_H_
+#define BOTAN_MEMORY_OPS_H_
+
+#ifndef BOTAN_RANGE_CONCEPTS_H_
+#define BOTAN_RANGE_CONCEPTS_H_
+
+
 BOTAN_FUTURE_INTERNAL_HEADER(range_concepts.h)
 
 namespace Botan::ranges {
@@ -14249,6 +15102,8 @@ inline constexpr void assert_equal_byte_lengths(const R0& r0, const Rs&... rs)
 }
 
 }  // namespace Botan::ranges
+
+#endif
 
 BOTAN_FUTURE_INTERNAL_HEADER(mem_ops.h)
 
@@ -14771,6 +15626,11 @@ std::vector<uint8_t, Alloc>& operator^=(std::vector<uint8_t, Alloc>& out, const 
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_NUMBER_THEORY_H_
+#define BOTAN_NUMBER_THEORY_H_
+
+
 namespace Botan {
 
 class RandomNumberGenerator;
@@ -14943,6 +15803,11 @@ BOTAN_DEPRECATED("Deprecated no replacement") const size_t PRIME_TABLE_SIZE = 65
 extern const uint16_t BOTAN_PUBLIC_API(2, 0) PRIMES[];
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_OCSP_H_
+#define BOTAN_OCSP_H_
+
 
 
 namespace Botan {
@@ -15308,6 +16173,11 @@ Response online_check(const X509_Certificate& issuer,
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_OIDS_H_
+#define BOTAN_OIDS_H_
+
+
 BOTAN_DEPRECATED_HEADER("oids.h")
 
 namespace Botan::OIDS {
@@ -15396,6 +16266,11 @@ BOTAN_DEPRECATED("Use OID::from_name") inline OID lookup(std::string_view name) 
 }
 
 }  // namespace Botan::OIDS
+
+#endif
+#ifndef BOTAN_P11_H_
+#define BOTAN_P11_H_
+
 
 
 #if defined(_MSC_VER)
@@ -16791,7 +17666,7 @@ class BOTAN_PUBLIC_API(2, 0) LowLevel {
        * application will often call C_GetInterfaceList twice. However, this
        * behavior is by no means required. C_GetInterfaceList obtains
        * (in *pFunctionList of each interface) a pointer to the Cryptoki
-       * library’s list of function pointers. The pointer thus obtained may
+       * library's list of function pointers. The pointer thus obtained may
        * point into memory which is owned by the Cryptoki library, and which
        * may or may not be writable. Whether or not this is the case, no attempt
        * should be made to write to this memory. The same caveat applies to
@@ -17026,6 +17901,10 @@ class BOTAN_PUBLIC_API(2, 0) LowLevel {
                        const std::vector<uint8_t, TAlloc>& so_pin,
                        std::string_view label,
                        ReturnValue* return_value = ThrowException) const {
+         if(label.size() > 32) {
+            throw Invalid_Argument("PKCS #11 token label must be at most 32 bytes");
+         }
+
          std::string padded_label(label);
          if(label.size() < 32) {
             padded_label.insert(padded_label.end(), 32 - label.size(), ' ');
@@ -17526,11 +18405,24 @@ class BOTAN_PUBLIC_API(2, 0) LowLevel {
             i++;
          }
 
-         return C_GetAttributeValue(session,
-                                    object,
-                                    const_cast<Attribute*>(getter_template.data()),
-                                    checked_ulong_cast(getter_template.size()),
-                                    return_value);
+         if(!C_GetAttributeValue(session,
+                                 object,
+                                 const_cast<Attribute*>(getter_template.data()),
+                                 checked_ulong_cast(getter_template.size()),
+                                 return_value)) {
+            return false;
+         }
+
+         // The final lengths may be shorter than the ones reported by the sizing call
+         i = 0;
+         for(auto& entry : attribute_values) {
+            const Ulong final_len = getter_template.at(i).ulValueLen;
+            if(final_len < entry.second.size()) {
+               entry.second.resize(final_len);
+            }
+            i++;
+         }
+         return true;
       }
 
       /**
@@ -19221,7 +20113,7 @@ class BOTAN_PUBLIC_API(2, 0) LowLevel {
       /**
        * C_DecapsulateKey creates a new secret key object based on the private key and
        * ciphertext generated by a prior encapsulate operation. This new key
-       * (called a ‘shared key’ in most KEM documentation) is identical to the
+       * (called a 'shared key' in most KEM documentation) is identical to the
        * key returned by C_EncapsulateKey when it was called with the matching public
        * key and returned the same cipher text. This function is a KEM style
        * function.
@@ -19421,6 +20313,17 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_ReturnError final : public PKCS11_Error {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_P11_ECC_H_
+#define BOTAN_P11_ECC_H_
+
+#ifndef BOTAN_P11_OBJECT_H_
+#define BOTAN_P11_OBJECT_H_
+
+#ifndef BOTAN_P11_TYPES_H_
+#define BOTAN_P11_TYPES_H_
+
+
 namespace Botan {
 
 class Dynamically_Loaded_Library;
@@ -19462,18 +20365,32 @@ class BOTAN_PUBLIC_API(2, 0) Module final {
       void reload(C_InitializeArgs init_args = {
                      nullptr, nullptr, nullptr, nullptr, static_cast<CK_FLAGS>(Flag::OsLockingOk), nullptr});
 
-      inline LowLevel* operator->() const { return m_low_level.get(); }
+      /**
+      * @throws Invalid_State if the module is not initialized, which is the
+      * case after a failed reload()
+      */
+      inline LowLevel* operator->() const {
+         if(!m_low_level) {
+            throw Invalid_State("PKCS11 module is not initialized");
+         }
+         return m_low_level.get();
+      }
 
       /// @return general information about Cryptoki
       inline Info get_info() const {
          Info info;
-         m_low_level->C_GetInfo(&info);
+         (*this)->C_GetInfo(&info);
          return info;
       }
 
       std::string_view library_path() const { return m_file_path; }
 
-      const Dynamically_Loaded_Library& library() { return *m_library; }
+      const Dynamically_Loaded_Library& library() {
+         if(!m_library) {
+            throw Invalid_State("PKCS11 module is not initialized");
+         }
+         return *m_library;
+      }
 
    private:
       const std::string m_file_path;
@@ -19598,6 +20515,8 @@ class BOTAN_PUBLIC_API(2, 0) Session final {
 }  // namespace PKCS11
 }  // namespace Botan
 
+#endif
+
 
 namespace Botan::PKCS11 {
 
@@ -19669,13 +20588,16 @@ class BOTAN_PUBLIC_API(2, 0) AttributeContainer {
 
       /**
       * Add a numeric attribute (e.g. CKA_MODULUS_BITS / AttributeType::ModulusBits).
+      * The value is always passed to the module as a CK_ULONG.
       * @param attribute attribute type
       * @param value numeric value to add
       */
       template <std::integral T>
       void add_numeric(AttributeType attribute, T value) {
-         m_numerics.push_back(static_cast<uint64_t>(value));
-         add_attribute(attribute, reinterpret_cast<uint8_t*>(&m_numerics.back()), sizeof(T));
+         if(!std::in_range<Ulong>(value)) {
+            throw Invalid_Argument("PKCS #11 numeric attribute value exceeds CK_ULONG range");
+         }
+         add_ulong(attribute, static_cast<Ulong>(value));
       }
 
    protected:
@@ -19683,8 +20605,11 @@ class BOTAN_PUBLIC_API(2, 0) AttributeContainer {
       void add_attribute(AttributeType attribute, const uint8_t* value, Ulong size);
 
    private:
+      void add_ulong(AttributeType attribute, Ulong value);
+
       std::vector<Attribute> m_attributes;
-      std::list<uint64_t> m_numerics;
+      std::list<Ulong> m_numerics;
+      std::list<Bbool> m_bools;
       std::list<std::string> m_strings;
       std::list<secure_vector<uint8_t>> m_vectors;
 };
@@ -20108,7 +21033,12 @@ class BOTAN_PUBLIC_API(2, 0) Object {
       /// Sets the given value for the attribute (using `C_SetAttributeValue`)
       void set_attribute_value(AttributeType attribute, const secure_vector<uint8_t>& value) const;
 
-      /// Destroys the object
+      /**
+      * Destroys the object
+      *
+      * Afterwards handle() returns CK_INVALID_HANDLE. Copies of this object
+      * made earlier still hold the old handle and must no longer be used.
+      */
       void destroy() const;
 
       /**
@@ -20129,6 +21059,17 @@ class BOTAN_PUBLIC_API(2, 0) Object {
    protected:
       explicit Object(Session& session) : m_session(session) {}
 
+      /// The search template matching all objects of type T
+      template <typename T>
+      static AttributeContainer search_template_for() {
+         AttributeContainer search_template(T::Class);
+         // Several key types share an object class, so the key type is required as well
+         if constexpr(requires { T::Key_Type; }) {
+            search_template.add_numeric(AttributeType::KeyType, static_cast<CK_KEY_TYPE>(T::Key_Type));
+         }
+         return search_template;
+      }
+
       void reset_handle(ObjectHandle handle) {
          if(m_handle != CK_INVALID_HANDLE) {
             throw Invalid_Argument("Cannot reset handle on already valid PKCS11 object");
@@ -20138,7 +21079,8 @@ class BOTAN_PUBLIC_API(2, 0) Object {
 
    private:
       const std::reference_wrapper<Session> m_session;
-      ObjectHandle m_handle = CK_INVALID_HANDLE;
+      // mutable since destroy() is const
+      mutable ObjectHandle m_handle = CK_INVALID_HANDLE;
 };
 
 template <typename T>
@@ -20162,21 +21104,21 @@ std::vector<T> Object::search(Session& session, const std::vector<Attribute>& se
 
 template <typename T>
 std::vector<T> Object::search(Session& session, std::string_view label) {
-   AttributeContainer search_template(T::Class);
+   AttributeContainer search_template = search_template_for<T>();
    search_template.add_string(AttributeType::Label, label);
    return search<T>(session, search_template.attributes());
 }
 
 template <typename T>
 std::vector<T> Object::search(Session& session, const std::vector<uint8_t>& id) {
-   AttributeContainer search_template(T::Class);
+   AttributeContainer search_template = search_template_for<T>();
    search_template.add_binary(AttributeType::Id, id);
    return search<T>(session, search_template.attributes());
 }
 
 template <typename T>
 std::vector<T> Object::search(Session& session, std::string_view label, const std::vector<uint8_t>& id) {
-   AttributeContainer search_template(T::Class);
+   AttributeContainer search_template = search_template_for<T>();
    search_template.add_string(AttributeType::Label, label);
    search_template.add_binary(AttributeType::Id, id);
    return search<T>(session, search_template.attributes());
@@ -20184,10 +21126,12 @@ std::vector<T> Object::search(Session& session, std::string_view label, const st
 
 template <typename T>
 std::vector<T> Object::search(Session& session) {
-   return search<T>(session, AttributeContainer(T::Class).attributes());
+   return search<T>(session, search_template_for<T>().attributes());
 }
 
 }  // namespace Botan::PKCS11
+
+#endif
 
 #if defined(BOTAN_HAS_ECC_PUBLIC_KEY_CRYPTO)
    #include <vector>
@@ -20234,6 +21178,7 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_EC_PublicKey : public virtual EC_PublicKey,
                                                    public Object {
    public:
       static const ObjectClass Class = ObjectClass::PublicKey;
+      static const KeyType Key_Type = KeyType::Ec;
 
       /**
       * Creates a PKCS11_EC_PublicKey object from an existing PKCS#11 EC public key
@@ -20283,6 +21228,7 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_EC_PrivateKey : public virtual Private_Key,
                                                     public Object {
    public:
       static const ObjectClass Class = ObjectClass::PrivateKey;
+      static const KeyType Key_Type = KeyType::Ec;
 
       /**
       * Creates a PKCS11_EC_PrivateKey object from an existing PKCS#11 EC private key
@@ -20396,6 +21342,11 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_EC_PrivateKey : public virtual Private_Key,
 
 #endif
 
+#endif
+#ifndef BOTAN_P11_ECDH_H_
+#define BOTAN_P11_ECDH_H_
+
+
 #if defined(BOTAN_HAS_ECDH)
 
 
@@ -20493,9 +21444,8 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_ECDH_PrivateKey final : public virtual PKCS1
 
       bool supports_operation(PublicKeyOperation op) const override { return (op == PublicKeyOperation::KeyAgreement); }
 
-      std::unique_ptr<PK_Ops::Key_Agreement> create_key_agreement_op(RandomNumberGenerator& rng,
-                                                                     std::string_view params,
-                                                                     std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Key_Agreement> _create_key_agreement_op(
+         RandomNumberGenerator& rng, const PK_Key_Agreement_Options_Reader& options) const override;
 };
 
 BOTAN_DIAGNOSTIC_POP
@@ -20515,6 +21465,10 @@ PKCS11_ECDH_KeyPair generate_ecdh_keypair(Session& session,
 }  // namespace Botan::PKCS11
 
 #endif
+#endif
+#ifndef BOTAN_P11_ECDSA_H_
+#define BOTAN_P11_ECDSA_H_
+
 
 #if defined(BOTAN_HAS_ECDSA)
 
@@ -20559,8 +21513,8 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_ECDSA_PublicKey final : public PKCS11_EC_Pub
          throw Not_Implemented("Cannot generate a new PKCS#11 ECDSA keypair from this public key");
       }
 
-      std::unique_ptr<PK_Ops::Verification> create_verification_op(std::string_view params,
-                                                                   std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Verification> _create_verification_op(
+         const PK_Signature_Options_Reader& options) const override;
 };
 
 BOTAN_DIAGNOSTIC_POP
@@ -20619,9 +21573,8 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_ECDSA_PrivateKey final : public PKCS11_EC_Pr
 
       bool check_key(RandomNumberGenerator& rng, bool strong) const override;
 
-      std::unique_ptr<PK_Ops::Signature> create_signature_op(RandomNumberGenerator& rng,
-                                                             std::string_view params,
-                                                             std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Signature> _create_signature_op(
+         RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const override;
 };
 
 using PKCS11_ECDSA_KeyPair = std::pair<PKCS11_ECDSA_PublicKey, PKCS11_ECDSA_PrivateKey>;
@@ -20639,7 +21592,18 @@ PKCS11_ECDSA_KeyPair generate_ecdsa_keypair(Session& session,
 }  // namespace Botan::PKCS11
 
 #endif
+#endif
+#ifndef BOTAN_P11_MECHANISM_H_
+#define BOTAN_P11_MECHANISM_H_
 
+
+
+namespace Botan {
+
+class PK_Signature_Options_Reader;
+class PK_Encryption_Options_Reader;
+
+}  // namespace Botan
 
 namespace Botan::PKCS11 {
 
@@ -20655,16 +21619,18 @@ class BOTAN_PUBLIC_API(3, 7) MechanismWrapper final {
 
       /**
       * Creates the CK_MECHANISM data for RSA encryption/decryption
-      * @param padding supported paddings are Raw (X.509), EME-PKCS1-v1_5 (PKCS#1 v1.5) and OAEP (PKCS#1 OAEP)
+      * @param options supported paddings are Raw (X.509), PKCS1v15 (PKCS#1 v1.5) and OAEP (PKCS#1 OAEP);
+      * for OAEP the hash (SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512), an optional distinct MGF1 hash,
+      * and an optional label (the context) are used
       */
-      static MechanismWrapper create_rsa_crypt_mechanism(std::string_view padding);
+      static MechanismWrapper create_rsa_crypt_mechanism(const PK_Encryption_Options_Reader& options);
 
       /**
       * Creates the CK_MECHANISM data for RSA signature/verification
-      * @param padding supported paddings are Raw (X.509), EMSA3 (PKCS#1 v1.5), EMSA4 (PKCS#1 PSS),
-      * EMSA2 (ANSI X9.31) and ISO9796 (ISO/IEC 9796)
+      * @param options supported paddings are Raw (X.509), PKCS1v15 (PKCS#1 v1.5), PSS (PKCS#1 PSS),
+      * X9.31 (ANSI X9.31) and ISO9796 (ISO/IEC 9796)
       */
-      static MechanismWrapper create_rsa_sign_mechanism(std::string_view padding);
+      static MechanismWrapper create_rsa_sign_mechanism(const PK_Signature_Options_Reader& options);
 
       /**
       * Creates the CK_MECHANISM data for ECDSA signature/verification
@@ -20728,10 +21694,17 @@ class BOTAN_PUBLIC_API(3, 7) MechanismWrapper final {
    private:
       Mechanism m_mechanism;
       std::shared_ptr<MechanismParameters> m_parameters;
+      // Storage for the OAEP label referenced from oaep_params.pSourceData
+      std::shared_ptr<const std::vector<uint8_t>> m_oaep_label;
       size_t m_padding_size = 0;
 };
 
 }  // namespace Botan::PKCS11
+
+#endif
+#ifndef BOTAN_P11_RNG_H_
+#define BOTAN_P11_RNG_H_
+
 
 
 namespace Botan::PKCS11 {
@@ -20767,6 +21740,11 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_RNG final : public Hardware_RNG {
       const std::reference_wrapper<Session> m_session;
 };
 }  // namespace Botan::PKCS11
+
+#endif
+#ifndef BOTAN_P11_RSA_H_
+#define BOTAN_P11_RSA_H_
+
 
 #if defined(BOTAN_HAS_RSA)
    #include <utility>
@@ -20808,6 +21786,7 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_RSA_PublicKey : public Object,
                                                     public RSA_PublicKey {
    public:
       static const ObjectClass Class = ObjectClass::PublicKey;
+      static const KeyType Key_Type = KeyType::Rsa;
 
       /**
       * Creates a PKCS11_RSA_PublicKey object from an existing PKCS#11 RSA public key
@@ -20830,12 +21809,11 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_RSA_PublicKey : public Object,
          throw Not_Implemented("Cannot generate a new PKCS#11 RSA keypair from this public key");
       }
 
-      std::unique_ptr<PK_Ops::Encryption> create_encryption_op(RandomNumberGenerator& rng,
-                                                               std::string_view params,
-                                                               std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Encryption> _create_encryption_op(
+         RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const override;
 
-      std::unique_ptr<PK_Ops::Verification> create_verification_op(std::string_view params,
-                                                                   std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Verification> _create_verification_op(
+         const PK_Signature_Options_Reader& options) const override;
 };
 
 /// Properties for importing a PKCS#11 RSA private key
@@ -20894,6 +21872,7 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_RSA_PrivateKey final : public Object,
                                                            public RSA_PublicKey {
    public:
       static const ObjectClass Class = ObjectClass::PrivateKey;
+      static const KeyType Key_Type = KeyType::Rsa;
 
       /// Creates a PKCS11_RSA_PrivateKey object from an existing PKCS#11 RSA private key
       PKCS11_RSA_PrivateKey(Session& session, ObjectHandle handle);
@@ -20932,13 +21911,11 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_RSA_PrivateKey final : public Object,
 
       std::unique_ptr<Public_Key> public_key() const override;
 
-      std::unique_ptr<PK_Ops::Decryption> create_decryption_op(RandomNumberGenerator& rng,
-                                                               std::string_view params,
-                                                               std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Decryption> _create_decryption_op(
+         RandomNumberGenerator& rng, const PK_Encryption_Options_Reader& options) const override;
 
-      std::unique_ptr<PK_Ops::Signature> create_signature_op(RandomNumberGenerator& rng,
-                                                             std::string_view params,
-                                                             std::string_view provider) const override;
+      std::unique_ptr<PK_Ops::Signature> _create_signature_op(
+         RandomNumberGenerator& rng, const PK_Signature_Options_Reader& options) const override;
 
    private:
       bool m_use_software_padding = false;
@@ -20960,6 +21937,11 @@ PKCS11_RSA_KeyPair generate_rsa_keypair(Session& session,
                                         const RSA_PrivateKeyGenerationProperties& priv_props);
 }  // namespace Botan::PKCS11
 #endif
+
+#endif
+#ifndef BOTAN_P11_X509_H_
+#define BOTAN_P11_X509_H_
+
 
 #if defined(BOTAN_HAS_X509_CERTIFICATES)
 
@@ -21047,6 +22029,14 @@ class BOTAN_PUBLIC_API(2, 0) PKCS11_X509_Certificate final : public Object,
 }  // namespace Botan::PKCS11
 
 #endif
+
+#endif
+#ifndef BOTAN_PBKDF_H_
+#define BOTAN_PBKDF_H_
+
+#ifndef BOTAN_SYMKEY_H_
+#define BOTAN_SYMKEY_H_
+
 
 namespace Botan {
 
@@ -21194,6 +22184,8 @@ using SymmetricKey = OctetString;
 using InitializationVector = OctetString;
 
 }  // namespace Botan
+
+#endif
 
 /*
 * This entire interface is deprecated. Use the interface in pwdhash.h
@@ -21442,6 +22434,14 @@ BOTAN_DEPRECATED("Use PasswordHashFamily + PasswordHash") inline PBKDF* get_s2k(
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PBKDF2_H_
+#define BOTAN_PBKDF2_H_
+
+#ifndef BOTAN_PWDHASH_H_
+#define BOTAN_PWDHASH_H_
+
+
 #if !defined(BOTAN_IS_BEING_BUILT)
    #include <chrono>
 #endif
@@ -21660,7 +22660,14 @@ class BOTAN_PUBLIC_API(2, 8) PasswordHashFamily /* NOLINT(*-special-member-funct
       * This function works by running a short tuning loop to estimate the
       * performance of the algorithm, then scaling the parameters appropriately
       * to hit the target size. The length of time the tuning loop runs can be
-      * controlled using the @p tuning_msec parameter.
+      * controlled using the @p tuning_msec parameter, though it always runs at
+      * least a few iterations and so may take longer for expensive functions.
+      *
+      * The tuning loop measures the CPU time of the calling thread (where the
+      * platform supports this) and uses the fastest iteration observed, so the
+      * result reflects the capacity of the machine rather than its load at the
+      * moment of tuning. On a heavily loaded system the returned parameters
+      * may therefore take longer than requested.
       *
       * @param output_length how long the output length will be
       * @param desired_runtime_msec the desired execution time in milliseconds
@@ -21692,7 +22699,14 @@ class BOTAN_PUBLIC_API(2, 8) PasswordHashFamily /* NOLINT(*-special-member-funct
       * This function works by running a short tuning loop to estimate the
       * performance of the algorithm, then scaling the parameters appropriately
       * to hit the target size. The length of time the tuning loop runs can be
-      * controlled using the @p tuning_msec parameter.
+      * controlled using the @p tuning_msec parameter, though it always runs at
+      * least a few iterations and so may take longer for expensive functions.
+      *
+      * The tuning loop measures the CPU time of the calling thread (where the
+      * platform supports this) and uses the fastest iteration observed, so the
+      * result reflects the capacity of the machine rather than its load at the
+      * moment of tuning. On a heavily loaded system the returned parameters
+      * may therefore take longer than requested.
       *
       * @param output_length how long the output length will be
       * @param msec the desired execution time in milliseconds
@@ -21752,6 +22766,8 @@ class BOTAN_PUBLIC_API(2, 8) PasswordHashFamily /* NOLINT(*-special-member-funct
 };
 
 }  // namespace Botan
+
+#endif
 
 // Use pwdhash.h
 BOTAN_FUTURE_INTERNAL_HEADER(pbkdf2.h)
@@ -21871,6 +22887,13 @@ class BOTAN_PUBLIC_API(2, 0) PKCS5_PBKDF2 final : public PBKDF {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PEM_H_
+#define BOTAN_PEM_H_
+
+
+BOTAN_FUTURE_INTERNAL_HEADER(pem.h)
+
 namespace Botan {
 
 class DataSource;
@@ -21937,6 +22960,11 @@ BOTAN_PUBLIC_API(2, 0) bool matches(DataSource& source, std::string_view extra =
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PK_KEY_FACTORY_H_
+#define BOTAN_PK_KEY_FACTORY_H_
+
+
 namespace Botan {
 
 class Public_Key;
@@ -21978,6 +23006,11 @@ std::vector<std::string> probe_provider_private_key(std::string_view algo_name,
                                                     const std::vector<std::string>& possible);
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PK_OPERATIONS_H_
+#define BOTAN_PK_OPERATIONS_H_
+
 /**
 * Ordinary applications should never need to include or use this
 * header. It is exposed only for specialized applications which want
@@ -22032,7 +23065,21 @@ class BOTAN_UNSTABLE_API Encryption /* NOLINT(*special-member-functions) */ {
 */
 class BOTAN_UNSTABLE_API Decryption /* NOLINT(*special-member-functions) */ {
    public:
-      virtual secure_vector<uint8_t> decrypt(uint8_t& valid_mask, std::span<const uint8_t> ctext) = 0;
+      /**
+      * Decrypt a ciphertext, writing the plaintext to the start of ptext
+      *
+      * @param valid_mask set to 0xFF if the ciphertext was valid, otherwise 0
+      * @param ptext the output, which must be at least
+      *        plaintext_length(ctext.size()) bytes long
+      * @param ctext the ciphertext
+      * @return the length of the plaintext, which is meaningless if the
+      *         ciphertext was invalid
+      *
+      * For some schemes (eg PKCS #1 v1.5) whether the ciphertext was valid, and
+      * the length of the plaintext, must be kept secret, so neither should be
+      * declassified here.
+      */
+      virtual size_t decrypt(uint8_t& valid_mask, std::span<uint8_t> ptext, std::span<const uint8_t> ctext) = 0;
 
       virtual size_t plaintext_length(size_t ctext_len) const = 0;
 
@@ -22154,6 +23201,773 @@ class BOTAN_UNSTABLE_API KEM_Decryption /* NOLINT(*special-member-functions) */ 
 };
 
 }  // namespace Botan::PK_Ops
+
+#endif
+#ifndef BOTAN_PK_OPTIONS_H_
+#define BOTAN_PK_OPTIONS_H_
+
+
+namespace Botan {
+
+class PK_Signer;
+class PK_Verifier;
+class PK_Encryptor_EME;
+class PK_Decryptor_EME;
+class PK_KEM_Encryptor;
+class PK_KEM_Decryptor;
+class PK_Key_Agreement;
+class PK_Options_Reader_Access;
+
+// Defined in pk_options_readers.h; only implementations of key types use them
+class PK_Signature_Options_Reader;
+class PK_Encryption_Options_Reader;
+class PK_KEM_Options_Reader;
+class PK_Key_Agreement_Options_Reader;
+
+/**
+* Signature generation/verification options
+*
+* The normal usage of this is in a builder style, eg
+*
+* PK_Signature_Options()
+*   .with_hash("SHA-256")
+*   .with_der_encoded_signature()
+*   .with_context("Foo")
+*
+* Every option that is set must be understood by the signature scheme in use.
+* If a scheme does not support an option (for example a context for RSA, or a
+* salt for Ed25519) then constructing the PK_Signer or PK_Verifier throws an
+* exception; an option is never silently ignored.
+*/
+class BOTAN_PUBLIC_API(3, 14) PK_Signature_Options final {
+   public:
+      /// Create an empty PK_Signature_Options
+      ///
+      /// This can be further parameterized by calling with_xxx functions
+      PK_Signature_Options() = default;
+
+      PK_Signature_Options(PK_Signature_Options&& other) = default;
+      PK_Signature_Options& operator=(PK_Signature_Options&& other) = default;
+
+      PK_Signature_Options(const PK_Signature_Options&) = default;
+      PK_Signature_Options& operator=(const PK_Signature_Options& other) = default;
+      ~PK_Signature_Options();
+
+      /// Format this PK_Signature_Options as a string
+      ///
+      /// This is primarily intended for debugging and error messages;
+      /// the format is not fixed
+      std::string to_string() const;
+
+      /// Specify the hash function to use for signing/verification
+      ///
+      /// Most, but not all, schemes require specifying a hash function.
+      PK_Signature_Options with_hash(std::string_view hash);
+
+      /// Specify a padding scheme
+      ///
+      /// This is mostly/only used for RSA
+      ///
+      /// If the scheme does not support a padding option, it will throw an
+      /// exception when presented with such an option.
+      PK_Signature_Options with_padding(std::string_view padding);
+
+      /// Request that the library prehash the message
+      ///
+      /// Some signature schemes, such as Ed25519, normally sign the
+      /// entire message along with some context data. However such
+      /// schemes also sometimes offer a prehashing variant where the
+      /// message is hashed on its own, then the hash is signed.
+      ///
+      /// With this option the library computes the prehash itself; the
+      /// caller still provides the full message. If given this specifies
+      /// what hash function to use for prehashing. If prehash is nullopt,
+      /// this requests prehashing using an algorithm specific default
+      /// function.
+      ///
+      /// If the scheme does not support prehashing, it will throw an
+      /// exception when presented with such an option.
+      ///
+      /// This cannot be combined with with_externally_computed_prehash
+      PK_Signature_Options with_prehash(std::optional<std::string> prehash = std::nullopt);
+
+      /// Specify that the caller has already hashed the message
+      ///
+      /// With this option the data passed to the signature operation is
+      /// not the message but a hash of it, which the caller computed. The
+      /// library signs (or verifies) the provided digest directly, without
+      /// hashing it again.
+      ///
+      /// The hash function that was used can be named either here or via
+      /// with_hash (if both are given they must agree). Naming it allows
+      /// the scheme to check the digest length and to identify the hash in
+      /// the signature where the format requires it (for example the
+      /// PKCS #1 v1.5 DigestInfo). If no hash is named the input is signed
+      /// as an opaque byte string.
+      ///
+      /// @warning Signing externally computed hashes is easy to get wrong
+      /// and many ways of doing it are insecure. Don't use this unless you
+      /// know what you are doing.
+      ///
+      /// If the scheme does not support signing an externally computed hash,
+      /// it will throw an exception when presented with such an option.
+      ///
+      /// This cannot be combined with with_prehash
+      PK_Signature_Options with_externally_computed_prehash(std::optional<std::string> hash = std::nullopt);
+
+      /// Specify a context
+      ///
+      /// Some signature schemes allow specifying a context with the signature.
+      /// This is typically a fixed string that identifies a protocol or peer.
+      ///
+      /// For SM2 this context is the user identifier
+      ///
+      /// If the scheme does not support contextual identifiers, then an exception
+      /// will be thrown.
+      PK_Signature_Options with_context(std::span<const uint8_t> context);
+
+      /// Specify a context as a string
+      ///
+      /// Equivalent to the version taking a span above; just uses the bytes
+      /// of the string instead.
+      PK_Signature_Options with_context(std::string_view context);
+
+      /// Specify the size of salt to be used
+      ///
+      /// A small number of padding schemes (most importantly RSA-PSS) use a randomized
+      /// salt. This allows controlling the size of the salt that is used.
+      PK_Signature_Options with_salt_size(size_t salt_size);
+
+      /// Request producing a deterministic signature
+      ///
+      /// Some signature schemes are always deterministic, or always randomized.
+      /// Others support both randomized or deterministic options. This allows
+      /// requesting this. For signatures which are always deterministic this
+      /// option has no effect. Schemes which can only produce randomized
+      /// signatures reject this option.
+      ///
+      /// This option is ignored for verification
+      PK_Signature_Options with_deterministic_signature(bool deterministic = true);
+
+      /// Specify producing or expecting a DER encoded signature
+      ///
+      /// This is mostly used with ECDSA
+      ///
+      /// For schemes that do not support such formatting (such as RSA
+      /// or post-quantum schemes), an exception will be thrown when the
+      /// PK_Signer or PK_Verifier is created.
+      PK_Signature_Options with_der_encoded_signature(bool der = true);
+
+      /// Specify producing or expecting an explicit trailer field
+      ///
+      /// Certain RSA padding schemes, such as PSS and ISO-9796, support two
+      /// different trailer fields. One is an "implicit" trailer, which does not
+      /// directly identify the hash. The other is an "explicit" trailer, which
+      /// does.
+      ///
+      /// Note that currently this option is only supported by ISO-9796. While
+      /// some standards allow PSS to use a trailer field, others (such as RFC
+      /// 4055) prohibit using explicit trailers for PSS, and it is not
+      /// currently supported.
+      ///
+      PK_Signature_Options with_explicit_trailer_field(bool trailer = true);
+
+      /// Specify a provider that should be used
+      ///
+      /// This is rarely relevant
+      PK_Signature_Options with_provider(std::string_view provider);
+
+   private:
+      friend class PK_Signature_Options_Reader;
+
+      std::optional<std::string> m_hash_fn;
+      std::optional<std::string> m_prehash;
+      std::optional<std::string> m_external_prehash;
+      std::optional<std::string> m_padding;
+      std::optional<std::vector<uint8_t>> m_context;
+      std::optional<std::string> m_provider;
+      std::optional<size_t> m_salt_size;
+      bool m_using_prehash = false;
+      bool m_using_external_prehash = false;
+      bool m_use_der = false;
+      bool m_deterministic_sig = false;
+      bool m_explicit_trailer_field = false;
+};
+
+/**
+* Public key encryption/decryption options
+*
+* The normal usage of this is in a builder style, eg
+*
+* PK_Encryption_Options()
+*   .with_padding("OAEP")
+*   .with_hash("SHA-256")
+*   .with_context(label)
+*
+* As with PK_Signature_Options, every option that is set must be understood by
+* the encryption scheme in use; constructing the PK_Encryptor_EME or
+* PK_Decryptor_EME throws an exception otherwise. An option is never silently
+* ignored.
+*/
+class BOTAN_PUBLIC_API(3, 14) PK_Encryption_Options final {
+   public:
+      PK_Encryption_Options() = default;
+
+      PK_Encryption_Options(PK_Encryption_Options&& other) = default;
+      PK_Encryption_Options& operator=(PK_Encryption_Options&& other) = default;
+
+      PK_Encryption_Options(const PK_Encryption_Options&) = default;
+      PK_Encryption_Options& operator=(const PK_Encryption_Options& other) = default;
+      ~PK_Encryption_Options();
+
+      /// Format this PK_Encryption_Options as a string
+      ///
+      /// This is primarily intended for debugging and error messages;
+      /// the format is not fixed
+      std::string to_string() const;
+
+      /// Specify the padding scheme
+      ///
+      /// For RSA (and ElGamal) this is required, and is one of "OAEP", "PKCS1v15"
+      /// or "Raw". Other schemes do not use padding.
+      PK_Encryption_Options with_padding(std::string_view padding);
+
+      /// Specify the hash function
+      ///
+      /// For OAEP this selects the hash used for the label and (unless
+      /// with_mgf1_hash is also used) for the mask generation function.
+      /// For SM2 it selects the KDF hash, and defaults to SM3.
+      PK_Encryption_Options with_hash(std::string_view hash);
+
+      /// Specify a different hash function for OAEP's MGF1
+      ///
+      /// Only OAEP supports this; by default MGF1 uses the same hash as OAEP
+      PK_Encryption_Options with_mgf1_hash(std::string_view hash);
+
+      /// Specify a context
+      ///
+      /// For OAEP this is the label ("L" in RFC 8017). Schemes without such
+      /// a parameter reject this option.
+      PK_Encryption_Options with_context(std::span<const uint8_t> context);
+
+      /// Specify a context as a string
+      ///
+      /// Equivalent to the version taking a span above; just uses the bytes
+      /// of the string instead.
+      PK_Encryption_Options with_context(std::string_view context);
+
+      /// Specify a provider that should be used
+      ///
+      /// This is rarely relevant
+      PK_Encryption_Options with_provider(std::string_view provider);
+
+   private:
+      friend class PK_Encryption_Options_Reader;
+
+      std::optional<std::string> m_padding;
+      std::optional<std::string> m_hash_fn;
+      std::optional<std::string> m_mgf1_hash_fn;
+      std::optional<std::vector<uint8_t>> m_context;
+      std::optional<std::string> m_provider;
+};
+
+/**
+* Key encapsulation options
+*
+* The normal usage of this is in a builder style, eg
+*
+* PK_KEM_Options().with_kdf("HKDF(SHA-256)")
+*
+* As with PK_Signature_Options, every option that is set must be understood by
+* the KEM in use; constructing the PK_KEM_Encryptor or PK_KEM_Decryptor throws
+* an exception otherwise.
+*/
+class BOTAN_PUBLIC_API(3, 14) PK_KEM_Options final {
+   public:
+      PK_KEM_Options() = default;
+
+      PK_KEM_Options(PK_KEM_Options&& other) = default;
+      PK_KEM_Options& operator=(PK_KEM_Options&& other) = default;
+
+      PK_KEM_Options(const PK_KEM_Options&) = default;
+      PK_KEM_Options& operator=(const PK_KEM_Options& other) = default;
+      ~PK_KEM_Options();
+
+      /// Format this PK_KEM_Options as a string
+      ///
+      /// This is primarily intended for debugging and error messages;
+      /// the format is not fixed
+      std::string to_string() const;
+
+      /// Specify a KDF used to derive the shared key from the KEM output
+      ///
+      /// The salt and desired length passed to the encrypt/decrypt operations
+      /// are inputs to this KDF.
+      ///
+      /// The name must not be empty; this cannot be combined with with_raw_shared_key
+      PK_KEM_Options with_kdf(std::string_view kdf);
+
+      /// Request the raw output of the KEM as the shared key
+      ///
+      /// If neither this nor with_kdf is used, KEMs whose output is already a
+      /// uniformly random key (for example ML-KEM) return that output directly,
+      /// while KEMs whose output is not (for example RSA-KEM or a key
+      /// agreement used as a KEM) reject the request.
+      ///
+      /// This cannot be combined with with_kdf
+      PK_KEM_Options with_raw_shared_key();
+
+      /// Specify a provider that should be used
+      ///
+      /// This is rarely relevant
+      PK_KEM_Options with_provider(std::string_view provider);
+
+   private:
+      friend class PK_KEM_Options_Reader;
+
+      std::optional<std::string> m_kdf;
+      bool m_raw_shared_key = false;
+      std::optional<std::string> m_provider;
+};
+
+/**
+* Key agreement options
+*
+* The normal usage of this is in a builder style, eg
+*
+* PK_Key_Agreement_Options().with_kdf("HKDF(SHA-256)")
+*
+* As with PK_Signature_Options, every option that is set must be understood by
+* the scheme in use; constructing the PK_Key_Agreement throws an exception
+* otherwise.
+*/
+class BOTAN_PUBLIC_API(3, 14) PK_Key_Agreement_Options final {
+   public:
+      PK_Key_Agreement_Options() = default;
+
+      PK_Key_Agreement_Options(PK_Key_Agreement_Options&& other) = default;
+      PK_Key_Agreement_Options& operator=(PK_Key_Agreement_Options&& other) = default;
+
+      PK_Key_Agreement_Options(const PK_Key_Agreement_Options&) = default;
+      PK_Key_Agreement_Options& operator=(const PK_Key_Agreement_Options& other) = default;
+      ~PK_Key_Agreement_Options();
+
+      /// Format this PK_Key_Agreement_Options as a string
+      ///
+      /// This is primarily intended for debugging and error messages;
+      /// the format is not fixed
+      std::string to_string() const;
+
+      /// Specify a KDF used to derive the shared key from the agreed value
+      ///
+      /// The salt and desired length passed to derive_key are inputs to
+      /// this KDF.
+      ///
+      /// The name must not be empty; this cannot be combined with with_raw_shared_key
+      PK_Key_Agreement_Options with_kdf(std::string_view kdf);
+
+      /// Request the raw agreed value as the shared key
+      ///
+      /// The agreed value (for example the x coordinate of an elliptic curve
+      /// point) is not a uniformly random key, so key agreement requires either
+      /// a KDF or this explicit request; the default options are rejected.
+      ///
+      /// This cannot be combined with with_kdf
+      PK_Key_Agreement_Options with_raw_shared_key();
+
+      /// Specify a provider that should be used
+      ///
+      /// This is rarely relevant
+      PK_Key_Agreement_Options with_provider(std::string_view provider);
+
+   private:
+      friend class PK_Key_Agreement_Options_Reader;
+
+      std::optional<std::string> m_kdf;
+      bool m_raw_shared_key = false;
+      std::optional<std::string> m_provider;
+};
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_PK_OPTIONS_READERS_H_
+#define BOTAN_PK_OPTIONS_READERS_H_
+
+
+/**
+* Read access to the public key operation options
+*
+* Applications never interact with the types in this header; they build a
+* PK_Signature_Options (or the encryption, KEM, or key agreement equivalent)
+* and hand it to the wrapper in pubkey.h. The library then creates a reader
+* object and passes it to the key's _create_xxx_op, so these types are only
+* relevant for out-of-tree implementations of public key schemes.
+*
+* These types are unstable API and may change between releases.
+*/
+
+namespace Botan {
+
+/**
+* Read access to a PK_Signature_Options
+*
+* The library creates one of these when a PK_Signer or PK_Verifier is
+* constructed and passes it to the key's _create_signature_op or
+* _create_verification_op; applications never create or hold one.
+*
+* Each getter records that the scheme examined the option. Any option the
+* caller set which the scheme never examined is then rejected, since it would
+* otherwise be silently ignored. A scheme should therefore only read an option
+* that it will actually act on.
+*/
+class BOTAN_UNSTABLE_API PK_Signature_Options_Reader final {
+   public:
+      PK_Signature_Options_Reader(const PK_Signature_Options_Reader&) = delete;
+      PK_Signature_Options_Reader(PK_Signature_Options_Reader&&) = delete;
+      PK_Signature_Options_Reader& operator=(const PK_Signature_Options_Reader&) = delete;
+      PK_Signature_Options_Reader& operator=(PK_Signature_Options_Reader&&) = delete;
+      ~PK_Signature_Options_Reader() = default;
+
+      /// Format the options as a string, for error messages
+      std::string to_string() const { return m_options.to_string(); }
+
+      /// Return the name of the hash function to use
+      ///
+      /// This will throw an exception if no hash function was configured
+      const std::string& hash_function_name() const;
+
+      const std::optional<std::string>& hash_function() const {
+         note_examined(Option::Hash);
+         return m_options.m_hash_fn;
+      }
+
+      const std::optional<std::string>& prehash_function() const {
+         note_examined(Option::Prehash);
+         return m_options.m_prehash;
+      }
+
+      const std::optional<std::string>& externally_computed_prehash_function() const {
+         note_examined(Option::ExternalPrehash);
+         return m_options.m_external_prehash;
+      }
+
+      const std::optional<std::string>& padding() const {
+         note_examined(Option::Padding);
+         return m_options.m_padding;
+      }
+
+      const std::optional<std::vector<uint8_t>>& context() const {
+         note_examined(Option::Context);
+         return m_options.m_context;
+      }
+
+      const std::optional<std::string>& provider() const {
+         note_examined(Option::Provider);
+         return m_options.m_provider;
+      }
+
+      const std::optional<size_t>& salt_size() const {
+         note_examined(Option::SaltSize);
+         return m_options.m_salt_size;
+      }
+
+      bool using_der_encoded_signature() const {
+         note_examined(Option::DerEncoded);
+         return m_options.m_use_der;
+      }
+
+      bool using_deterministic_signature() const {
+         note_examined(Option::Deterministic);
+         return m_options.m_deterministic_sig && m_usage == Usage::Signing;
+      }
+
+      bool using_explicit_trailer_field() const {
+         note_examined(Option::ExplicitTrailer);
+         return m_options.m_explicit_trailer_field;
+      }
+
+      bool using_hash() const { return hash_function().has_value(); }
+
+      bool using_context() const { return context().has_value(); }
+
+      bool using_prehash() const {
+         note_examined(Option::Prehash);
+         return m_options.m_using_prehash;
+      }
+
+      bool using_externally_computed_prehash() const {
+         note_examined(Option::ExternalPrehash);
+         return m_options.m_using_external_prehash;
+      }
+
+      bool using_padding() const { return padding().has_value(); }
+
+      bool using_salt_size() const { return salt_size().has_value(); }
+
+      bool using_provider() const;
+
+   private:
+      friend class PK_Signer;
+      friend class PK_Verifier;
+      friend class PK_Options_Reader_Access;
+
+      /*
+      * The deterministic option only affects signature generation, so a reader
+      * for verification hides it rather than have every verification operation
+      * know to ignore it
+      */
+      enum class Usage : uint8_t {
+         Signing,
+         Verification,
+      };
+
+      PK_Signature_Options_Reader(const PK_Signature_Options& options, Usage usage) :
+            m_options(options), m_usage(usage) {}
+
+      enum class Option : uint32_t /* NOLINT(*-enum-size) */ {
+         Hash = (1 << 0),
+         Prehash = (1 << 1),
+         Padding = (1 << 2),
+         Context = (1 << 3),
+         Provider = (1 << 4),
+         SaltSize = (1 << 5),
+         DerEncoded = (1 << 6),
+         Deterministic = (1 << 7),
+         ExplicitTrailer = (1 << 8),
+         ExternalPrehash = (1 << 9),
+      };
+
+      void note_examined(Option option) const { m_examined |= static_cast<uint32_t>(option); }
+
+      /// Return the bitmask of options which were set to a non-default value
+      uint32_t options_in_use() const;
+
+      /// Throw Invalid_Argument if any option in use has not been examined
+      void throw_if_unexamined(std::string_view algo_name) const;
+
+      const PK_Signature_Options& m_options;
+      Usage m_usage;
+      mutable uint32_t m_examined = 0;
+};
+
+/**
+* Read access to a PK_Encryption_Options
+*
+* The library creates one of these when a PK_Encryptor_EME or PK_Decryptor_EME
+* is constructed and passes it to the key's _create_encryption_op or
+* _create_decryption_op; applications never create or hold one.
+*
+* As with PK_Signature_Options_Reader, each getter records that the scheme
+* examined the option, and any option set but never examined is rejected.
+*/
+class BOTAN_UNSTABLE_API PK_Encryption_Options_Reader final {
+   public:
+      PK_Encryption_Options_Reader(const PK_Encryption_Options_Reader&) = delete;
+      PK_Encryption_Options_Reader(PK_Encryption_Options_Reader&&) = delete;
+      PK_Encryption_Options_Reader& operator=(const PK_Encryption_Options_Reader&) = delete;
+      PK_Encryption_Options_Reader& operator=(PK_Encryption_Options_Reader&&) = delete;
+      ~PK_Encryption_Options_Reader() = default;
+
+      /// Format the options as a string, for error messages
+      std::string to_string() const { return m_options.to_string(); }
+
+      /// Return the name of the hash function to use
+      ///
+      /// This will throw an exception if no hash function was configured
+      const std::string& hash_function_name() const;
+
+      const std::optional<std::string>& padding() const {
+         note_examined(Option::Padding);
+         return m_options.m_padding;
+      }
+
+      const std::optional<std::string>& hash_function() const {
+         note_examined(Option::Hash);
+         return m_options.m_hash_fn;
+      }
+
+      const std::optional<std::string>& mgf1_hash_function() const {
+         note_examined(Option::Mgf1Hash);
+         return m_options.m_mgf1_hash_fn;
+      }
+
+      const std::optional<std::vector<uint8_t>>& context() const {
+         note_examined(Option::Context);
+         return m_options.m_context;
+      }
+
+      const std::optional<std::string>& provider() const {
+         note_examined(Option::Provider);
+         return m_options.m_provider;
+      }
+
+      bool using_padding() const { return padding().has_value(); }
+
+      bool using_hash() const { return hash_function().has_value(); }
+
+      bool using_mgf1_hash() const { return mgf1_hash_function().has_value(); }
+
+      bool using_context() const { return context().has_value(); }
+
+      bool using_provider() const;
+
+   private:
+      friend class PK_Encryptor_EME;
+      friend class PK_Decryptor_EME;
+      friend class PK_Options_Reader_Access;
+
+      explicit PK_Encryption_Options_Reader(const PK_Encryption_Options& options) : m_options(options) {}
+
+      enum class Option : uint32_t /* NOLINT(*-enum-size) */ {
+         Padding = (1 << 0),
+         Hash = (1 << 1),
+         Mgf1Hash = (1 << 2),
+         Context = (1 << 3),
+         Provider = (1 << 4),
+      };
+
+      void note_examined(Option option) const { m_examined |= static_cast<uint32_t>(option); }
+
+      uint32_t options_in_use() const;
+
+      void throw_if_unexamined(std::string_view algo_name) const;
+
+      const PK_Encryption_Options& m_options;
+      mutable uint32_t m_examined = 0;
+};
+
+/**
+* Read access to a PK_KEM_Options
+*
+* The library creates one of these when a PK_KEM_Encryptor or PK_KEM_Decryptor
+* is constructed and passes it to the key's _create_kem_encryption_op or
+* _create_kem_decryption_op; applications never create or hold one.
+*
+* As with PK_Signature_Options_Reader, each getter records that the scheme
+* examined the option, and any option set but never examined is rejected.
+*/
+class BOTAN_UNSTABLE_API PK_KEM_Options_Reader final {
+   public:
+      PK_KEM_Options_Reader(const PK_KEM_Options_Reader&) = delete;
+      PK_KEM_Options_Reader(PK_KEM_Options_Reader&&) = delete;
+      PK_KEM_Options_Reader& operator=(const PK_KEM_Options_Reader&) = delete;
+      PK_KEM_Options_Reader& operator=(PK_KEM_Options_Reader&&) = delete;
+      ~PK_KEM_Options_Reader() = default;
+
+      /// Format the options as a string, for error messages
+      std::string to_string() const { return m_options.to_string(); }
+
+      const std::optional<std::string>& kdf() const {
+         note_examined(Option::Kdf);
+         return m_options.m_kdf;
+      }
+
+      bool using_kdf() const { return kdf().has_value(); }
+
+      bool using_raw_shared_key() const {
+         note_examined(Option::RawSharedKey);
+         return m_options.m_raw_shared_key;
+      }
+
+      const std::optional<std::string>& provider() const {
+         note_examined(Option::Provider);
+         return m_options.m_provider;
+      }
+
+      bool using_provider() const;
+
+   private:
+      friend class PK_KEM_Encryptor;
+      friend class PK_KEM_Decryptor;
+      friend class PK_Options_Reader_Access;
+
+      explicit PK_KEM_Options_Reader(const PK_KEM_Options& options) : m_options(options) {}
+
+      enum class Option : uint32_t /* NOLINT(*-enum-size) */ {
+         Kdf = (1 << 0),
+         RawSharedKey = (1 << 1),
+         Provider = (1 << 2),
+      };
+
+      void note_examined(Option option) const { m_examined |= static_cast<uint32_t>(option); }
+
+      uint32_t options_in_use() const;
+
+      void throw_if_unexamined(std::string_view algo_name) const;
+
+      const PK_KEM_Options& m_options;
+      mutable uint32_t m_examined = 0;
+};
+
+/**
+* Read access to a PK_Key_Agreement_Options
+*
+* The library creates one of these when a PK_Key_Agreement is constructed and
+* passes it to the key's _create_key_agreement_op; applications never create
+* or hold one.
+*
+* As with PK_Signature_Options_Reader, each getter records that the scheme
+* examined the option, and any option set but never examined is rejected.
+*/
+class BOTAN_UNSTABLE_API PK_Key_Agreement_Options_Reader final {
+   public:
+      PK_Key_Agreement_Options_Reader(const PK_Key_Agreement_Options_Reader&) = delete;
+      PK_Key_Agreement_Options_Reader(PK_Key_Agreement_Options_Reader&&) = delete;
+      PK_Key_Agreement_Options_Reader& operator=(const PK_Key_Agreement_Options_Reader&) = delete;
+      PK_Key_Agreement_Options_Reader& operator=(PK_Key_Agreement_Options_Reader&&) = delete;
+      ~PK_Key_Agreement_Options_Reader() = default;
+
+      /// Format the options as a string, for error messages
+      std::string to_string() const { return m_options.to_string(); }
+
+      const std::optional<std::string>& kdf() const {
+         note_examined(Option::Kdf);
+         return m_options.m_kdf;
+      }
+
+      bool using_kdf() const { return kdf().has_value(); }
+
+      bool using_raw_shared_key() const {
+         note_examined(Option::RawSharedKey);
+         return m_options.m_raw_shared_key;
+      }
+
+      const std::optional<std::string>& provider() const {
+         note_examined(Option::Provider);
+         return m_options.m_provider;
+      }
+
+      bool using_provider() const;
+
+   private:
+      friend class PK_Key_Agreement;
+      friend class PK_Options_Reader_Access;
+
+      explicit PK_Key_Agreement_Options_Reader(const PK_Key_Agreement_Options& options) : m_options(options) {}
+
+      enum class Option : uint32_t /* NOLINT(*-enum-size) */ {
+         Kdf = (1 << 0),
+         RawSharedKey = (1 << 1),
+         Provider = (1 << 2),
+      };
+
+      void note_examined(Option option) const { m_examined |= static_cast<uint32_t>(option); }
+
+      uint32_t options_in_use() const;
+
+      void throw_if_unexamined(std::string_view algo_name) const;
+
+      const PK_Key_Agreement_Options& m_options;
+      mutable uint32_t m_examined = 0;
+};
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_PKCS10_H_
+#define BOTAN_PKCS10_H_
+
 
 namespace Botan {
 
@@ -22296,6 +24110,11 @@ class BOTAN_PUBLIC_API(2, 0) PKCS10_Request final : public X509_Object {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PKCS8_H_
+#define BOTAN_PKCS8_H_
+
 
 namespace Botan {
 
@@ -22521,6 +24340,11 @@ inline std::unique_ptr<Private_Key> copy_key(const Private_Key& key) {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_PSS_PARAMS_H_
+#define BOTAN_PSS_PARAMS_H_
+
+
 namespace Botan {
 
 /**
@@ -22617,6 +24441,11 @@ class BOTAN_PUBLIC_API(3, 7) PSS_Params final : public ASN1_Object {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_PUBKEY_H_
+#define BOTAN_PUBKEY_H_
+
 
 namespace Botan {
 
@@ -22751,7 +24580,22 @@ class BOTAN_PUBLIC_API(2, 0) PK_Decryptor {
       PK_Decryptor& operator=(PK_Decryptor&&) noexcept = default;
 
    private:
-      virtual secure_vector<uint8_t> do_decrypt(uint8_t& valid_mask, const uint8_t in[], size_t in_len) const = 0;
+      /**
+      * Decrypt a ciphertext, writing the plaintext to the start of ptext
+      *
+      * @param valid_mask set to 0xFF if the ciphertext was valid, otherwise 0
+      * @param ptext the output, which is at least plaintext_length(ctext.size())
+      *        bytes long
+      * @param ctext the ciphertext
+      * @return the length of the plaintext, which is meaningless if the
+      *         ciphertext was invalid
+      *
+      * decrypt_or_random relies on neither the validity of the ciphertext nor
+      * the length of the plaintext being revealed.
+      */
+      virtual size_t do_decrypt(uint8_t& valid_mask,
+                                std::span<uint8_t> ptext,
+                                std::span<const uint8_t> ctext) const = 0;
 };
 
 /**
@@ -22762,9 +24606,24 @@ class BOTAN_PUBLIC_API(2, 0) PK_Decryptor {
 class BOTAN_PUBLIC_API(2, 0) PK_Signer final {
    public:
       /**
+      * Construct a PK signer
+      *
+      * @param key the key to use to generate signatures
+      * @param rng a RNG object which must outlive this operation object
+      * @param options controls the behavior of the signature generation, eg which hash function to use
+      *
+      * Note that most common algorithms (eg RSA or ECDSA) require an options
+      * parameter to specify at least which hash function to use. Schemes without
+      * any parameters (eg Ed25519, ML-DSA, XMSS) can be used with the default.
+      */
+      PK_Signer(const Private_Key& key,
+                RandomNumberGenerator& rng,
+                const PK_Signature_Options& options = PK_Signature_Options());
+
+      /**
       * Construct a PK Signer.
       * @param key the key to use inside this signer
-      * @param rng the random generator to use
+      * @param rng a RNG object which must outlive this operation object
       * @param padding the padding/hash to use, eg "SHA-512" or "PSS(SHA-256)"
       * @param format the signature format to use
       * @param provider the provider to use
@@ -22842,7 +24701,7 @@ class BOTAN_PUBLIC_API(2, 0) PK_Signer final {
       * Set the output format of the signature.
       * @param format the signature format to use
       */
-      void set_output_format(Signature_Format format) { m_sig_format = format; }
+      void set_output_format(Signature_Format format);
 
       /**
       * Return an upper bound on the length of the signatures this
@@ -22881,7 +24740,15 @@ class BOTAN_PUBLIC_API(2, 0) PK_Verifier final {
       /**
       * Construct a PK Verifier.
       * @param pub_key the public key to verify against
-      * @param padding the padding/hash to use (eg "SHA-512" or "PSS(SHA-256)")
+      * @param options relating to the signature; schemes without any parameters
+      * (eg Ed25519, ML-DSA, XMSS) can be used with the default.
+      */
+      explicit PK_Verifier(const Public_Key& pub_key, const PK_Signature_Options& options = PK_Signature_Options());
+
+      /**
+      * Construct a PK Verifier.
+      * @param pub_key the public key to verify against
+      * @param padding the padding/hash to use (eg "EMSA_PKCS1(SHA-256)")
       * @param format the signature format to use
       * @param provider the provider to use
       */
@@ -23006,7 +24873,15 @@ class BOTAN_PUBLIC_API(2, 0) PK_Key_Agreement final {
       /**
       * Construct a PK Key Agreement.
       * @param key the key to use
-      * @param rng the random generator to use
+      * @param rng a RNG object which must outlive this operation object
+      * @param options controls the behavior of the key agreement, eg which KDF to use
+      */
+      PK_Key_Agreement(const Private_Key& key, RandomNumberGenerator& rng, const PK_Key_Agreement_Options& options);
+
+      /**
+      * Construct a PK Key Agreement.
+      * @param key the key to use
+      * @param rng a RNG object which must outlive this operation object
       * @param kdf name of the KDF to use (or 'Raw' for no KDF)
       * @param provider the algo provider to use (or empty for default)
       */
@@ -23100,7 +24975,18 @@ class BOTAN_PUBLIC_API(2, 0) PK_Encryptor_EME final : public PK_Encryptor {
       /**
       * Construct an instance.
       * @param key the key to use inside the encryptor
-      * @param rng the RNG to use
+      * @param rng a RNG object which must outlive this operation object
+      * @param options controls the behavior of the encryption, eg which padding to use
+      *
+      * Note that RSA requires the options to specify at least a padding scheme,
+      * and for OAEP also a hash function.
+      */
+      PK_Encryptor_EME(const Public_Key& key, RandomNumberGenerator& rng, const PK_Encryption_Options& options);
+
+      /**
+      * Construct an instance.
+      * @param key the key to use inside the encryptor
+      * @param rng a RNG object which must outlive this operation object
       * @param padding the message encoding scheme to use (eg "OAEP(SHA-256)")
       * @param provider the provider to use
       */
@@ -23139,7 +25025,15 @@ class BOTAN_PUBLIC_API(2, 0) PK_Decryptor_EME final : public PK_Decryptor {
       /**
       * Construct an instance.
       * @param key the key to use inside the decryptor
-      * @param rng the random generator to use
+      * @param rng a RNG object which must outlive this operation object
+      * @param options controls the behavior of the decryption, eg which padding to use
+      */
+      PK_Decryptor_EME(const Private_Key& key, RandomNumberGenerator& rng, const PK_Encryption_Options& options);
+
+      /**
+      * Construct an instance.
+      * @param key the key to use inside the decryptor
+      * @param rng a RNG object which must outlive this operation object
       * @param padding the padding scheme to use
       * @param provider the provider to use
       */
@@ -23161,7 +25055,7 @@ class BOTAN_PUBLIC_API(2, 0) PK_Decryptor_EME final : public PK_Decryptor {
       PK_Decryptor_EME& operator=(PK_Decryptor_EME&&) noexcept;
 
    private:
-      secure_vector<uint8_t> do_decrypt(uint8_t& valid_mask, const uint8_t in[], size_t in_len) const override;
+      size_t do_decrypt(uint8_t& valid_mask, std::span<uint8_t> ptext, std::span<const uint8_t> ctext) const override;
 
       std::unique_ptr<PK_Ops::Decryption> m_op;
 };
@@ -23211,6 +25105,13 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Encryptor final {
       /**
       * Construct an instance.
       * @param key the key to encrypt to
+      * @param options controls the behavior of the KEM, eg which KDF to use
+      */
+      PK_KEM_Encryptor(const Public_Key& key, const PK_KEM_Options& options);
+
+      /**
+      * Construct an instance.
+      * @param key the key to encrypt to
       * @param kem_param additional KEM parameters
       * @param provider the provider to use
       */
@@ -23221,7 +25122,7 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Encryptor final {
       /**
       * Construct an instance.
       * @param key the key to encrypt to
-      * @param rng the RNG to use
+      * @param rng a RNG object which must outlive this operation object
       * @param kem_param additional KEM parameters
       * @param provider the provider to use
       */
@@ -23246,10 +25147,10 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Encryptor final {
       * exactly the desired key length, because the output of the KEM
       * will be hashed by the KDF.
       *
-      * However if the KEM was used with "Raw" kdf, to request the
-      * algorithmic output of the KEM directly, then the desired key
-      * length will be ignored and a bytestring that depends on the
-      * algorithm is returned
+      * However if the KEM was used without a KDF (with_raw_shared_key, or
+      * the legacy "Raw" kdf string), to request the algorithmic output of
+      * the KEM directly, then the desired key length will be ignored and
+      * a bytestring that depends on the algorithm is returned
       *
       * @param desired_shared_key_len is the requested length
       */
@@ -23350,7 +25251,15 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Decryptor final {
       /**
       * Construct an instance.
       * @param key the key to use inside the decryptor
-      * @param rng the RNG to use
+      * @param rng a RNG object which must outlive this operation object
+      * @param options controls the behavior of the KEM, eg which KDF to use
+      */
+      PK_KEM_Decryptor(const Private_Key& key, RandomNumberGenerator& rng, const PK_KEM_Options& options);
+
+      /**
+      * Construct an instance.
+      * @param key the key to use inside the decryptor
+      * @param rng a RNG object which must outlive this operation object
       * @param kem_param additional KEM parameters
       * @param provider the provider to use
       */
@@ -23373,10 +25282,10 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Decryptor final {
       * exactly the desired key length, because the output of the KEM
       * will be hashed by the KDF.
       *
-      * However if the KEM was used with "Raw" kdf, to request the
-      * algorithmic output of the KEM directly, then the desired key
-      * length will be ignored and a bytestring that depends on the
-      * algorithm is returned
+      * However if the KEM was used without a KDF (with_raw_shared_key, or
+      * the legacy "Raw" kdf string), to request the algorithmic output of
+      * the KEM directly, then the desired key length will be ignored and
+      * a bytestring that depends on the algorithm is returned
       *
       * @param desired_shared_key_len is the requested length.
       */
@@ -23450,6 +25359,11 @@ class BOTAN_PUBLIC_API(2, 0) PK_KEM_Decryptor final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_MODULAR_REDUCER_H_
+#define BOTAN_MODULAR_REDUCER_H_
+
 
 BOTAN_DEPRECATED_HEADER("reducer.h")
 
@@ -23548,6 +25462,11 @@ class BOTAN_PUBLIC_API(2, 0) Modular_Reducer final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_UTILS_SQLITE3_H_
+#define BOTAN_UTILS_SQLITE3_H_
+
 
 
 struct sqlite3;
@@ -23656,41 +25575,17 @@ class BOTAN_PUBLIC_API(2, 0) Sqlite3_Database final : public SQL_Database {
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_STRONG_TYPE_H_
+#define BOTAN_STRONG_TYPE_H_
+
+
 namespace Botan {
-
-template <typename T, typename Tag, typename... Capabilities>
-class Strong;
-
-/**
- * Trait that detects whether the given types are a Strong<> instantiation
- */
-template <typename... Ts>
-struct is_strong_type : std::false_type {};
-
-/// @copydoc is_strong_type
-template <typename... Ts>
-struct is_strong_type<Strong<Ts...>> : std::true_type {};
-
-template <typename... Ts>
-constexpr bool is_strong_type_v = is_strong_type<std::remove_const_t<Ts>...>::value;
 
 namespace concepts {
 
 template <typename T>
 concept streamable = requires(std::ostream& os, T a) { os << a; };
-
-template <class T>
-concept strong_type = is_strong_type_v<T>;
-
-template <class T>
-concept contiguous_strong_type = strong_type<T> && contiguous_container<T>;
-
-template <class T>
-concept integral_strong_type = strong_type<T> && std::integral<typename T::wrapped_type>;
-
-template <class T>
-concept unsigned_integral_strong_type = strong_type<T> && std::unsigned_integral<typename T::wrapped_type>;
-
 template <typename T, typename Capability>
 concept strong_type_with_capability = T::template has_capability<Capability>();
 
@@ -23953,92 +25848,6 @@ class Strong final : public detail::Strong_Adapter<T> {
    private:
       using Tag = TagTypeT;
 };
-
-/**
- * @brief Generically unwraps a strong type to its underlying type.
- *
- * If the provided type is not a strong type, it is returned as is.
- *
- * @note This is meant as a helper for generic code that needs to deal with both
- *       wrapped strong types and bare objects. Use the ordinary `get()` method
- *       if you know that you are dealing with a strong type.
- *
- * @param t  value to be unwrapped
- * @return   the unwrapped value
- */
-template <typename T>
-[[nodiscard]] constexpr decltype(auto) unwrap_strong_type(T&& t) {
-   if constexpr(!concepts::strong_type<std::remove_cvref_t<T>>) {
-      // If the parameter type isn't a strong type, return it as is.
-      return std::forward<T>(t);
-   } else {
-      // Unwrap the strong type and return the underlying value.
-      return std::forward<T>(t).get();
-   }
-}
-
-/**
- * @brief Wraps a value into a caller-defined (strong) type.
- *
- * If the provided object @p t is already of type @p T, it is returned as is.
- *
- * @note This is meant as a helper for generic code that needs to deal with both
- *       wrapped strong types and bare objects. Use the ordinary constructor if
- *       you know that you are dealing with a bare value type.
- *
- * @param t  value to be wrapped
- * @return   the wrapped value
- */
-template <typename T, typename ParamT>
-   requires std::constructible_from<T, ParamT> ||
-            (concepts::strong_type<T> && std::constructible_from<typename T::wrapped_type, ParamT>)
-[[nodiscard]] constexpr decltype(auto) wrap_strong_type(ParamT&& t) {
-   if constexpr(std::same_as<std::remove_cvref_t<ParamT>, T>) {
-      // Noop, if the parameter type already is the desired return type.
-      return std::forward<ParamT>(t);
-   } else if constexpr(std::constructible_from<T, ParamT>) {
-      // Implicit conversion from the parameter type to the return type.
-      return T{std::forward<ParamT>(t)};
-   } else {
-      // Explicitly calling the wrapped type's constructor to support
-      // implicit conversions on types that mark their constructors as explicit.
-      static_assert(concepts::strong_type<T> && std::constructible_from<typename T::wrapped_type, ParamT>);
-      return T{typename T::wrapped_type{std::forward<ParamT>(t)}};
-   }
-}
-
-namespace detail {
-
-/**
- * Resolves to the type wrapped by a strong type, or to T itself if T is
- * not a strong type
- */
-template <typename T>
-struct wrapped_type_helper {
-      /// The resolved type
-      using type = T;
-};
-
-/// @copydoc wrapped_type_helper
-template <concepts::strong_type T>
-struct wrapped_type_helper<T> {
-      /// The resolved type
-      using type = typename T::wrapped_type;
-};
-
-}  // namespace detail
-
-/**
- * @brief Extracts the wrapped type from a strong type.
- *
- * If the provided type is not a strong type, it is returned as is.
- *
- * @note This is meant as a helper for generic code that needs to deal with both
- *       wrapped strong types and bare objects. Use the ordinary `::wrapped_type`
- *       declaration if you know that you are dealing with a strong type.
- */
-template <typename T>
-using strong_type_wrapped_type = typename detail::wrapped_type_helper<std::remove_cvref_t<T>>::type;
 
 /**
  * Write the wrapped value to an output stream
@@ -24751,7 +26560,7 @@ class StrongSpan final {
 
       /// Create a span covering the contents of a strong type
       /// @param strong the strong type to view
-      // NOLINTNEXTLINE(*-explicit-conversions)
+      // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
       StrongSpan(T& strong) : m_span(strong) {}
 
       // Allows implicit conversion from `StrongSpan<T>` to `StrongSpan<const T>`.
@@ -24767,7 +26576,7 @@ class StrongSpan final {
       /// Convert a StrongSpan<T> to a StrongSpan<const T>
       /// @param other the span to convert
       template <concepts::contiguous_strong_type T2>
-      // NOLINTNEXTLINE(*-explicit-conversions)
+      // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
       StrongSpan(const StrongSpan<T2>& other)
          requires(std::is_same_v<T2, std::remove_const_t<T>>)
             : m_span(other.get()) {}
@@ -24841,24 +26650,24 @@ class StrongSpan final {
       /// @return reference to the element at index i
       decltype(auto) operator[](typename underlying_span::size_type i) const noexcept { return this->m_span[i]; }
 
+      /// Create a typed subspan of this span
+      /// @param offset the index of the first element of the subspan
+      /// @param count the number of elements in the subspan
+      /// @return a new StrongSpan<T> covering the subspan
+      StrongSpan<T> subspan(size_type offset, size_type count = std::dynamic_extent) const {
+         return StrongSpan<T>(m_span.subspan(offset, count));
+      }
+
    private:
       underlying_span m_span;
 };
 
-/**
- * Trait that detects whether the given type is a StrongSpan<> instantiation
- */
-template <typename>
-struct is_strong_span : std::false_type {};
-
-/// @copydoc is_strong_span
-template <typename T>
-struct is_strong_span<StrongSpan<T>> : std::true_type {};
-
-template <typename T>
-constexpr bool is_strong_span_v = is_strong_span<T>::value;
-
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_SYSTEM_RNG_H_
+#define BOTAN_SYSTEM_RNG_H_
+
 
 namespace Botan {
 
@@ -24909,6 +26718,118 @@ class BOTAN_PUBLIC_API(2, 0) System_RNG final : public RandomNumberGenerator {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_TELEPHONE_NUMBER_H_
+#define BOTAN_TELEPHONE_NUMBER_H_
+
+
+namespace Botan {
+
+/**
+* A telephone number as used in RFC 8226 STIR certificates
+*
+* TelephoneNumber ::= IA5String (SIZE (1..15)) (FROM ("0123456789#*"))
+*
+* This is the dialed form rather than E.164: '*' and '#' may appear, and
+* leading zeros are significant, so "0123" and "123" are distinct numbers.
+*/
+class BOTAN_PUBLIC_API(3, 14) TelephoneNumber final {
+   public:
+      /**
+      * Parse a telephone number
+      * @return the number, or nullopt unless @p tn is 1 to 15 characters from "0123456789#*"
+      */
+      static std::optional<TelephoneNumber> from_string(std::string_view tn);
+
+      /**
+      * @return the number as it was given
+      */
+      const std::string& to_string() const { return m_number; }
+
+      /**
+      * @return true if the number contains '*' or '#'
+      */
+      bool is_wildcard() const;
+
+      /**
+      * @return the length of the number in characters
+      */
+      size_t length() const { return m_number.size(); }
+
+      /**
+      * @return the number as an integer, or nullopt if is_wildcard()
+      */
+      std::optional<uint64_t> numeric_value() const;
+
+      /**
+      * Numbers are ordered by their string form
+      */
+      auto operator<=>(const TelephoneNumber&) const = default;
+
+   private:
+      explicit TelephoneNumber(std::string number) : m_number(std::move(number)) {}
+
+      std::string m_number;
+};
+
+/**
+* A block of consecutive telephone numbers, all of the same length
+*/
+class BOTAN_PUBLIC_API(3, 14) TelephoneNumberRange final {
+   public:
+      /**
+      * Create the range of @p count numbers beginning at @p start
+      *
+      * @return the range, or nullopt if @p start is a wildcard, @p count is
+      * less than 2, or the range would run past the last number of the same length
+      * as @p start
+      */
+      static std::optional<TelephoneNumberRange> from(const TelephoneNumber& start, uint64_t count);
+
+      /**
+      * @return the first number in the range
+      */
+      const TelephoneNumber& start() const { return m_start; }
+
+      /**
+      * @return the number of numbers in the range
+      */
+      uint64_t count() const { return m_count; }
+
+      /**
+      * @return the final number in the range
+      */
+      TelephoneNumber last() const;
+
+      /**
+      * @return true if @p tn has the same length as this range and lies within it
+      */
+      bool contains(const TelephoneNumber& tn) const;
+
+      /**
+      * @return true if every number of @p other lies within this range
+      */
+      bool contains(const TelephoneNumberRange& other) const;
+
+      /**
+      * Ranges are ordered by start and then by count
+      */
+      auto operator<=>(const TelephoneNumberRange&) const = default;
+
+   private:
+      TelephoneNumberRange(TelephoneNumber start, uint64_t count) : m_start(std::move(start)), m_count(count) {}
+
+      TelephoneNumber m_start;
+      uint64_t m_count;
+};
+
+}  // namespace Botan
+
+#endif
+#ifndef BOTAN_VERSION_H_
+#define BOTAN_VERSION_H_
+
 
 namespace Botan {
 
@@ -25046,6 +26967,11 @@ BOTAN_PUBLIC_API(3, 8) bool unsafe_for_production_build();
 // NOLINTEND(*-macro-usage)
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_CA_H_
+#define BOTAN_X509_CA_H_
+
 
 namespace Botan {
 
@@ -25290,6 +27216,11 @@ class BOTAN_PUBLIC_API(2, 0) X509_CA final {
 };
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_EXTENSIONS_H_
+#define BOTAN_X509_EXTENSIONS_H_
+
 
 
 namespace Botan {
@@ -26126,46 +28057,113 @@ class BOTAN_PUBLIC_API(3, 13) NoRevocationAvailable final : public Certificate_E
 /**
 * TNAuthList extension
 *
-* RFC8226 Secure Telephone Identity Credentials
-*   https://www.rfc-editor.org/rfc/rfc8226#section-9
+* RFC 8226 Secure Telephone Identity Credentials: Certificates, Section 9
+*
+* The extension is a list of entries, each of which is a service provider
+* code, a contiguous range of telephone numbers, or a single telephone number.
 */
 class BOTAN_PUBLIC_API(3, 5) TNAuthList final : public Certificate_Extension {
    public:
       class BOTAN_PUBLIC_API(3, 5) Entry final : public ASN1_Object {
          public:
-            /* TNEntry choice values
-             * see: https://datatracker.ietf.org/doc/html/rfc8226#section-9 */
+            /**
+            * The TNEntry CHOICE alternative; the values are the context specific tags
+            */
             enum Type : uint8_t /* NOLINT(*-use-enum-class) */ {
                ServiceProviderCode = 0,
                TelephoneNumberRange = 1,
                TelephoneNumber = 2
             };
 
+            /**
+            * Retained for the deprecated telephone_number_range accessor
+            */
             struct TelephoneNumberRangeData {
-                  ASN1_String start;  //TelephoneNumber (IA5String)
-                  size_t count{};     //2..MAX
+                  ASN1_String start;
+                  size_t count{};
             };
 
             using RangeContainer = std::vector<TelephoneNumberRangeData>;
             using DataContainer = std::variant<ASN1_String, RangeContainer>;
 
+            /**
+            * Create a service provider code entry, for instance an OCN or SPID
+            *
+            * Throws Invalid_Argument if @p spc is empty or not IA5
+            */
+            static Entry from_service_provider_code(std::string_view spc);
+
+            /**
+            * Create a telephone number range entry
+            *
+            * Throws Invalid_Argument if @p range holds fewer than two numbers
+            */
+            static Entry from_telephone_number_range(const Botan::TelephoneNumberRange& range);
+
+            /**
+            * Create a single telephone number entry
+            */
+            static Entry from_telephone_number(const Botan::TelephoneNumber& tn);
+
+            /**
+            * Default constructor; the entry is only meaningful once decoded
+            */
+            Entry() = default;
+
             void encode_into(DER_Encoder& to) const override;
-            void decode_from(class BER_Decoder& from) override;
+            void decode_from(BER_Decoder& from) override;
 
             Type type() const { return m_type; }
 
+            /**
+            * Return the service provider code; throws unless type() is ServiceProviderCode
+            */
             const std::string& service_provider_code() const;
 
-            const RangeContainer& telephone_number_range() const;
+            /**
+            * Return the range; throws unless type() is TelephoneNumberRange
+            */
+            const Botan::TelephoneNumberRange& range() const;
 
-            const std::string& telephone_number() const;
+            /**
+            * Return the telephone number; throws unless type() is TelephoneNumber
+            */
+            const Botan::TelephoneNumber& number() const;
+
+            /**
+            * Return the range as a single element list; throws unless type() is TelephoneNumberRange
+            */
+            BOTAN_DEPRECATED("Use range()") const RangeContainer& telephone_number_range() const;
+
+            /**
+            * Return the telephone number as a string; throws unless type() is TelephoneNumber
+            */
+            BOTAN_DEPRECATED("Use number()") const std::string& telephone_number() const;
 
          private:
-            Type m_type{};
-            DataContainer m_data;
+            void set_range(Botan::TelephoneNumberRange range);
+
+            Type m_type = ServiceProviderCode;
+            std::variant<std::string, Botan::TelephoneNumber, Botan::TelephoneNumberRange> m_data;
+            // TODO(Botan4) remove along with telephone_number_range()
+            RangeContainer m_legacy_range;
       };
 
+      /**
+      * Create an empty extension; only useful as a decoding target
+      */
       TNAuthList() = default;
+
+      /**
+      * Create an extension from a list of entries; throws if @p entries is empty
+      */
+      explicit TNAuthList(std::vector<Entry> entries);
+
+      /**
+      * Decode a bare DER encoded TNAuthorizationList, such as one retrieved
+      * via an id-ad-stirTNList access description (RFC 8226 Section 10.1)
+      */
+      static TNAuthList from_der(std::span<const uint8_t> der);
 
       std::unique_ptr<Certificate_Extension> copy() const override { return std::make_unique<TNAuthList>(*this); }
 
@@ -26175,12 +28173,35 @@ class BOTAN_PUBLIC_API(3, 5) TNAuthList final : public Certificate_Extension {
 
       const std::vector<Entry>& entries() const { return m_tn_entries; }
 
+      /**
+      * Return true if every entry of @p delegate lies within the authority of
+      * this list, following RFC 9060 Section 4. Service provider codes must
+      * appear in this list verbatim. If this list contains a service provider
+      * code, all numbers and ranges are accepted, including numbers containing
+      * '*' or '#': the numbers behind a code are not known locally, so the
+      * issuer's assignment checks are trusted. Otherwise, numbers containing
+      * '*' or '#' must appear in this list verbatim, and numeric numbers and
+      * ranges must fall within this list's numbers and ranges.
+      */
+      bool encompasses(const TNAuthList& delegate) const;
+
+      /**
+      * Checks this list against the list of every CA above it in the path,
+      * adding TN_AUTH_LIST_ERROR to this certificate's status if any of
+      * them does not encompass it.
+      */
+      void validate(const X509_Certificate& subject,
+                    const std::optional<X509_Certificate>& issuer,
+                    const std::vector<X509_Certificate>& cert_path,
+                    std::vector<std::set<Certificate_Status_Code>>& cert_status,
+                    size_t pos) const override;
+
    private:
       std::string oid_name() const override { return "PKIX.TNAuthList"; }
 
       bool is_appropriate_context(Extension_Context context) const override;
 
-      bool should_encode() const override { return true; }
+      bool should_encode() const override { return !m_tn_entries.empty(); }
 
       std::vector<uint8_t> encode_inner() const override;
       void decode_inner(const std::vector<uint8_t>& in) override;
@@ -26201,43 +28222,69 @@ class BOTAN_PUBLIC_API(3, 9) IPAddressBlocks final : public Certificate_Extensio
          IPv6 = 16,
       };
 
+      /**
+      * An IP address of the given version
+      *
+      * In a future major release this will become an alias of IPv4Address or
+      * IPv6Address. Use to_bytes and the conversions to/from IPv4Address and
+      * IPv6Address to write code that works with both.
+      *
+      * TODO(Botan4) remove this type
+      */
       template <Version V>
       class BOTAN_PUBLIC_API(3, 9) IPAddress final {
             static constexpr size_t Length = static_cast<size_t>(V);
 
+            using Address = std::conditional_t<V == Version::IPv4, IPv4Address, IPv6Address>;
+
          public:
+            BOTAN_DEPRECATED("Construct from an IPv4Address or IPv6Address")
             explicit IPAddress(std::span<const uint8_t> v);
 
-            std::array<uint8_t, Length> value() const { return m_value; }
+            /**
+            * Create from an IPv4Address (for IPv4) or IPv6Address (for IPv6)
+            */
+            explicit IPAddress(const Address& addr) : m_value(addr.to_bytes()) {}
+
+            /**
+            * Return the address as bytes, network-byte-order
+            */
+            BOTAN_DEPRECATED("Use to_bytes") std::array<uint8_t, Length> value() const { return m_value; }
+
+            /**
+            * Return the address as bytes, network-byte-order
+            */
+            std::array<uint8_t, Length> to_bytes() const { return m_value; }
+
+            /**
+            * Convert to IPv4Address or IPv6Address
+            */
+            // NOLINTNEXTLINE(*-explicit-conversions,*-explicit-constructor)
+            operator Address() const { return Address(m_value); }
 
          private:
             friend class IPAddressBlocks;
             IPAddress() = default;
 
-            void next() {
-               for(auto it = m_value.rbegin(); it != m_value.rend(); it++) {
-                  // we increment the current octet
-                  (*it)++;
-                  // if it did not wrap around we are done, else look at the next octet
-                  if(*it != 0) {
-                     break;
-                  }
-               }
-            }
+            static IPAddress<V> from_bytes(std::span<const uint8_t> v);
 
+            // The next address, wrapping to zero after the maximum value
+            IPAddress<V> successor() const;
+
+            BOTAN_DEPRECATED("Will be removed in a future major release")
             friend IPAddress<V> operator+(IPAddress<V> lhs, size_t rhs) {
                // we only really need to be able to compute +1, so this is fine
                for(size_t i = 0; i < rhs; i++) {
-                  lhs.next();
+                  lhs = lhs.successor();
                }
-               return IPAddress<V>(lhs);
+               return lhs;
             }
 
             friend std::strong_ordering operator<=>(const IPAddress<V> lhs, const IPAddress<V>& rhs) {
                for(size_t i = 0; i < Length; i++) {
-                  if(lhs.value()[i] < rhs.value()[i]) {
+                  if(lhs.m_value[i] < rhs.m_value[i]) {
                      return std::strong_ordering::less;
-                  } else if(lhs.value()[i] > rhs.value()[i]) {
+                  } else if(lhs.m_value[i] > rhs.m_value[i]) {
                      return std::strong_ordering::greater;
                   }
                }
@@ -26245,14 +28292,20 @@ class BOTAN_PUBLIC_API(3, 9) IPAddressBlocks final : public Certificate_Extensio
             }
 
             friend bool operator==(const IPAddress<V>& lhs, const IPAddress<V>& rhs) {
-               return lhs.value() == rhs.value();
+               return lhs.m_value == rhs.m_value;
             }
 
             std::array<uint8_t, Length> m_value;
       };
 
+      /*
+      * TODO(Botan4) remove this type
+      */
       template <Version V>
       class BOTAN_PUBLIC_API(3, 9) IPAddressOrRange final : public ASN1_Object {
+            using Address = std::conditional_t<V == Version::IPv4, IPv4Address, IPv6Address>;
+            using Subnet = std::conditional_t<V == Version::IPv4, IPv4Subnet, IPv6Subnet>;
+
          public:
             void encode_into(DER_Encoder& to) const override;
             void decode_from(BER_Decoder& from) override;
@@ -26267,9 +28320,32 @@ class BOTAN_PUBLIC_API(3, 9) IPAddressBlocks final : public Certificate_Extensio
                }
             }
 
+            /**
+            * Create a range containing a single address (IPv4Address or IPv6Address)
+            */
+            explicit IPAddressOrRange(const Address& addr) : IPAddressOrRange(addr, addr) {}
+
+            /**
+            * Create a range of addresses (IPv4Address or IPv6Address) from min to max (inclusive)
+            */
+            IPAddressOrRange(const Address& min, const Address& max) :
+                  IPAddressOrRange(IPAddress<V>(min), IPAddress<V>(max)) {}
+
+            /**
+            * Create a range covering exactly the addresses of a subnet (IPv4Subnet or IPv6Subnet)
+            */
+            explicit IPAddressOrRange(const Subnet& subnet) :
+                  IPAddressOrRange(subnet.address(), subnet.last_address()) {}
+
             IPAddress<V> min() const { return m_min; }
 
             IPAddress<V> max() const { return m_max; }
+
+            /**
+            * If this range covers exactly the addresses of some subnet, return it.
+            * Otherwise return nullopt.
+            */
+            std::optional<Subnet> as_subnet() const;
 
          private:
             IPAddress<V> m_min{};
@@ -26342,21 +28418,51 @@ class BOTAN_PUBLIC_API(3, 9) IPAddressBlocks final : public Certificate_Extensio
                     std::vector<std::set<Certificate_Status_Code>>& cert_status,
                     size_t pos) const override;
 
+      /// Add a single IPv4 address to this extension (for the specified SAFI, if any)
+      void add_address(const IPv4Address& address, std::optional<uint8_t> safi = std::nullopt) {
+         add_address(address, address, safi);
+      }
+
+      /// Add a single IPv6 address to this extension (for the specified SAFI, if any)
+      void add_address(const IPv6Address& address, std::optional<uint8_t> safi = std::nullopt) {
+         add_address(address, address, safi);
+      }
+
+      /// Add an IPv4 address range to this extension (for the specified SAFI, if any)
+      void add_address(const IPv4Address& min, const IPv4Address& max, std::optional<uint8_t> safi = std::nullopt) {
+         add_range(IPAddressOrRange<Version::IPv4>(min, max), safi);
+      }
+
+      /// Add an IPv6 address range to this extension (for the specified SAFI, if any)
+      void add_address(const IPv6Address& min, const IPv6Address& max, std::optional<uint8_t> safi = std::nullopt) {
+         add_range(IPAddressOrRange<Version::IPv6>(min, max), safi);
+      }
+
+      /// Add an IPv4 subnet to this extension (for the specified SAFI, if any)
+      void add_address(const IPv4Subnet& subnet, std::optional<uint8_t> safi = std::nullopt) {
+         add_range(IPAddressOrRange<Version::IPv4>(subnet), safi);
+      }
+
+      /// Add an IPv6 subnet to this extension (for the specified SAFI, if any)
+      void add_address(const IPv6Subnet& subnet, std::optional<uint8_t> safi = std::nullopt) {
+         add_range(IPAddressOrRange<Version::IPv6>(subnet), safi);
+      }
+
       /// Add a single IP address to this extension (for the specified SAFI, if any)
       template <Version V>
+      BOTAN_DEPRECATED("Use add_address taking an IPv4Address or IPv6Address")
       void add_address(const std::array<uint8_t, static_cast<size_t>(V)>& address,
                        std::optional<uint8_t> safi = std::nullopt) {
-         add_address<V>(address, address, safi);
+         add_range(IPAddressOrRange<V>(IPAddress<V>::from_bytes(address)), safi);
       }
 
       /// Add an IP address range to this extension (for the specified SAFI, if any)
       template <Version V>
+      BOTAN_DEPRECATED("Use add_address taking an IPv4Address or IPv6Address")
       void add_address(const std::array<uint8_t, static_cast<std::size_t>(V)>& min,
                        const std::array<uint8_t, static_cast<std::size_t>(V)>& max,
                        std::optional<uint8_t> safi = std::nullopt) {
-         std::vector<IPAddressOrRange<V>> addresses = {IPAddressOrRange<V>(IPAddress<V>(min), IPAddress<V>(max))};
-         m_ip_addr_blocks.push_back(IPAddressFamily(IPAddressChoice<V>(addresses), safi));
-         sort_and_merge();
+         add_range(IPAddressOrRange<V>(IPAddress<V>::from_bytes(min), IPAddress<V>::from_bytes(max)), safi);
       }
 
       /// Make the extension contain no allowed IP addresses for the specified IP version (and SAFI, if any)
@@ -26396,9 +28502,14 @@ class BOTAN_PUBLIC_API(3, 9) IPAddressBlocks final : public Certificate_Extensio
       size_t m_v4_count = 0;
       size_t m_v6_count = 0;
 
-      void sort_and_merge();
       template <Version V>
-      IPAddressFamily merge(std::vector<IPAddressFamily>& blocks);
+      void add_range(const IPAddressOrRange<V>& range, std::optional<uint8_t> safi) {
+         std::vector<IPAddressOrRange<V>> addresses = {range};
+         m_ip_addr_blocks.push_back(IPAddressFamily(IPAddressChoice<V>(addresses), safi));
+         sort_and_merge();
+      }
+
+      void sort_and_merge();
 };
 
 /**
@@ -26610,6 +28721,11 @@ class BOTAN_PUBLIC_API(2, 4) Unknown_Extension final : public Certificate_Extens
 
 }  // namespace Botan
 
+#endif
+#ifndef BOTAN_X509_PUBLIC_KEY_H_
+#define BOTAN_X509_PUBLIC_KEY_H_
+
+
 namespace Botan::X509 {
 
 /**
@@ -26679,6 +28795,11 @@ inline std::unique_ptr<Public_Key> copy_key(const Public_Key& key) {
 
 }  // namespace Botan::X509
 
+#endif
+#ifndef BOTAN_X509_CERT_PATH_VALIDATION_H_
+#define BOTAN_X509_CERT_PATH_VALIDATION_H_
+
+
 #if defined(BOTAN_TARGET_OS_HAS_THREADS) && defined(BOTAN_HAS_HTTP_UTIL)
    #define BOTAN_HAS_ONLINE_REVOCATION_CHECKS
 #endif
@@ -26715,9 +28836,10 @@ class BOTAN_PUBLIC_API(2, 0) Path_Validation_Restrictions final {
       *        of trusted OCSP responders (additionally to the CA's responders)
       * @param ignore_trusted_root_time_range if true, validity checks on the
       *        time range of the trusted root certificate only produce warnings
-      * @param require_self_signed_trust_anchors if true, only self-signed certificates
-      *        are allowed as trust anchors. Trust anchors based on intermediate
-      *        and leaf certificates are forbidden in this case.
+      * @param require_self_signed_trust_anchors if true, only certificates which
+      *        appear to be self-signed are allowed as trust anchors. Trust anchors
+      *        based on intermediate and leaf certificates are forbidden in this case.
+      *        The self-signature itself is not verified.
       * @param accept_ocsp_softfail if true then soft fail conditions (the OCSP
       *        responder being unavailable or returning an error status, no
       *        responder URL, or the library being built without HTTP support)
@@ -26750,9 +28872,10 @@ class BOTAN_PUBLIC_API(2, 0) Path_Validation_Restrictions final {
       *        of trusted OCSP responders (additionally to the CA's responders)
       * @param ignore_trusted_root_time_range if true, validity checks on the
       *        time range of the trusted root certificate only produce warnings
-      * @param require_self_signed_trust_anchors if true, only self-signed certificates
-      *        are allowed as trust anchors. Trust anchors based on intermediate
-      *        and leaf certificates are forbidden in this case.
+      * @param require_self_signed_trust_anchors if true, only certificates which
+      *        appear to be self-signed are allowed as trust anchors. Trust anchors
+      *        based on intermediate and leaf certificates are forbidden in this case.
+      *        The self-signature itself is not verified.
       * @param accept_ocsp_softfail if true then soft fail conditions (the OCSP
       *        responder being unavailable or returning an error status, no
       *        responder URL, or the library being built without HTTP support)
@@ -26826,7 +28949,8 @@ class BOTAN_PUBLIC_API(2, 0) Path_Validation_Restrictions final {
       bool ignore_trusted_root_time_range() const { return m_ignore_trusted_root_time_range; }
 
       /**
-       * By default Botan requires trust anchors to be self-signed.
+       * By default Botan requires trust anchors to appear self-signed; the
+       * self-signature itself is not verified.
        * This prevents using intermediate CA certificates and leaf certificates
        * as trust anchors, even if they are included in the Certificate Store.
        * This restriction can be removed by setting
@@ -27082,7 +29206,8 @@ Certificate_Status_Code BOTAN_PUBLIC_API(2, 0)
 *
 * @param cert_path path built by build_certificate_path with OK result.
 * The first element is the end entity certificate, the last element is
-* the trusted root certificate.
+* the trusted root certificate. The signature on the trusted root is
+* not verified; it is trusted because it was provided as a trust anchor.
 * @param ref_time whatever time you want to perform the validation
 * against (normally current system clock)
 * @param hostname the hostname
@@ -27122,8 +29247,20 @@ CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 0)
 * is the associated CRL for the subject in cert_path[i].
 * @param ref_time whatever time you want to perform the validation against
 * (normally current system clock)
+* @param restrictions the relevant path validation restrictions object
 * @return revocation status
 */
+CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 14) check_crl(const std::vector<X509_Certificate>& cert_path,
+                                                             const std::vector<std::optional<X509_CRL>>& crls,
+                                                             std::chrono::system_clock::time_point ref_time,
+                                                             const Path_Validation_Restrictions& restrictions);
+
+/**
+* Check CRLs for revocation information
+*
+* Equivalent to calling check_crl with a default Path_Validation_Restrictions
+*/
+BOTAN_DEPRECATED("Use overload taking Path_Validation_Restrictions")
 CertificatePathStatusCodes BOTAN_PUBLIC_API(2, 0) check_crl(const std::vector<X509_Certificate>& cert_path,
                                                             const std::vector<std::optional<X509_CRL>>& crls,
                                                             std::chrono::system_clock::time_point ref_time);
@@ -27134,8 +29271,20 @@ CertificatePathStatusCodes BOTAN_PUBLIC_API(2, 0) check_crl(const std::vector<X5
 * @param certstores a list of certificate stores to query for the CRL
 * @param ref_time whatever time you want to perform the validation against
 * (normally current system clock)
+* @param restrictions the relevant path validation restrictions object
 * @return revocation status
 */
+CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 14) check_crl(const std::vector<X509_Certificate>& cert_path,
+                                                             const std::vector<Certificate_Store*>& certstores,
+                                                             std::chrono::system_clock::time_point ref_time,
+                                                             const Path_Validation_Restrictions& restrictions);
+
+/**
+* Check CRLs for revocation information
+*
+* Equivalent to calling check_crl with a default Path_Validation_Restrictions
+*/
+BOTAN_DEPRECATED("Use overload taking Path_Validation_Restrictions")
 CertificatePathStatusCodes BOTAN_PUBLIC_API(2, 0) check_crl(const std::vector<X509_Certificate>& cert_path,
                                                             const std::vector<Certificate_Store*>& certstores,
                                                             std::chrono::system_clock::time_point ref_time);
@@ -27174,8 +29323,23 @@ CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 0)
 * (normally current system clock)
 * @param timeout for timing out the responses, though actually this function
 * may block for up to timeout*cert_path.size()*C for some small C.
+* @param restrictions the relevant path validation restrictions object
 * @return revocation status
 */
+CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 14)
+   check_crl_online(const std::vector<X509_Certificate>& cert_path,
+                    const std::vector<Certificate_Store*>& trusted_certstores,
+                    Certificate_Store_In_Memory* certstore_to_recv_crls,
+                    std::chrono::system_clock::time_point ref_time,
+                    std::chrono::milliseconds timeout,
+                    const Path_Validation_Restrictions& restrictions);
+
+/**
+* Check CRL using online (HTTP) access.
+*
+* Equivalent to calling check_crl_online with a default Path_Validation_Restrictions
+*/
+BOTAN_DEPRECATED("Use overload taking Path_Validation_Restrictions")
 CertificatePathStatusCodes BOTAN_PUBLIC_API(2, 0)
    check_crl_online(const std::vector<X509_Certificate>& cert_path,
                     const std::vector<Certificate_Store*>& trusted_certstores,
@@ -27206,6 +29370,11 @@ void BOTAN_PUBLIC_API(3, 0) merge_revocation_status(CertificatePathStatusCodes& 
 }  // namespace PKIX
 
 }  // namespace Botan
+
+#endif
+#ifndef BOTAN_X509_SELF_H_
+#define BOTAN_X509_SELF_H_
+
 
 namespace Botan {
 
@@ -27415,5 +29584,7 @@ PKCS10_Request create_cert_req(const X509_Cert_Options& opts,
 }  // namespace X509
 
 }  // namespace Botan
+
+#endif
 
 #endif // BOTAN_AMALGAMATION_H_
