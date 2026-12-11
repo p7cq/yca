@@ -1181,27 +1181,40 @@ n init >/dev/null 2>&1 && ok "init with permitted_dns" || bad "init with permitt
 openssl x509 -in "$WORK/pki-nc/ca/ca-e1.pem" -noout -ext nameConstraints 2>/dev/null |
   grep -q "IP:0.0.0.0/0.0.0.0" &&
   ok "a constrained CA excludes every IP" || bad "no IP exclusion"
-n create server --cn ip.example.ca --san=ip:10.81.12.2 >/dev/null 2>&1
+n create server --cn in.example.ca >/dev/null 2>&1 &&
+  ok "a name inside the subtree is issued" || bad "in-subtree name refused"
 openssl verify -CAfile "$WORK/pki-nc/ca/ets-root-e1.pem" \
-  -untrusted "$WORK/pki-nc/ca/ca-e1.pem" "$WORK/pki-nc/ee/ip.example.ca.crt" 2>&1 |
-  grep -q "excluded subtree violation" &&
-  ok "an IP SAN under a constrained CA fails verification" ||
-  bad "IP SAN under a constrained CA accepted"
+  -untrusted "$WORK/pki-nc/ca/ca-e1.pem" "$WORK/pki-nc/ee/in.example.ca.crt" \
+  >/dev/null 2>&1 && ok "the in-subtree leaf verifies" || bad "in-subtree verify"
+n create server --cn ip.example.ca --san=ip:10.81.12.2 >/dev/null 2>&1 &&
+  bad "IP SAN under a constrained CA issued" ||
+  ok "IP SAN under a constrained CA refused"
+n create server --cn www.other.ca >/dev/null 2>&1 &&
+  bad "name outside the subtree issued" || ok "name outside the subtree refused"
+n create client --cn wl --san=uri:spiffe://example.ca/wl >/dev/null 2>&1 &&
+  bad "URI SAN under a constrained CA issued" ||
+  ok "URI SAN under a constrained CA refused"
+n create client --cn user --san=email:user@example.ca >/dev/null 2>&1 &&
+  bad "unconstrained name type issued" || ok "unconstrained name type refused"
+# One error names every offending SAN and the subtrees.
+NCERR="$(n create server --cn two.example.ca --san=dns:x.other.ca \
+  --san=ip:10.81.12.2 2>&1 >/dev/null)"
+printf '%s' "$NCERR" | grep "dns:x.other.ca" | grep "ip:10.81.12.2" |
+  grep -q "permitted: dns:example.ca" &&
+  ok "one refusal lists every offending name and the subtrees" ||
+  bad "refusal text: $NCERR"
 
-# A mailbox outside the permitted subtree: the CA still signs it (RFC 5280
-# puts enforcement on the verifier), but no verifier will accept it.
+# A mailbox outside the permitted subtree is refused before signing.
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout "$WORK/o.key" -out "$WORK/o.csr" -subj "/CN=o@elsewhere.ca" \
   -addext "subjectAltName=email:o@elsewhere.ca" >/dev/null 2>&1
 m enroll --id o@elsewhere.ca >/dev/null 2>&1
 ON="$(m get nonce --id o@elsewhere.ca 2>/dev/null)"
-m sign email --id o@elsewhere.ca --nonce "$ON" --csr "$WORK/o.csr" >/dev/null 2>&1
-m get email --cn o@elsewhere.ca >"$WORK/o.crt" 2>/dev/null
-openssl verify -purpose smimesign -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/email-e1.pem" "$WORK/o.crt" 2>&1 |
-  grep -q "permitted subtree violation" &&
-  ok "a mailbox outside the subtree fails verification" ||
-  bad "out-of-subtree mailbox accepted"
+OERR="$(m sign email --id o@elsewhere.ca --nonce "$ON" --csr "$WORK/o.csr" 2>&1 >/dev/null)" &&
+  bad "a mailbox outside the subtree was signed" ||
+  ok "a mailbox outside the subtree is refused"
+printf '%s' "$OERR" | grep -q "email:o@elsewhere.ca" &&
+  ok "the refusal names the mailbox" || bad "refusal text: $OERR"
 # ...while the one inside it still verifies.
 openssl verify -purpose smimesign -CAfile "$MPKI/ca/ets-root-e1.pem" \
   -untrusted "$MPKI/ca/email-e1.pem" "$WORK/p.crt" >/dev/null 2>&1 &&

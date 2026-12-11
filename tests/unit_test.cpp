@@ -1066,6 +1066,48 @@ TEST_CASE("ca::issue_ee refuses a dNSName that is not a host name") {
                      {{ca::San::Type::Ip, "10.0.0.5"}}));
 }
 
+TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
+  TempPki t;
+  t.config.cas.at("tls").permitted_dns = {"unit.ca"};
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "a.unit.ca", {}));
+  // Outside the permitted subtree, label boundary included.
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "a.other.ca", {}));
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "a.badunit.ca", {}));
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "b.unit.ca",
+                           {{ca::San::Type::Dns, "b.other.ca"}}));
+  // Excluded: the CA certificate excludes every iPAddress.
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "c.unit.ca",
+                           {{ca::San::Type::Ip, "10.0.0.5"}}));
+  // Name types the CA does not constrain.
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "wl",
+                           {{ca::San::Type::Uri, "spiffe://unit.ca/wl"}}));
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "user",
+                           {{ca::San::Type::Email, "user@unit.ca"}}));
+
+  // A refusal leaves nothing behind.
+  auto h = ca::detail::open_store(t.dir / "ca-store.db");
+  auto q = h->stmt("SELECT COUNT(*) FROM cert_index WHERE kind IN "
+                   "('server','client')");
+  REQUIRE(q->step());
+  CHECK(q->get_size_t(0) == 1);
+}
+
+TEST_CASE("ca: a policy OID the CA certificate lacks is refused") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+
+  auto wider = *eff;
+  wider.cas.at("tls").policies["server"].push_back("1.3.6.1.4.1.32473.1.9");
+  CHECK_FALSE(ca::issue_ee(wider, t.dir, kPass, "server", "p.ut.ca", {}));
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "p.ut.ca", {}));
+}
+
 TEST_CASE("ca::revoke_ca touches only the victim's own lineage") {
   TempPki t;
   // A second issuing CA: generation numbers repeat across purposes, so a

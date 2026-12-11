@@ -565,6 +565,96 @@ ee_extensions(const cfg::Config &config, const cfg::SigningCa &ca,
   return ext;
 }
 
+// "dns", "email", ... for a subtree, as --san spells the types.
+const char *name_type(Botan::GeneralName::NameType t) {
+  using T = Botan::GeneralName::NameType;
+  switch (t) {
+  case T::DNS:
+    return "dns";
+  case T::RFC822:
+    return "email";
+  case T::IPv4:
+  case T::IPv6:
+    return "ip";
+  case T::URI:
+    return "uri";
+  default:
+    return "other";
+  }
+}
+
+// The pre-sign check: what the active CA certificate allows, read off the
+// certificate itself, before the signing key is touched. False (and
+// logged) when a name or a policy OID could not verify under this CA.
+//
+// Names: every SAN must match a permitted subtree of its own type and no
+// excluded one, so a name type the CA does not constrain is refused too.
+// One name against one subtree is Botan's matcher; a CA certificate with
+// no name constraints refuses nothing.
+bool precheck_ee(const Botan::X509_Certificate &sign_cert,
+                 const Botan::AlternativeName &an, const cfg::SigningCa &ca,
+                 const profile::Def &prof) {
+  bool ok = true;
+  const auto &nc = sign_cert.name_constraints();
+  const auto &permitted = nc.permitted();
+  const auto &excluded = nc.excluded();
+  if (!permitted.empty() || !excluded.empty()) {
+    std::string refused;
+    auto check = [&](const std::string &shown, const auto &match) {
+      auto hit = [&](const Botan::GeneralSubtree &s) {
+        return match(s.base());
+      };
+      if (std::ranges::any_of(permitted, hit) &&
+          std::ranges::none_of(excluded, hit))
+        return;
+      refused += (refused.empty() ? "" : ", ") + shown;
+    };
+    for (const auto &d : an.dns_names())
+      check("dns:" + d.to_string(),
+            [&](const Botan::GeneralName &g) { return g.matches_dns(d); });
+    for (const auto &m : an.email_addresses())
+      check("email:" + m.to_string(),
+            [&](const Botan::GeneralName &g) { return g.matches_email(m); });
+    for (const auto &ip : an.ipv4_addresses())
+      check("ip:" + ip.to_string(),
+            [&](const Botan::GeneralName &g) { return g.matches_ipv4(ip); });
+    for (const auto &u : an.uri_names())
+      check("uri:" + u.original_input(),
+            [&](const Botan::GeneralName &g) { return g.matches_uri(u); });
+    if (!refused.empty()) {
+      auto list = [](const std::vector<Botan::GeneralSubtree> &v) {
+        std::string out;
+        for (const auto &s : v)
+          out += std::format("{}{}:{}", out.empty() ? "" : ", ",
+                             name_type(s.base().type_code()), s.base().name());
+        return out.empty() ? std::string("none") : out;
+      };
+      log::error("refused by the name constraints of the signing CA: {} "
+                 "(permitted: {}; excluded: {})",
+                 refused, list(permitted), list(excluded));
+      ok = false;
+    }
+  }
+
+  // Botan's path validation does not process certificate policies, so the
+  // subset rule is checked here: a leaf may assert only what its CA does.
+  if (auto it = ca.policies.find(std::string(prof.name));
+      it != ca.policies.end()) {
+    const auto &ca_oids = sign_cert.certificate_policy_oids();
+    std::string missing;
+    for (const auto &oid : it->second)
+      if (std::ranges::find(ca_oids, Botan::OID(oid)) == ca_oids.end())
+        missing += (missing.empty() ? "" : ", ") + oid;
+    if (!missing.empty()) {
+      log::error("refused: the signing CA certificate does not assert the "
+                 "{} policy {}",
+                 prof.name, missing);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // The profile a request names, or nullptr with the error logged. Unknown
 // names cannot reach here from the CLI, but the API is public.
 const profile::Def *profile_def(const std::string &name) {
@@ -1741,6 +1831,29 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
 
+  Botan::AlternativeName an;
+  for (const auto &s : sans) {
+    switch (s.type) {
+    case San::Type::Dns:
+      an.add_dns(s.value);
+      break;
+    case San::Type::Email:
+      an.add_email(s.value);
+      break;
+    case San::Type::Ip:
+      if (auto v = parse_ipv4(s.value)) {
+        an.add_ipv4_address(Botan::IPv4Address(*v));
+      } else {
+        log::error("invalid IPv4 in --san: {}", s.value);
+        return false;
+      }
+      break;
+    case San::Type::Uri:
+      an.add_uri(s.value);
+      break;
+    }
+  }
+
   const fs::path db = store_path(store_dir);
   if (!fs::exists(db)) {
     log::error("not initialized; run '{} init'", app::name);
@@ -1765,6 +1878,8 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   if (outlives_issuer(*sign_cert, validity))
+    return false;
+  if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
     return false;
 
   // Fail fast before the signing key lookup (seconds on NK HSM): uniqueness
@@ -1798,29 +1913,6 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
 
   Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
   Botan::ECDSA_PrivateKey ee_key(rng, grp);
-
-  Botan::AlternativeName an;
-  for (const auto &s : sans) {
-    switch (s.type) {
-    case San::Type::Dns:
-      an.add_dns(s.value);
-      break;
-    case San::Type::Email:
-      an.add_email(s.value);
-      break;
-    case San::Type::Ip:
-      if (auto v = parse_ipv4(s.value)) {
-        an.add_ipv4_address(Botan::IPv4Address(*v));
-      } else {
-        log::error("invalid IPv4 in --san: {}", s.value);
-        return false;
-      }
-      break;
-    case San::Type::Uri:
-      an.add_uri(s.value);
-      break;
-    }
-  }
 
   const std::vector<uint8_t> pub = Botan::X509::BER_encode(ee_key);
   Botan::X509_CA issuer(*sign_cert, *sign_key, ca_cfg->ee_digest, rng);
@@ -2144,6 +2236,8 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   const std::chrono::seconds validity = valid_override.value_or(
       std::chrono::seconds(std::chrono::days(ca_cfg->ee_valid_days)));
   if (outlives_issuer(*sign_cert, validity))
+    return false;
+  if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
     return false;
 
   // Fail fast (see issue_ee): nonce and uniqueness.
