@@ -377,7 +377,7 @@ std::vector<Botan::CRL_Entry> prune_crl_entries(store::Database &db,
     prunable.insert(q->get_str(0));
   std::vector<Botan::CRL_Entry> kept;
   for (const Botan::CRL_Entry &e : prev.get_revoked())
-    if (!prunable.contains(Botan::hex_encode(e.serial_number())))
+    if (!prunable.contains(Botan::hex_encode(e.serial().magnitude())))
       kept.push_back(e);
   return kept;
 }
@@ -1808,7 +1808,7 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
       break;
     case San::Type::Ip:
       if (auto v = parse_ipv4(s.value)) {
-        an.add_ipv4_address(*v);
+        an.add_ipv4_address(Botan::IPv4Address(*v));
       } else {
         log::error("invalid IPv4 in --san: {}", s.value);
         return false;
@@ -2030,8 +2030,8 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   std::string cn;
   if (cns.size() == 1) {
     cn = cns[0];
-  } else if (!req->subject_alt_name().dns().empty()) {
-    cn = *req->subject_alt_name().dns().begin();
+  } else if (!req->subject_alt_name().dns_names().empty()) {
+    cn = req->subject_alt_name().dns_names().begin()->to_string();
     log::info("CSR has no subject CN; using dns SAN '{}' as the CN", cn);
   } else {
     log::error("CSR has neither a subject CN nor a dns SAN");
@@ -2045,33 +2045,34 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   // remaining entry types (directoryName, IPv6, otherName) are not
   // implemented and are dropped.
   const auto &csr_san = req->subject_alt_name();
-  const std::size_t supported = csr_san.dns().size() + csr_san.email().size() +
-                                csr_san.ipv4_address().size() +
-                                csr_san.uris().size();
+  const std::size_t supported =
+      csr_san.dns_names().size() + csr_san.email_addresses().size() +
+      csr_san.ipv4_addresses().size() + csr_san.uri_names().size();
   if (csr_san.count() > supported)
     log::warn("ignoring {} SAN entries in the CSR; only dns, email, IPv4 "
               "and URI are implemented",
               csr_san.count() - supported);
-  for (const auto &d : csr_san.dns())
-    if (!dns_safe(d)) {
+  for (const auto &d : csr_san.dns_names())
+    if (!dns_safe(d.to_string())) {
       log::error("CSR dns SAN must be an ASCII hostname (IDN: use punycode): "
                  "{}",
-                 d);
+                 d.to_string());
       return false;
     }
-  for (const auto &m : csr_san.email())
-    if (!ascii_graphic(m)) {
-      log::error("CSR email SAN must be printable ASCII (IA5String): {}", m);
+  for (const auto &m : csr_san.email_addresses())
+    if (!ascii_graphic(m.to_string())) {
+      log::error("CSR email SAN must be printable ASCII (IA5String): {}",
+                 m.to_string());
       return false;
     }
-  if (csr_san.uris().size() > 1) {
+  if (csr_san.uri_names().size() > 1) {
     log::error("CSR carries {} URI SANs; at most one is allowed (an "
                "X509-SVID carries exactly one)",
-               csr_san.uris().size());
+               csr_san.uri_names().size());
     return false;
   }
-  for (const auto &u : csr_san.uris())
-    if (!valid_uri_san(u))
+  for (const auto &u : csr_san.uri_names())
+    if (!valid_uri_san(u.original_input()))
       return false;
 
   Botan::AlternativeName an;
@@ -2093,8 +2094,11 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
     }
     break;
   case profile::Subject::EmailMatchingCn: {
-    const auto &mails = csr_san.email();
-    if (std::find(mails.begin(), mails.end(), cn) == mails.end()) {
+    const auto &mails = csr_san.email_addresses();
+    if (std::none_of(mails.begin(), mails.end(),
+                     [&](const Botan::EmailAddress &m) {
+                       return m.to_string() == cn;
+                     })) {
       log::error("the '{}' profile requires the CSR to carry an rfc822Name "
                  "SAN equal to the CN",
                  profile);
@@ -2103,13 +2107,13 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
     break;
   }
   }
-  for (const auto &d : csr_san.dns())
+  for (const auto &d : csr_san.dns_names())
     an.add_dns(d);
-  for (const auto &m : csr_san.email())
+  for (const auto &m : csr_san.email_addresses())
     an.add_email(m);
-  for (uint32_t ip : csr_san.ipv4_address())
+  for (const auto &ip : csr_san.ipv4_addresses())
     an.add_ipv4_address(ip);
-  for (const auto &u : csr_san.uris())
+  for (const auto &u : csr_san.uri_names())
     an.add_uri(u);
 
   const fs::path db = store_path(store_dir);

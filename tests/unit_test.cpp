@@ -602,20 +602,20 @@ TEST_CASE("ca::detail::subject_dn encodes C, O, CN") {
   // position by position, so C=CA, O=Example contains this DN only in this
   // order (RFC 5280 4.2.1.10, docs/multi-ca-blueprint.md 9.2.2).
   const auto full = ca::detail::subject_dn(pki, "p@example.ca", false);
-  REQUIRE(full.dn_info().size() == 3);
-  CHECK(full.dn_info()[0].first == Botan::OID::from_string("X520.Country"));
-  CHECK(full.dn_info()[0].second.value() == "CA");
-  CHECK(full.dn_info()[1].first ==
+  REQUIRE(full.rdns().size() == 3);
+  CHECK(full.rdns()[0][0].first == Botan::OID::from_string("X520.Country"));
+  CHECK(full.rdns()[0][0].second.value() == "CA");
+  CHECK(full.rdns()[1][0].first ==
         Botan::OID::from_string("X520.Organization"));
-  CHECK(full.dn_info()[1].second.value() == "Example");
-  CHECK(full.dn_info()[2].first == Botan::OID::from_string("X520.CommonName"));
-  CHECK(full.dn_info()[2].second.value() == "p@example.ca");
+  CHECK(full.rdns()[1][0].second.value() == "Example");
+  CHECK(full.rdns()[2][0].first == Botan::OID::from_string("X520.CommonName"));
+  CHECK(full.rdns()[2][0].second.value() == "p@example.ca");
 
   const auto simple = ca::detail::subject_dn(pki, "www.example.ca", true);
-  REQUIRE(simple.dn_info().size() == 1);
-  CHECK(simple.dn_info()[0].first ==
+  REQUIRE(simple.rdns().size() == 1);
+  CHECK(simple.rdns()[0][0].first ==
         Botan::OID::from_string("X520.CommonName"));
-  CHECK(simple.dn_info()[0].second.value() == "www.example.ca");
+  CHECK(simple.rdns()[0][0].second.value() == "www.example.ca");
 
   // Round-trips through Botan's own decoder in the same order: the encoding
   // is what a verifier compares, not the in-memory vector.
@@ -623,9 +623,9 @@ TEST_CASE("ca::detail::subject_dn encodes C, O, CN") {
   Botan::DER_Encoder(der).encode(full);
   Botan::X509_DN back;
   Botan::BER_Decoder(der).decode(back);
-  REQUIRE(back.dn_info().size() == 3);
-  CHECK(back.dn_info()[0].first == Botan::OID::from_string("X520.Country"));
-  CHECK(back.dn_info()[2].first == Botan::OID::from_string("X520.CommonName"));
+  REQUIRE(back.rdns().size() == 3);
+  CHECK(back.rdns()[0][0].first == Botan::OID::from_string("X520.Country"));
+  CHECK(back.rdns()[2][0].first == Botan::OID::from_string("X520.CommonName"));
 }
 
 TEST_CASE("cfg::load: key_backend defaults to internal per CA") {
@@ -1005,7 +1005,7 @@ TEST_CASE("ca::revoke_ca puts a signing generation on the root CRL") {
 
   const Botan::X509_CRL after(root_crl);
   REQUIRE(after.get_revoked().size() == 1);
-  CHECK(after.get_revoked()[0].serial_number() == e1.serial_number());
+  CHECK(after.get_revoked()[0].serial().magnitude() == e1.serial_number());
   CHECK(after.crl_number() == before.crl_number() + 1);
   // The entry rides on a CRL that is fresh by construction: no separate
   // root refresh is owed, only publication.
@@ -1187,15 +1187,15 @@ TEST_CASE("ca: revocation is CRL-only - no OCSP pointers anywhere") {
   // AIA carries only caIssuers; the status channel is the CDP (root CRL
   // for the signing CA, signing CRL for leaves).
   Botan::X509_Certificate sign((t.dir / "ca" / "ut-ca-e1.pem").string());
-  CHECK(sign.ocsp_responders().empty());
-  CHECK(sign.ca_issuers().size() == 1);
-  CHECK_FALSE(sign.crl_distribution_points().empty());
+  CHECK(sign.ocsp_responder_uris().empty());
+  CHECK(sign.ca_issuer_uris().size() == 1);
+  CHECK_FALSE(sign.crl_distribution_point_uris().empty());
 
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "aia.ut.ca", {}));
   Botan::X509_Certificate ee((t.dir / "ee" / "aia.ut.ca.crt").string());
-  CHECK(ee.ocsp_responders().empty());
-  CHECK(ee.ca_issuers().size() == 1);
-  CHECK_FALSE(ee.crl_distribution_points().empty());
+  CHECK(ee.ocsp_responder_uris().empty());
+  CHECK(ee.ca_issuer_uris().size() == 1);
+  CHECK_FALSE(ee.crl_distribution_point_uris().empty());
 }
 
 TEST_CASE("ca: init + issuance + revocation rules") {
@@ -1509,7 +1509,7 @@ TEST_CASE("CRL pruning: an expired entry leaves after its final appearance") {
   {
     const Botan::X509_CRL crl(sign_path);
     REQUIRE(crl.get_revoked().size() == 1);
-    CHECK(Botan::hex_encode(crl.get_revoked()[0].serial_number()) == s2);
+    CHECK(Botan::hex_encode(crl.get_revoked()[0].serial().magnitude()) == s2);
   }
 
   // Boundary: expiry exactly at the previous CRL's thisUpdate is kept (the

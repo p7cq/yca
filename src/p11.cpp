@@ -104,7 +104,7 @@ Token::find_keypair(const std::string &label, const std::string &curve) {
 std::shared_ptr<Botan::PKCS11::PKCS11_ECDSA_PrivateKey>
 Token::generate_keypair(const std::string &label, const std::string &curve) {
   const Botan::EC_Group group = Botan::EC_Group::from_name(curve);
-  const auto ec_params = group.DER_encode(Botan::EC_Group_Encoding::NamedCurve);
+  const auto ec_params = group.DER_encode();
 
   P::EC_PublicKeyGenerationProperties pub_props(ec_params);
   pub_props.set_token(true);
