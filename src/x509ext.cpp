@@ -3,12 +3,15 @@
 
 #include "x509ext.h"
 
+#include <array>
+
 namespace x509ext {
 namespace {
 
 // GeneralName CHOICE tags used here (RFC 5280 4.2.1.6).
 constexpr uint32_t kRfc822Name = 1;
 constexpr uint32_t kDnsName = 2;
+constexpr uint32_t kIpAddress = 7;
 
 // One GeneralSubtree holding an IA5String GeneralName under `tag`. The
 // name is implicitly tagged, so it is written with the context tag in
@@ -43,6 +46,21 @@ std::vector<uint8_t> Name_Constraints::encode_inner() const {
   for (const auto &e : m_nc.permitted_email)
     encode_subtree(der, kRfc822Name, e);
   der.end_cons();
+  if (m_nc.exclude_all_ip) {
+    // excludedSubtrees [1] IMPLICIT. An iPAddress constraint is the address
+    // followed by its mask (RFC 5280 4.2.1.10): all zero octets match
+    // every address, 8 of them for IPv4 and 32 for IPv6.
+    const std::array<uint8_t, 32> zeros{};
+    der.start_cons(static_cast<Botan::ASN1_Type>(1),
+                   Botan::ASN1_Class::ContextSpecific |
+                       Botan::ASN1_Class::Constructed);
+    for (const std::size_t len : {std::size_t{8}, std::size_t{32}})
+      der.start_sequence()
+          .add_object(static_cast<Botan::ASN1_Type>(kIpAddress),
+                      Botan::ASN1_Class::ContextSpecific, zeros.data(), len)
+          .end_cons();
+    der.end_cons();
+  }
   der.end_cons();
   return out;
 }

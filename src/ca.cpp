@@ -1025,11 +1025,13 @@ Botan::Extensions signing_ca_extensions(const cfg::Config &config,
       std::make_unique<Botan::Cert_Extension::Extended_Key_Usage>(ekus));
   // nameConstraints, when declared. Critical, as RFC 5280 requires - a
   // verifier that cannot understand the limit must refuse the chain rather
-  // than ignore it.
+  // than ignore it. A constrained CA also excludes every iPAddress, a name
+  // type it would otherwise leave open.
   if (!ca.permitted_dns.empty() || !ca.permitted_email.empty())
     ext.add_new(
         std::make_unique<x509ext::Name_Constraints>(
-            x509ext::NameConstraints{ca.permitted_dns, ca.permitted_email}),
+            x509ext::NameConstraints{ca.permitted_dns, ca.permitted_email,
+                                     /*exclude_all_ip=*/true}),
         true);
   add_signing_pointer_extensions(ext, config, ca, root_slug);
   return ext;

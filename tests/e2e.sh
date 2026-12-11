@@ -1162,7 +1162,7 @@ printf '%s' "$NC" | grep -q "email:multi.ca" &&
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout "$WORK/nc.key" -out "$WORK/nc.pem" -subj "/CN=NC Ref" -days 5 \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
-  -addext "nameConstraints=critical,permitted;email:multi.ca" >/dev/null 2>&1
+  -addext "nameConstraints=critical,permitted;email:multi.ca,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/0:0:0:0:0:0:0:0" >/dev/null 2>&1
 REF="$(openssl x509 -in "$WORK/nc.pem" -noout -ext nameConstraints 2>/dev/null)"
 [ "$NC" = "$REF" ] &&
   ok "hand-encoded nameConstraints matches OpenSSL's own encoding" ||
@@ -1172,6 +1172,21 @@ openssl x509 -in "$MPKI/ca/ca-e1.pem" -noout -ext nameConstraints 2>/dev/null |
   grep -q "Name Constraints" &&
   bad "tls CA carries nameConstraints it never declared" ||
   ok "a CA with no declared subtrees carries no nameConstraints"
+
+# A constrained CA also excludes every iPAddress, so an IP SAN under it
+# fails verification even though permitted_dns says nothing about IPs.
+sed 's/^slug_prefix = "ca-e"$/&\npermitted_dns = ["example.ca"]/' "$CFG" >"$WORK/nc.toml"
+n() { "$BIN" --config "$WORK/nc.toml" --store "$WORK/pki-nc" "$@"; }
+n init >/dev/null 2>&1 && ok "init with permitted_dns" || bad "init with permitted_dns"
+openssl x509 -in "$WORK/pki-nc/ca/ca-e1.pem" -noout -ext nameConstraints 2>/dev/null |
+  grep -q "IP:0.0.0.0/0.0.0.0" &&
+  ok "a constrained CA excludes every IP" || bad "no IP exclusion"
+n create server --cn ip.example.ca --san=ip:10.81.12.2 >/dev/null 2>&1
+openssl verify -CAfile "$WORK/pki-nc/ca/ets-root-e1.pem" \
+  -untrusted "$WORK/pki-nc/ca/ca-e1.pem" "$WORK/pki-nc/ee/ip.example.ca.crt" 2>&1 |
+  grep -q "excluded subtree violation" &&
+  ok "an IP SAN under a constrained CA fails verification" ||
+  bad "IP SAN under a constrained CA accepted"
 
 # A mailbox outside the permitted subtree: the CA still signs it (RFC 5280
 # puts enforcement on the verifier), but no verifier will accept it.

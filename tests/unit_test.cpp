@@ -295,6 +295,30 @@ TEST_CASE("x509ext: nameConstraints encode and read back through Botan") {
   CHECK(cert.v3_extensions().critical_extension_set(nc_oid));
 }
 
+TEST_CASE("x509ext: exclude_all_ip excludes every IPv4 and IPv6 address") {
+  Botan::AutoSeeded_RNG rng;
+  Botan::ECDSA_PrivateKey key(rng, Botan::EC_Group::from_name("secp256r1"));
+  Botan::X509_Cert_Options o("", 86400);
+  o.common_name = "NC IP CA";
+  o.CA_key(0);
+  o.extensions.add_new(std::make_unique<x509ext::Name_Constraints>(
+                           x509ext::NameConstraints{{"example.ca"}, {}, true}),
+                       true);
+  const auto cert =
+      Botan::X509::create_self_signed_cert(o, key, "SHA-256", rng);
+
+  const auto &nc = cert.name_constraints();
+  CHECK(nc.permitted().size() == 1);
+  const auto &excluded = nc.excluded();
+  REQUIRE(excluded.size() == 2);
+  CHECK(excluded[0].base().type_code() == Botan::GeneralName::NameType::IPv4);
+  CHECK(excluded[1].base().type_code() == Botan::GeneralName::NameType::IPv6);
+  CHECK(excluded[0].base().matches_ipv4(*util::parse_ipv4("10.81.12.2")));
+  CHECK(excluded[0].base().matches_ipv4(0));
+  CHECK(excluded[1].base().matches_ipv6(
+      *Botan::IPv6Address::from_string("2001:db8::1")));
+}
+
 TEST_CASE("x509ext: an empty nameConstraints emits nothing") {
   // A SEQUENCE with no subtrees would permit everything while looking like
   // a constraint, so the extension is omitted instead.
