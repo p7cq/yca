@@ -1076,6 +1076,14 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "a.unit.ca", {}));
   // Outside the permitted subtree, label boundary included.
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "a.other.ca", {}));
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "a.other.ca", {}).refusal ==
+        ca::Refusal::Constraints);
+  // Already issued above: the renewal window is a refusal of its own.
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "a.unit.ca", {}).refusal ==
+        ca::Refusal::RenewalWindow);
+  // Any other failure is not a policy refusal.
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "10.0.0.5", {}).refusal ==
+        ca::Refusal::None);
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "a.badunit.ca", {}));
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "b.unit.ca",
                            {{ca::San::Type::Dns, "b.other.ca"}}));
@@ -1166,6 +1174,8 @@ TEST_CASE("ca: a policy OID the CA certificate lacks is refused") {
   auto wider = *eff;
   wider.cas.at("tls").policies["server"].push_back("1.3.6.1.4.1.32473.1.9");
   CHECK_FALSE(ca::issue_ee(wider, t.dir, kPass, "server", "p.ut.ca", {}));
+  CHECK(ca::issue_ee(wider, t.dir, kPass, "server", "p.ut.ca", {}).refusal ==
+        ca::Refusal::Constraints);
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "p.ut.ca", {}));
 }
 

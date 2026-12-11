@@ -49,6 +49,19 @@ std::string join(const std::vector<std::string> &v) {
   return out;
 }
 
+// The exit status of an issuance (see app::exit_*).
+int exit_status(const ca::Issuance &r) {
+  switch (r.refusal) {
+  case ca::Refusal::RenewalWindow:
+    return app::exit_renewal_window;
+  case ca::Refusal::Constraints:
+    return app::exit_constraints;
+  case ca::Refusal::None:
+    break;
+  }
+  return r ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -308,9 +321,8 @@ int main(int argc, char **argv) {
           return 1;
         }
       }
-      return ca::issue_ee(*eff, store_dir, secrets, c_target, c_cn, sans, valid)
-                 ? 0
-                 : 1;
+      return exit_status(
+          ca::issue_ee(*eff, store_dir, secrets, c_target, c_cn, sans, valid));
     }
 
     if (*enroll)
@@ -328,10 +340,8 @@ int main(int argc, char **argv) {
           return 1;
         }
       }
-      return ca::sign_csr(*eff, store_dir, secrets, s_target, s_id, s_nonce,
-                          s_csr, valid)
-                 ? 0
-                 : 1;
+      return exit_status(ca::sign_csr(*eff, store_dir, secrets, s_target, s_id,
+                                      s_nonce, s_csr, valid));
     }
 
     if (*revoke) {

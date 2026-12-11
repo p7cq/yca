@@ -32,7 +32,10 @@ flowchart LR
 - **Name constraints are `dNSName` and `rfc822Name` only.** An issuing CA
   can be bounded by `permitted_dns` and `permitted_email`, but not by
   `directoryName`, which the S/MIME BR also require of a technically
-  constrained CA. Excluded subtrees are not supported.
+  constrained CA. A constrained CA also excludes every IP address and
+  issues only the name types it constrains: no IP or URI SANs (X509-SVIDs
+  included), no email SANs unless `permitted_email` is set, no DNS SANs
+  unless `permitted_dns` is set. Other excluded subtrees are not supported.
 - **CRL-only revocation.** No OCSP responder; status is served by the
   published issuing and root CRLs, re-signed on timers.
 - **No root rotation or cross-signing.** Issuing CAs rotates, the root
@@ -79,7 +82,7 @@ Shared by `[root]` and `[ca.<purpose>]`
 | `ee_digest`       | EE signature digest                                                                                                                                      |
 | `ee_valid_days`   | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email`                                           |
 | `simple_dn`       | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                                                               |
-| `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`                                                  |
+| `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`; a name outside them is refused at issuance |
 | `permitted_email` | optional `nameConstraints` permitted subtrees, as FQDNs; `example.ca` means every mailbox at that host, `.example.ca` every mailbox in a subdomain of it |
 | `policies`        | optional `{ <profile> = [OIDs] }`: the CertificatePolicies OIDs each profile's certificates carry, verbatim; only for profiles listed in `profiles`      |
 

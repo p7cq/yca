@@ -184,6 +184,39 @@ yca get server --cn server.example.ca | openssl x509 -noout -subject \
 # DNS:example.ca, DNS:server.example.ca <- DNS:CN always added
 ```
 
+## Issuance under a constrained CA
+
+A CA declared with `permitted_dns` or `permitted_email` issues only names
+its own certificate covers. `create` and `sign` check that before the
+signing key is touched, and validate the signed certificate against its
+chain before storing it:
+
+```mermaid
+flowchart LR
+  R[create / sign] --> P{names and policy OIDs<br>covered by the active CA certificate?}
+  P -->|no| X[refused, exit 4]
+  P -->|yes| S[sign]
+  S --> V{validates against its own chain?}
+  V -->|no| L[not stored, exit 1]
+  V -->|yes| O[stored and returned]
+```
+
+```bash
+yca create server --cn two.example.ca --san dns:x.other.ca --san ip:10.81.12.2
+# refused by the name constraints of the signing CA: dns:x.other.ca,
+# ip:10.81.12.2 (permitted: dns:example.ca; excluded: ip:0.0.0.0/0, ip:::/0)
+```
+
+One error lists every offending name. IP and URI SANs are never issued
+under a constrained CA, and neither is a name type it does not constrain.
+
+| Exit status | Meaning                                                                |
+| ----------- | ---------------------------------------------------------------------- |
+| 0           | success                                                                |
+| 1           | any other error                                                        |
+| 3           | refused: an active certificate is not yet in its renewal window        |
+| 4           | refused: name constraints or policy OIDs of the signing CA certificate |
+
 ## S/MIME certificates (the `email` profile)
 
 Everything above applies; what follows is what is specific to S/MIME. It

@@ -452,7 +452,8 @@ yca-acme eab new --allow 'pki.example.ca'
   each an exact name (`pki.example.ca`) or a wildcard suffix
   (`*.example.ca` - any depth below the suffix, not the bare suffix).
   Empty = any name. Orders outside the policy fail with
-  `rejectedIdentifier`. The policy is the operator's: it is fixed at
+  `rejectedIdentifier`, and so does a finalize the CA itself refuses
+  (renewal window, name constraints of the issuing CA). The policy is the operator's: it is fixed at
   `eab new`, and no ACME request can widen it. That includes single-label
   names such as `localhost`, which an empty policy admits too. HTTP-01
   validates them against whatever the PKI host resolves them to: the PKI

@@ -23,9 +23,11 @@ done
 
 WORK="$(mktemp -d)"
 DAEMON_PID=""
+DAEMON2_PID=""
 WEBROOT_PID=""
 cleanup() {
   [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null
+  [ -n "$DAEMON2_PID" ] && kill "$DAEMON2_PID" 2>/dev/null
   [ -n "$WEBROOT_PID" ] && kill "$WEBROOT_PID" 2>/dev/null
   rm -rf "$WORK"
 }
@@ -272,6 +274,54 @@ a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
 grep -q "account is deactivated" "$WORK/issue4.log" &&
   ok "deactivation refusal comes from the server" ||
   bad "wrong deactivation refusal: $(tail -2 "$WORK/issue4.log")"
+
+# --- name constraints: a second CA store that may only issue under
+# example.ca, behind its own daemon; localhost passes http-01 and the
+# allow-list, and is refused by the CA at finalize ---
+NCFG="$WORK/nc.toml"
+NPKI="$WORK/pki-nc"
+sed 's/^slug_prefix = "ca-e"$/&\npermitted_dns = ["example.ca"]/' "$CFG" >"$NCFG"
+"$BIN" --config "$NCFG" --store "$NPKI" init >/dev/null 2>&1 &&
+  "$BIN" --config "$NCFG" --store "$NPKI" enroll --id acme >/dev/null 2>&1 &&
+  ok "constrained store ready" || bad "constrained store"
+PORT2=$((PORT + 2))
+DIR2_URL="https://localhost:$PORT2/acme/directory"
+"$WORK/yca-acme" --state "$WORK/acme-nc.db" --listen "127.0.0.1:$PORT2" \
+  --url "https://localhost:$PORT2" --yca "$BIN" --config "$NCFG" \
+  --store "$NPKI" --id acme --http01-port "$VAPORT" \
+  --tls-cert "$WORK/tls-chain.pem" --tls-key "$PKI/ee/acme-daemon.key" \
+  >"$WORK/daemon-nc.log" 2>&1 &
+DAEMON2_PID=$!
+up=""
+for _ in $(seq 1 50); do
+  [ "$(curl -s -o /dev/null --cacert "$WORK/root.pem" \
+    -w '%{http_code}' "https://localhost:$PORT2/healthz")" = 200 ] &&
+    up=1 && break
+  sleep 0.1
+done
+[ -n "$up" ] && ok "constrained daemon up" || bad "constrained daemon did not start"
+"$WORK/yca-acme" eab new --state "$WORK/acme-nc.db" --allow "localhost" \
+  >"$WORK/eab-nc.txt" 2>&1
+an() {
+  acme.sh --home "$WORK/acmesh-nc" --config-home "$WORK/acmesh-nc" \
+    --server "$DIR2_URL" --ca-bundle "$WORK/root.pem" "$@"
+}
+an --register-account \
+  --eab-kid "$(awk '$1 == "KID:" {print $2}' "$WORK/eab-nc.txt")" \
+  --eab-hmac-key "$(awk '$1 == "HMAC:" {print $2}' "$WORK/eab-nc.txt")" \
+  >/dev/null 2>&1 && ok "account on the constrained daemon" ||
+  bad "register on the constrained daemon"
+an --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
+  >"$WORK/issue-nc.log" 2>&1 &&
+  bad "name outside the constraints issued" ||
+  ok "name outside the constraints refused"
+grep -q rejectedIdentifier "$WORK/issue-nc.log" &&
+  ok "constraint refusal is rejectedIdentifier" ||
+  bad "wrong constraint refusal: $(tail -2 "$WORK/issue-nc.log")"
+grep -q "name constraints" "$WORK/issue-nc.log" &&
+  ok "the problem detail names the reason" || bad "constraint detail missing"
+grep -q "dns:localhost" "$WORK/daemon-nc.log" &&
+  ok "the daemon log carries the CA's refusal" || bad "no refusal in the daemon log"
 
 echo "e2e-acme: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

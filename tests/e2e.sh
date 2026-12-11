@@ -1189,8 +1189,14 @@ openssl verify -CAfile "$WORK/pki-nc/ca/ets-root-e1.pem" \
 n create server --cn ip.example.ca --san=ip:10.81.12.2 >/dev/null 2>&1 &&
   bad "IP SAN under a constrained CA issued" ||
   ok "IP SAN under a constrained CA refused"
-n create server --cn www.other.ca >/dev/null 2>&1 &&
-  bad "name outside the subtree issued" || ok "name outside the subtree refused"
+n create server --cn www.other.ca >/dev/null 2>&1
+[ $? -eq 4 ] && ok "name outside the subtree refused (exit 4)" ||
+  bad "name outside the subtree: wrong exit status"
+n create server --cn in.example.ca >/dev/null 2>&1
+[ $? -eq 3 ] && ok "renewal-window refusal exits 3" ||
+  bad "renewal-window refusal: wrong exit status"
+n create server --cn -bad.example.ca >/dev/null 2>&1
+[ $? -eq 1 ] && ok "any other failure exits 1" || bad "generic failure: wrong exit status"
 n create client --cn wl --san=uri:spiffe://example.ca/wl >/dev/null 2>&1 &&
   bad "URI SAN under a constrained CA issued" ||
   ok "URI SAN under a constrained CA refused"
@@ -1210,9 +1216,11 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -addext "subjectAltName=email:o@elsewhere.ca" >/dev/null 2>&1
 m enroll --id o@elsewhere.ca >/dev/null 2>&1
 ON="$(m get nonce --id o@elsewhere.ca 2>/dev/null)"
-OERR="$(m sign email --id o@elsewhere.ca --nonce "$ON" --csr "$WORK/o.csr" 2>&1 >/dev/null)" &&
-  bad "a mailbox outside the subtree was signed" ||
-  ok "a mailbox outside the subtree is refused"
+OERR="$(m sign email --id o@elsewhere.ca --nonce "$ON" --csr "$WORK/o.csr" 2>&1 >/dev/null)"
+[ $? -eq 4 ] && ok "a mailbox outside the subtree is refused (exit 4)" ||
+  bad "mailbox outside the subtree: wrong exit status"
+m sign email --id p@multi.ca --nonce bogus --csr "$WORK/p.csr" >/dev/null 2>&1
+[ $? -eq 1 ] && ok "a bad nonce exits 1" || bad "bad nonce: wrong exit status"
 printf '%s' "$OERR" | grep -q "email:o@elsewhere.ca" &&
   ok "the refusal names the mailbox" || bad "refusal text: $OERR"
 # ...while the one inside it still verifies.

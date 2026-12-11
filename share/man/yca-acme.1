@@ -41,6 +41,9 @@ Registration is gated by External Account Binding: credentials are
 provisioned with \fByca\-acme eab new\fR, shown once, and carry an
 identifier allow\-list. The suggested renewal window (ARI, RFC 9773)
 mirrors the CA's renewal\-window policy.
+A finalize the CA refuses by policy (renewal window, name constraints)
+fails with \fBrejectedIdentifier\fR; the CA's own message is in the
+daemon log.
 .SH OPTIONS
 .TP
 .BI \-\-state " db"

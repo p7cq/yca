@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -127,18 +128,19 @@ exit 1
 // stubYca keeps the old shape used by the finalize tests.
 func stubYca(t *testing.T) string { return newStub(t, "localhost").bin }
 
-// failingYca refuses to sign because the CA's renewal window has not
-// opened yet - the message matches ca.cpp's blocking_duplicate exactly.
-func failingYca(t *testing.T) string {
+// refusingYca refuses to sign with one of the CA's policy exit statuses
+// (ycaExitRenewalWindow, ycaExitConstraints); the status alone tells
+// finalize why.
+func refusingYca(t *testing.T, status int) string {
 	t.Helper()
-	script := `#!/bin/sh
+	script := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   --version) echo "yca version 0.0.0-stub"; exit 0;;
   get) [ "$2" = nonce ] && { echo "deadbeef"; exit 0; };;
 esac
-echo "an active server certificate for CN 'localhost' already exists (not yet within the 33% renewal window)" >&2
-exit 1
-`
+echo "refused" >&2
+exit %d
+`, status)
 	path := filepath.Join(t.TempDir(), "yca-fail")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -146,9 +148,9 @@ exit 1
 	return path
 }
 
-// otherFailingYca refuses to sign for an unrelated reason, exercising the
-// generic serverInternal fallback (as opposed to failingYca's specific,
-// renewal-window case).
+// otherFailingYca fails with the generic status, exercising the
+// serverInternal fallback. Its stderr mentions the renewal window: the
+// text must not be what finalize goes by.
 func otherFailingYca(t *testing.T) string {
 	t.Helper()
 	script := `#!/bin/sh
@@ -156,7 +158,7 @@ case "$1" in
   --version) echo "yca version 0.0.0-stub"; exit 0;;
   get) [ "$2" = nonce ] && { echo "deadbeef"; exit 0; };;
 esac
-echo "signing key missing from store" >&2
+echo "signing key missing from store (renewal window)" >&2
 exit 1
 `
 	path := filepath.Join(t.TempDir(), "yca-fail-other")
@@ -329,7 +331,7 @@ func TestFinalizeBeforeReady(t *testing.T) {
 func TestFinalizeRenewalWindowBlocked(t *testing.T) {
 	e := newTestEnv(t)
 	e.register()
-	e.s.yca = newYcaRunner(failingYca(t), "", "", "acme", "")
+	e.s.yca = newYcaRunner(refusingYca(t, ycaExitRenewalWindow), "", "", "acme", "")
 	orderPath := runChallenge(t, e, false)
 	_, order := e.post(orderPath, nil, e.kid, "")
 	fin := e.path(order["finalize"].(string))
@@ -337,6 +339,27 @@ func TestFinalizeRenewalWindowBlocked(t *testing.T) {
 		e.kid, "")
 	if resp.StatusCode != http.StatusForbidden || problemType(v) != "rejectedIdentifier" {
 		t.Fatalf("renewal-window-blocked issuance: %d %v", resp.StatusCode, v)
+	}
+	_, o := e.post(orderPath, nil, e.kid, "")
+	if o["status"] != "invalid" {
+		t.Fatalf("order after blocked issuance: %v", o)
+	}
+}
+
+func TestFinalizeNameConstraintsBlocked(t *testing.T) {
+	e := newTestEnv(t)
+	e.register()
+	e.s.yca = newYcaRunner(refusingYca(t, ycaExitConstraints), "", "", "acme", "")
+	orderPath := runChallenge(t, e, false)
+	_, order := e.post(orderPath, nil, e.kid, "")
+	fin := e.path(order["finalize"].(string))
+	resp, v := e.post(fin, finalizeBody(t, csrFor(t, "", []string{"localhost"})),
+		e.kid, "")
+	if resp.StatusCode != http.StatusForbidden || problemType(v) != "rejectedIdentifier" {
+		t.Fatalf("constraint-blocked issuance: %d %v", resp.StatusCode, v)
+	}
+	if d, _ := v["detail"].(string); !strings.Contains(d, "name constraints") {
+		t.Fatalf("constraint-blocked detail: %v", v)
 	}
 	_, o := e.post(orderPath, nil, e.kid, "")
 	if o["status"] != "invalid" {

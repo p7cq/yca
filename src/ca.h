@@ -40,6 +40,21 @@ struct Secrets {
       : passphrase(passphrase), pin(pin), root_pin(root_pin) {}
 };
 
+// Why an issuance was refused by policy rather than failed; each refusal
+// has its own exit status (see app.h), which yca-acme maps to an ACME
+// problem.
+enum class Refusal { None, RenewalWindow, Constraints };
+
+// The outcome of issue_ee / sign_csr. Tests true only when a certificate
+// was issued; `refusal` stays None for every other kind of failure.
+struct Issuance {
+  bool ok = false;
+  Refusal refusal = Refusal::None;
+  Issuance(bool issued) : ok(issued) {}
+  Issuance(Refusal why) : refusal(why) {}
+  explicit operator bool() const { return ok; }
+};
+
 struct San {
   enum class Type { Dns, Email, Ip, Uri } type;
   std::string value;
@@ -110,11 +125,11 @@ void reconcile(const cfg::Config &file, const cfg::Config &eff);
 // `valid_override` (CLI --valid) replaces the ee_valid_days validity
 // for this one issuance, within [app::min_valid_override_minutes,
 // ee_valid_days], and is not persisted anywhere.
-bool issue_ee(
-    const cfg::Config &config, const std::filesystem::path &store_dir,
-    const Secrets &secrets, const std::string &profile, const std::string &cn,
-    const std::vector<San> &extra_sans,
-    std::optional<std::chrono::seconds> valid_override = std::nullopt);
+Issuance
+issue_ee(const cfg::Config &config, const std::filesystem::path &store_dir,
+         const Secrets &secrets, const std::string &profile,
+         const std::string &cn, const std::vector<San> &extra_sans,
+         std::optional<std::chrono::seconds> valid_override = std::nullopt);
 
 // Enrolls an identity (e.g. an email) into the store's enrollment table so it
 // can later request nonces and CSR signatures. Fails if already enrolled.
@@ -143,11 +158,12 @@ bool get_nonce(const std::filesystem::path &store_dir, const std::string &id);
 // (the CA never sees the private key) - and the CN is printed to stdout for
 // retrieval via `get <profile> --cn`. `valid_override` behaves exactly as in
 // issue_ee.
-bool sign_csr(
-    const cfg::Config &config, const std::filesystem::path &store_dir,
-    const Secrets &secrets, const std::string &profile, const std::string &id,
-    const std::string &nonce, const std::string &csr_src,
-    std::optional<std::chrono::seconds> valid_override = std::nullopt);
+Issuance
+sign_csr(const cfg::Config &config, const std::filesystem::path &store_dir,
+         const Secrets &secrets, const std::string &profile,
+         const std::string &id, const std::string &nonce,
+         const std::string &csr_src,
+         std::optional<std::chrono::seconds> valid_override = std::nullopt);
 
 // Revokes the active `target` certificate (server|client) for `cn` by
 // adding it to the CRL of the CA generation that issued it.

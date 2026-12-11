@@ -1769,10 +1769,10 @@ bool check_valid_override(const cfg::SigningCa &ca, std::chrono::seconds v) {
 
 } // namespace
 
-bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
-              const Secrets &secrets, const std::string &profile,
-              const std::string &cn, const std::vector<San> &extra_sans,
-              std::optional<std::chrono::seconds> valid_override) {
+Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
+                  const Secrets &secrets, const std::string &profile,
+                  const std::string &cn, const std::vector<San> &extra_sans,
+                  std::optional<std::chrono::seconds> valid_override) {
   const profile::Def *prof = profile_def(profile);
   if (!prof)
     return false;
@@ -1904,14 +1904,14 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
   if (outlives_issuer(*sign_cert, validity))
     return false;
   if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
-    return false;
+    return Refusal::Constraints;
 
   // Fail fast before the signing key lookup (seconds on NK HSM): uniqueness
   // is answerable from cert_index alone. The write lock below repeats the
   // check authoritatively.
   auto duplicate = [&] { return blocking_duplicate(*dbh, cn, profile); };
   if (duplicate())
-    return false;
+    return Refusal::RenewalWindow;
 
   TokenSessions tokens;
   std::shared_ptr<const Botan::Private_Key> sign_key;
@@ -1933,7 +1933,7 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
   begin_write(*dbh);
   ensure_cert_index(*dbh); // idempotent: guarantees the full schema
   if (duplicate())
-    return false;
+    return Refusal::RenewalWindow;
 
   Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
   Botan::ECDSA_PrivateKey ee_key(rng, grp);
@@ -2103,11 +2103,11 @@ bool get_nonce(const fs::path &store_dir, const std::string &id) {
   return true;
 }
 
-bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
-              const Secrets &secrets, const std::string &profile,
-              const std::string &id, const std::string &nonce,
-              const std::string &csr_src,
-              std::optional<std::chrono::seconds> valid_override) {
+Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
+                  const Secrets &secrets, const std::string &profile,
+                  const std::string &id, const std::string &nonce,
+                  const std::string &csr_src,
+                  std::optional<std::chrono::seconds> valid_override) {
   const profile::Def *prof = profile_def(profile);
   if (!prof)
     return false;
@@ -2271,7 +2271,7 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   if (outlives_issuer(*sign_cert, validity))
     return false;
   if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
-    return false;
+    return Refusal::Constraints;
 
   // Fail fast (see issue_ee): nonce and uniqueness.
   ensure_cert_index(*dbh);
@@ -2297,8 +2297,10 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
     return false;
   };
   auto duplicate = [&] { return blocking_duplicate(*dbh, cn, profile); };
-  if (nonce_rejected() || duplicate())
+  if (nonce_rejected())
     return false;
+  if (duplicate())
+    return Refusal::RenewalWindow;
 
   TokenSessions tokens;
   std::shared_ptr<const Botan::Private_Key> sign_key;
@@ -2320,8 +2322,10 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   begin_write(*dbh);
   ensure_cert_index(*dbh);
   ensure_enrollment(*dbh);
-  if (nonce_rejected() || duplicate())
+  if (nonce_rejected())
     return false;
+  if (duplicate())
+    return Refusal::RenewalWindow;
 
   // The CA dictates every extension and the whole subject - nothing is
   // copied from the CSR. Botan's X509_CA::sign_request would honor

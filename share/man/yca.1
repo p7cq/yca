@@ -49,6 +49,14 @@ certificate always carries the full DN; \fB[ca.<purpose>] simple_dn =
 true\fR reduces the leaves that CA issues to the bare \fBCN\fR, and is
 refused on a CA carrying a profile whose subject must be organizational
 (\fBemail\fR).
+.PP
+A CA declared with \fBpermitted_dns\fR or \fBpermitted_email\fR carries
+them as a critical \fBnameConstraints\fR extension, together with excluded
+subtrees covering every IP address. Such a CA issues a name only when a
+permitted subtree of the same type covers it; IP and URI SANs are always
+refused under it. The check reads the active CA certificate, not the
+file, and every issued certificate is validated against its own chain
+before it is stored.
 .SH OPTIONS
 .TP
 .BI \-\-config " path"
@@ -277,7 +285,11 @@ unchanged. The CLI runs in the state directory as \fByca\fR, so a CSR in
 the caller's files is passed on standard input (\fB\-\-csr \-\fR) or
 inline.
 .SH EXIT STATUS
-0 on success, 1 on any error (details on stderr and in the log).
+0 on success, 1 on any error (details on stderr and in the log). Two
+refusals of \fBcreate\fR and \fBsign\fR have a status of their own: 3 when
+an active certificate for the CN is not yet within its renewal window, 4
+when a name is outside the name constraints of the signing CA certificate
+or a policy OID is not asserted by it.
 .SH EXAMPLES
 .nf
 yca init

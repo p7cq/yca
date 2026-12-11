@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -23,6 +24,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+// Exit statuses of `yca sign` for policy refusals (see app.h in the CA).
+const (
+	ycaExitRenewalWindow = 3
+	ycaExitConstraints   = 4
 )
 
 // valid is passed to `yca sign --valid` verbatim when non-empty; the CA
@@ -189,11 +196,20 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	}
 	chain, cn, err := s.yca.issue(der)
 	if err != nil {
-		if strings.Contains(err.Error(), "renewal window") {
+		detail := ""
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			switch ee.ExitCode() {
+			case ycaExitRenewalWindow:
+				detail = "an active certificate already exists for this identifier; " +
+					"a successor may only be issued once it is within the CA's renewal window"
+			case ycaExitConstraints:
+				detail = "the CA may not issue for this identifier (name constraints)"
+			}
+		}
+		if detail != "" {
 			log.Printf("order %s: issuance blocked: %v", order.ID, err)
-			p := problem(http.StatusForbidden, "rejectedIdentifier",
-				"an active certificate already exists for this identifier; "+
-					"a successor may only be issued once it is within the CA's renewal window")
+			p := problem(http.StatusForbidden, "rejectedIdentifier", detail)
 			perr, _ := json.Marshal(p)
 			_ = s.db.SetOrderStatus(order.ID, "invalid", "", string(perr))
 			s.writeProblem(w, p)

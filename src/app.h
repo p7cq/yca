@@ -22,6 +22,11 @@ inline constexpr const char *pin_env = "CA_HSM_PIN";
 // User PIN of the PKCS#11 root token (fallback: see ca::Secrets).
 inline constexpr const char *root_pin_env = "CA_HSM_ROOT_PIN";
 
+// Exit statuses beyond 0 and 1. 1 is also sudo's own failure status and
+// CLI11 uses 100 to 127, so these stay clear of both.
+inline constexpr int exit_renewal_window = 3;
+inline constexpr int exit_constraints = 4;
+
 // Default directory holding the store and the delivered artifacts.
 inline constexpr std::string_view store_dir = "store";
 inline constexpr std::string_view store_file = "ca-store.db";
