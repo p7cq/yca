@@ -338,6 +338,23 @@ bool outlives_issuer(const Botan::X509_Certificate &issuer,
   return true;
 }
 
+bool release_ee(const Botan::X509_Certificate &cert,
+                const Botan::X509_Certificate &sign_cert,
+                const Botan::X509_Certificate &root) {
+  // Only the root is trusted: with the issuing CA as an anchor, the path
+  // would end there and its name constraints would never be applied.
+  const Botan::Certificate_Store_In_Memory trusted(root);
+  const auto result = Botan::x509_path_validate(
+      std::vector<Botan::X509_Certificate>{cert, sign_cert},
+      Botan::Path_Validation_Restrictions(), trusted);
+  if (result.successful_validation())
+    return true;
+  log::error("certificate {} failed validation under its own chain and was "
+             "not released: {}",
+             Botan::hex_encode(cert.serial_number()), result.result_string());
+  return false;
+}
+
 uint32_t crl_next_update(const Botan::X509_Certificate &issuer,
                          int horizon_days) {
   const std::size_t want = util::days_to_seconds(horizon_days);
@@ -1877,6 +1894,13 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
                (store_dir / "ca").string());
     return false;
   }
+  // The trust anchor of the post-sign validation (see release_ee).
+  auto root_cert =
+      load_ca_cert(store_dir, active_ca(*dbh, config, "root").slug);
+  if (!root_cert) {
+    log::error("root CA cert not found under {}", (store_dir / "ca").string());
+    return false;
+  }
   if (outlives_issuer(*sign_cert, validity))
     return false;
   if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
@@ -1924,6 +1948,8 @@ bool issue_ee(const cfg::Config &config, const fs::path &store_dir,
       ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug, pub,
                     ca_cfg->ee_digest, an));
 
+  if (!release_ee(ee_cert, *sign_cert, *root_cert))
+    return false;
   store.insert_cert(ee_cert);
   index_cert(*dbh, ee_cert, profile, sign.purpose);
   commit_write(*dbh);
@@ -2235,6 +2261,13 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
   }
   const std::chrono::seconds validity = valid_override.value_or(
       std::chrono::seconds(std::chrono::days(ca_cfg->ee_valid_days)));
+  // The trust anchor of the post-sign validation (see release_ee).
+  auto root_cert =
+      load_ca_cert(store_dir, active_ca(*dbh, config, "root").slug);
+  if (!root_cert) {
+    log::error("root CA cert not found under {}", (store_dir / "ca").string());
+    return false;
+  }
   if (outlives_issuer(*sign_cert, validity))
     return false;
   if (!precheck_ee(*sign_cert, an, *ca_cfg, *prof))
@@ -2304,6 +2337,8 @@ bool sign_csr(const cfg::Config &config, const fs::path &store_dir,
       ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug,
                     req->raw_public_key(), ca_cfg->ee_digest, an));
 
+  if (!release_ee(ee_cert, *sign_cert, *root_cert))
+    return false;
   store.insert_cert(ee_cert);
   index_cert(*dbh, ee_cert, profile, sign.purpose);
   auto consume = dbh->stmt("UPDATE enrollment SET consumed=1 WHERE id=?1");

@@ -1096,6 +1096,67 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
   CHECK(q->get_size_t(0) == 1);
 }
 
+TEST_CASE("ca::detail::release_ee refuses what its chain does not validate") {
+  TempPki t;
+  t.config.cas.at("tls").permitted_dns = {"unit.ca"};
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  const auto root = ca::detail::load_ca_cert(t.dir, "ut-root-e1");
+  const auto sign = ca::detail::load_ca_cert(t.dir, "ut-ca-e1");
+  REQUIRE(root.has_value());
+  REQUIRE(sign.has_value());
+
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "ok.unit.ca", {}));
+  const Botan::X509_Certificate ok((t.dir / "ee" / "ok.unit.ca.crt").string());
+  CHECK(ca::detail::release_ee(ok, *sign, *root));
+
+  // Leaves signed here directly, past the pre-sign check: the safety net
+  // has to hold on its own.
+  Botan::AutoSeeded_RNG rng;
+  auto leaf = [&](const Botan::Private_Key &issuer_key,
+                  const Botan::AlternativeName &san) {
+    const Botan::ECDSA_PrivateKey key(rng,
+                                      Botan::EC_Group::from_name("secp256r1"));
+    auto signer =
+        Botan::X509_Object::choose_sig_format(issuer_key, rng, "SHA-256", "");
+    Botan::Extensions ext;
+    ext.add_new(
+        std::make_unique<Botan::Cert_Extension::Basic_Constraints>(false),
+        true);
+    ext.add_new(
+        std::make_unique<Botan::Cert_Extension::Subject_Alternative_Name>(san));
+    const auto now = std::chrono::system_clock::now();
+    return Botan::X509_CA::make_cert(
+        *signer, rng, signer->algorithm_identifier(),
+        Botan::X509::BER_encode(key), Botan::X509_Time(now),
+        Botan::X509_Time(now + std::chrono::hours(1)), sign->subject_dn(),
+        ca::detail::subject_dn(t.config.pki, "leaf.unit.ca", true), ext);
+  };
+  auto db = ca::detail::open_store(t.dir / "ca-store.db");
+  Botan::Certificate_Store_In_SQL store(db, kPass, rng);
+  const auto sign_key = store.find_key(*sign);
+  REQUIRE(sign_key);
+
+  Botan::AlternativeName inside;
+  inside.add_dns("leaf.unit.ca");
+  CHECK(ca::detail::release_ee(leaf(*sign_key, inside), *sign, *root));
+
+  // An IP SAN under the CA's own key: stopped by the excluded subtrees.
+  Botan::AlternativeName ip;
+  ip.add_ipv4_address(Botan::IPv4Address(0x0A000005));
+  CHECK_FALSE(ca::detail::release_ee(leaf(*sign_key, ip), *sign, *root));
+
+  Botan::AlternativeName outside;
+  outside.add_dns("leaf.other.ca");
+  CHECK_FALSE(ca::detail::release_ee(leaf(*sign_key, outside), *sign, *root));
+
+  // A signature from a key outside the chain.
+  const Botan::ECDSA_PrivateKey stranger(
+      rng, Botan::EC_Group::from_name("secp256r1"));
+  CHECK_FALSE(ca::detail::release_ee(leaf(stranger, inside), *sign, *root));
+}
+
 TEST_CASE("ca: a policy OID the CA certificate lacks is refused") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));

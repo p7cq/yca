@@ -132,6 +132,15 @@ std::size_t now_epoch();
 bool outlives_issuer(const Botan::X509_Certificate &issuer,
                      std::chrono::seconds validity);
 
+// The safety net behind the pre-sign check: validates a freshly signed
+// leaf with Botan's path validation against its own chain (root as the
+// only trust anchor, the issuing CA, the current time). False (serial and
+// reason logged) when it does not validate; the caller then returns with
+// the write transaction open, so nothing is stored and no nonce is spent.
+bool release_ee(const Botan::X509_Certificate &cert,
+                const Botan::X509_Certificate &sign_cert,
+                const Botan::X509_Certificate &root);
+
 // CRL nextUpdate offset from now, in seconds: `horizon_days`
 // (app::crl_next_update_days for the signing CRL,
 // app::root_crl_next_update_days for the root CRL), clamped so the promise
