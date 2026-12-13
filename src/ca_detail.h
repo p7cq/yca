@@ -123,9 +123,8 @@ bool write_der(const std::filesystem::path &path,
 
 std::size_t now_epoch();
 
-// The signature digest that goes with a signing key: SHA-256, SHA-384 and
-// SHA-512 for P-256, P-384 and P-521 (TLS BR 7.1.3.2). Throws for any
-// other key.
+// SHA-256, SHA-384, SHA-512 for P-256, P-384, P-521 (TLS BR 7.1.3.2);
+// throws for any other key.
 std::string signature_digest(const Botan::Public_Key &key);
 
 // True when a certificate issued now with `validity` would expire after the
