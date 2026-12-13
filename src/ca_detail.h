@@ -20,6 +20,7 @@
 #include <botan/botan_all.h>
 
 #include "config.h"
+#include "profile.h"
 #include "store.h"
 
 namespace ca::detail {
@@ -134,6 +135,22 @@ std::string signature_digest(const Botan::Public_Key &key);
 // runtime guard against the signing CA aging past the difference.
 bool outlives_issuer(const Botan::X509_Certificate &issuer,
                      std::chrono::seconds validity);
+
+// The pre-sign check: what the active CA certificate allows, read off the
+// certificate itself, before the signing key is touched. False (and
+// logged) when a name, a policy OID or the profile's EKU could not verify
+// under this CA.
+//
+// Names: every SAN must match a permitted subtree of its own type and no
+// excluded one, so a name type the CA does not constrain is refused too.
+// One name against one subtree is Botan's matcher; a CA certificate with
+// no name constraints refuses nothing.
+//
+// EKU: an EKU the CA certificate carries as a companion
+// (profile::Def::ca_companion_eku) counts like any other.
+bool precheck_ee(const Botan::X509_Certificate &sign_cert,
+                 const Botan::AlternativeName &an, const cfg::SigningCa &ca,
+                 const profile::Def &prof);
 
 // The safety net behind the pre-sign check: validates a freshly signed
 // leaf with Botan's path validation against its own chain (root as the

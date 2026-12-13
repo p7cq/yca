@@ -297,8 +297,9 @@ inline.
 0 on success, 1 on any error (details on stderr and in the log). Two
 refusals of \fBcreate\fR and \fBsign\fR have a status of their own: 3 when
 an active certificate for the CN is not yet within its renewal window, 4
-when a name is outside the name constraints of the signing CA certificate
-or a policy OID is not asserted by it. \fBconfig diff\fR exits 5 when the
+when a name is outside the name constraints of the signing CA certificate,
+a policy OID is not asserted by it, or it carries no extended key usage
+for the profile. \fBconfig diff\fR exits 5 when the
 file holds a pending or contradicted setting.
 .SH EXAMPLES
 .nf

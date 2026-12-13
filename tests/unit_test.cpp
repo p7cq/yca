@@ -977,6 +977,50 @@ TEST_CASE("a ceremony refuses a slug another generation already carries") {
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "still.ut.ca", {}));
 }
 
+TEST_CASE("a profile needs its EKU in the CA certificate") {
+  TempPki t;
+  // tls issues server only; mail carries email, whose CA certificate also
+  // holds clientAuth as the companion EKU.
+  t.config.cas.at("tls").profiles = {"server"};
+  t.config.cas.at("tls").policies.erase("client");
+  cfg::SigningCa mail = t.config.cas.at("tls");
+  mail.purpose = "mail";
+  mail.cn = "UT Mail E1";
+  mail.slug_prefix = "ut-mail-e";
+  mail.slug = "ut-mail-e1";
+  mail.profiles = {"email"};
+  mail.policies.clear();
+  t.config.cas.emplace(mail.purpose, mail);
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+
+  const Botan::X509_Certificate tls_cert(
+      (t.dir / "ca" / "ut-ca-e1.pem").string());
+  const Botan::X509_Certificate mail_cert(
+      (t.dir / "ca" / "ut-mail-e1.pem").string());
+  const Botan::AlternativeName no_names;
+  const cfg::SigningCa &tls = t.config.cas.at("tls");
+  const profile::Def &server = *profile::find("server");
+  const profile::Def &client = *profile::find("client");
+  CHECK(ca::detail::precheck_ee(tls_cert, no_names, tls, server));
+  CHECK_FALSE(ca::detail::precheck_ee(tls_cert, no_names, tls, client));
+  // The check reads the certificate, so the companion counts.
+  CHECK(ca::detail::precheck_ee(mail_cert, no_names, mail, client));
+
+  // Issuance refuses with the constraints status once the applied policy
+  // routes client to a CA whose certificate predates it.
+  store::Database((t.dir / "ca-store.db").string())
+      .stmt("UPDATE ca_purpose SET profiles='server,client' "
+            "WHERE purpose='tls'")
+      ->spin();
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  const auto refused = ca::issue_ee(*eff, t.dir, kPass, "client", "c.ut.ca",
+                                    {{ca::San::Type::Dns, "c.ut.ca"}});
+  CHECK_FALSE(refused);
+  CHECK(refused.refusal == ca::Refusal::Constraints);
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "s.ut.ca", {}));
+}
+
 TEST_CASE("ca: every indexed row carries the purpose of its CA") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));

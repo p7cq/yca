@@ -530,14 +530,10 @@ const char *name_type(Botan::GeneralName::NameType t) {
   }
 }
 
-// The pre-sign check: what the active CA certificate allows, read off the
-// certificate itself, before the signing key is touched. False (and
-// logged) when a name or a policy OID could not verify under this CA.
-//
-// Names: every SAN must match a permitted subtree of its own type and no
-// excluded one, so a name type the CA does not constrain is refused too.
-// One name against one subtree is Botan's matcher; a CA certificate with
-// no name constraints refuses nothing.
+} // namespace
+
+namespace detail {
+
 bool precheck_ee(const Botan::X509_Certificate &sign_cert,
                  const Botan::AlternativeName &an, const cfg::SigningCa &ca,
                  const profile::Def &prof) {
@@ -599,8 +595,24 @@ bool precheck_ee(const Botan::X509_Certificate &sign_cert,
       ok = false;
     }
   }
+
+  // Nor does it intersect the EKUs along the chain, which is what stricter
+  // verifiers do: the leaf's must be among the CA's.
+  const auto &ca_ekus = sign_cert.extended_key_usage();
+  if (!ca_ekus.empty() &&
+      std::ranges::find(ca_ekus, Botan::OID(std::string(prof.eku))) ==
+          ca_ekus.end()) {
+    log::error("refused: the signing CA certificate carries no extended key "
+               "usage for the {} profile ({}); it takes a new generation",
+               prof.name, prof.eku);
+    ok = false;
+  }
   return ok;
 }
+
+} // namespace detail
+
+namespace {
 
 // The profile a request names, or nullptr with the error logged. Unknown
 // names cannot reach here from the CLI, but the API is public.

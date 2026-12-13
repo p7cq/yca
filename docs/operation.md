@@ -193,7 +193,7 @@ chain before storing it:
 
 ```mermaid
 flowchart LR
-  R[create / sign] --> P{names and policy OIDs<br>covered by the active CA certificate?}
+  R[create / sign] --> P{names, policy OIDs and the profile's EKU<br>covered by the active CA certificate?}
   P -->|no| X[refused, exit 4]
   P -->|yes| S[sign]
   S --> V{validates against its own chain?}
@@ -210,12 +210,17 @@ yca create server --cn two.example.ca --san dns:x.other.ca --san ip:10.81.12.2
 One error lists every offending name. IP and URI SANs are never issued
 under a constrained CA, and neither is a name type it does not constrain.
 
-| Exit status | Meaning                                                                |
-| ----------- | ---------------------------------------------------------------------- |
-| 0           | success                                                                |
-| 1           | any other error                                                        |
-| 3           | refused: an active certificate is not yet in its renewal window        |
-| 4           | refused: name constraints or policy OIDs of the signing CA certificate |
+The same check covers the profile itself: a CA certificate carries the
+extended key usages of the profiles it was created with, so a profile
+given to a CA afterwards is refused until `renew signing-ca` creates a
+generation that carries its EKU.
+
+| Exit status | Meaning                                                                      |
+| ----------- | ---------------------------------------------------------------------------- |
+| 0           | success                                                                      |
+| 1           | any other error                                                              |
+| 3           | refused: an active certificate is not yet in its renewal window              |
+| 4           | refused: name constraints, policy OIDs or EKUs of the signing CA certificate |
 
 ## S/MIME certificates (the `email` profile)
 
