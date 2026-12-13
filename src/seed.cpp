@@ -73,7 +73,7 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
     return false;
 
   ensure_cert_index(*dbh);
-  const std::string &md = ca_cfg->ee_digest;
+  const std::string md = signature_digest(*sign_key);
   Botan::X509_CA issuer(*sign_cert, *sign_key, md, rng);
   Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
   Botan::ECDSA_PrivateKey ee_key(rng, grp); // reused for all seeded certs
@@ -138,7 +138,7 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
 
   const fs::path crl_path = store_dir / "ca" / (sign.slug + ".crl");
   Botan::X509_CRL prev(crl_path.string());
-  Botan::X509_CA crl_issuer(*sign_cert, *sign_key, ca_cfg->digest, rng);
+  Botan::X509_CA crl_issuer(*sign_cert, *sign_key, md, rng);
   if (!write_der(crl_path,
                  crl_issuer.update_crl(
                      prev, revoked, rng,

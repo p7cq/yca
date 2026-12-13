@@ -462,11 +462,9 @@ sudoedit /etc/yca/yca.toml
 # profiles = ["email"]
 # cn = "Email CA E1"
 # curve = "secp384r1"
-# digest = "SHA-384"
 # valid_days = 1194
 # slug_prefix = "ca-email-e"
 # ee_curve = "secp256r1"
-# ee_digest = "SHA-256"
 # ee_valid_days = 825
 # permitted_email = ["example.ca"]
 # policies = { email = ["1.3.6.1.4.1.32473.1.3"] }
@@ -503,7 +501,7 @@ own scenario in CA rotation.
 |---|---|---|
 | aging out | calendar | issuance stops `ee_valid_days` before the issuing CA's `notAfter`; renew well before that |
 | key compromise | hours | renew, re-issue, then revoke the old generation |
-| policy migration | calendar | new curve or digest; behaves like an aging-out renewal |
+| policy migration | calendar | new curve; behaves like an aging-out renewal |
 
 The aging-out horizon is visible without any new tooling:
 

@@ -22,9 +22,6 @@ namespace {
 
 constexpr std::array<std::string_view, 3> kCurves = {"secp256r1", "secp384r1",
                                                      "secp521r1"};
-// Botan's canonical hash names, passed to Botan verbatim.
-constexpr std::array<std::string_view, 3> kDigests = {"SHA-256", "SHA-384",
-                                                      "SHA-512"};
 // The keys each section must hold, in step with the reads in load().
 constexpr std::array<std::string_view, 4> kSections = {"pki", "pkcs11", "root",
                                                        "ca"};
@@ -33,13 +30,12 @@ constexpr std::array<std::string_view, 3> kPkiKeys = {
 constexpr std::array<std::string_view, 2> kPkcs11Keys = {"module",
                                                          "token_label"};
 // [root] and [ca.*].
-constexpr std::array<std::string_view, 7> kCaKeys = {
-    "cn",          "curve",       "digest",     "valid_days",
-    "slug_prefix", "key_backend", "token_label"};
+constexpr std::array<std::string_view, 6> kCaKeys = {
+    "cn", "curve", "valid_days", "slug_prefix", "key_backend", "token_label"};
 // [ca.*] only.
-constexpr std::array<std::string_view, 8> kSigningCaKeys = {
-    "profiles",  "ee_curve",      "ee_digest",       "ee_valid_days",
-    "simple_dn", "permitted_dns", "permitted_email", "policies"};
+constexpr std::array<std::string_view, 7> kSigningCaKeys = {
+    "profiles",      "ee_curve",        "ee_valid_days", "simple_dn",
+    "permitted_dns", "permitted_email", "policies"};
 
 bool one_of(std::span<const std::string_view> set, std::string_view v) {
   for (auto s : set)
@@ -212,12 +208,6 @@ load(const std::filesystem::path &path) {
       errs.push_back(std::format("[{}] {}: invalid curve '{}' (allowed: {})",
                                  sec, key, v, joined(kCurves)));
   };
-  auto check_digest = [&](std::string_view sec, std::string_view key,
-                          const std::string &v) {
-    if (!one_of(kDigests, v))
-      errs.push_back(std::format("[{}] {}: invalid digest '{}' (allowed: {})",
-                                 sec, key, v, joined(kDigests)));
-  };
   auto check_slug = [&](std::string_view sec, std::string_view key,
                         const std::string &v) {
     if (!valid_slug(v))
@@ -251,8 +241,6 @@ load(const std::filesystem::path &path) {
     get_str(t, sec, "cn", ca.cn); // DN-only: any UTF-8 is fine
     if (get_str(t, sec, "curve", ca.curve))
       check_curve(sec, "curve", ca.curve);
-    if (get_str(t, sec, "digest", ca.digest))
-      check_digest(sec, "digest", ca.digest);
     if (get_int(t, sec, "valid_days", ca.valid_days) && ca.valid_days <= 0)
       errs.push_back(std::format("[{}] valid_days: must be > 0", sec));
     if (get_str(t, sec, "slug_prefix", ca.slug_prefix))
@@ -458,8 +446,6 @@ load(const std::filesystem::path &path) {
 
       if (get_str(*t, sec, "ee_curve", ca.ee_curve))
         check_curve(sec, "ee_curve", ca.ee_curve);
-      if (get_str(*t, sec, "ee_digest", ca.ee_digest))
-        check_digest(sec, "ee_digest", ca.ee_digest);
       if (get_int(*t, sec, "ee_valid_days", ca.ee_valid_days)) {
         if (ca.ee_valid_days <= 0)
           errs.push_back(std::format("[{}] ee_valid_days: must be > 0", sec));

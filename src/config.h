@@ -45,8 +45,6 @@ struct CaFields {
   std::string cn;
   // The CA key's ECDSA curve.
   std::string curve;
-  // The CA certificate's signature digest (also signs this CA's CRL).
-  std::string digest;
   // The CA certificate's validity in days.
   int valid_days = 0;
   // Configured stable part of the slug; the full slug is
@@ -71,8 +69,6 @@ struct SigningCa : CaFields {
   std::vector<std::string> profiles;
   // The end-entity key's ECDSA curve.
   std::string ee_curve;
-  // The end-entity certificate's signature digest.
-  std::string ee_digest;
   // Default and ceiling for EE validity under this CA. Per CA because the
   // ceiling is profile policy, not a property of the deployment.
   int ee_valid_days = 0;

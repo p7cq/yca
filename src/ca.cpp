@@ -328,6 +328,21 @@ std::size_t now_epoch() {
           .count());
 }
 
+std::string signature_digest(const Botan::Public_Key &key) {
+  if (key.algo_name() == "ECDSA")
+    switch (key.key_length()) {
+    case 256:
+      return "SHA-256";
+    case 384:
+      return "SHA-384";
+    case 521:
+      return "SHA-512";
+    }
+  throw std::runtime_error(std::format("no signature digest for a {} key of "
+                                       "{} bits",
+                                       key.algo_name(), key.key_length()));
+}
+
 bool outlives_issuer(const Botan::X509_Certificate &issuer,
                      std::chrono::seconds validity) {
   if (now_epoch() + static_cast<std::size_t>(validity.count()) <=
@@ -888,7 +903,6 @@ KeyValues locked_global(const cfg::Config &c) {
       {"pkcs11.token_label", c.pkcs11.token_label},
       {"root.cn", c.root.cn},
       {"root.curve", c.root.curve},
-      {"root.digest", c.root.digest},
       {"root.valid_days", std::to_string(c.root.valid_days)},
       {"root.slug_prefix", c.root.slug_prefix},
       {"root.slug", c.root.slug},
@@ -904,14 +918,12 @@ KeyValues locked_purpose(const cfg::SigningCa &ca) {
       {"profiles", join_profiles(ca.profiles)},
       {"cn", ca.cn},
       {"curve", ca.curve},
-      {"digest", ca.digest},
       {"valid_days", std::to_string(ca.valid_days)},
       {"slug_prefix", ca.slug_prefix},
       {"slug", ca.slug},
       {"key_backend", ca.key_backend},
       {"token_label", ca.token_label},
       {"ee_curve", ca.ee_curve},
-      {"ee_digest", ca.ee_digest},
       {"ee_valid_days", std::to_string(ca.ee_valid_days)},
       {"simple_dn", ca.simple_dn ? "1" : "0"},
       {"permitted_dns", join_profiles(ca.permitted_dns)},
@@ -924,11 +936,11 @@ void ensure_purpose_table(store::Database &db) {
   db.create_table(std::format("CREATE TABLE IF NOT EXISTS {} ("
                               "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
                               "NULL, cn TEXT NOT NULL, curve TEXT NOT NULL, "
-                              "digest TEXT NOT NULL, valid_days INTEGER NOT "
+                              "valid_days INTEGER NOT "
                               "NULL, slug_prefix TEXT NOT NULL, slug TEXT NOT "
                               "NULL, key_backend TEXT NOT NULL, token_label "
                               "TEXT NOT NULL, ee_curve TEXT NOT NULL, "
-                              "ee_digest TEXT NOT NULL, ee_valid_days INTEGER "
+                              "ee_valid_days INTEGER "
                               "NOT NULL, simple_dn INTEGER NOT NULL DEFAULT 0, "
                               "permitted_dns TEXT NOT NULL "
                               "DEFAULT '', permitted_email TEXT NOT NULL "
@@ -941,30 +953,27 @@ void ensure_purpose_table(store::Database &db) {
 // for each one added to an initialized store.
 void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
   auto ins = db.stmt(
-      std::format("INSERT INTO {} (purpose,profiles,cn,curve,digest,valid_days,"
-                  "slug_prefix,slug,key_backend,token_label,ee_curve,ee_digest,"
+      std::format("INSERT INTO {} (purpose,profiles,cn,curve,valid_days,"
+                  "slug_prefix,slug,key_backend,token_label,ee_curve,"
                   "ee_valid_days,simple_dn,permitted_dns,permitted_email,"
                   "policies) "
-                  "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,"
-                  "?16,?17)",
+                  "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                   app::purpose_table));
   ins->bind(1, ca.purpose);
   ins->bind(2, join_profiles(ca.profiles));
   ins->bind(3, ca.cn);
   ins->bind(4, ca.curve);
-  ins->bind(5, ca.digest);
-  ins->bind(6, static_cast<std::size_t>(ca.valid_days));
-  ins->bind(7, ca.slug_prefix);
-  ins->bind(8, ca.slug);
-  ins->bind(9, ca.key_backend);
-  ins->bind(10, ca.token_label);
-  ins->bind(11, ca.ee_curve);
-  ins->bind(12, ca.ee_digest);
-  ins->bind(13, static_cast<std::size_t>(ca.ee_valid_days));
-  ins->bind(14, static_cast<std::size_t>(ca.simple_dn ? 1 : 0));
-  ins->bind(15, join_profiles(ca.permitted_dns));
-  ins->bind(16, join_profiles(ca.permitted_email));
-  ins->bind(17, join_policies(ca.policies));
+  ins->bind(5, static_cast<std::size_t>(ca.valid_days));
+  ins->bind(6, ca.slug_prefix);
+  ins->bind(7, ca.slug);
+  ins->bind(8, ca.key_backend);
+  ins->bind(9, ca.token_label);
+  ins->bind(10, ca.ee_curve);
+  ins->bind(11, static_cast<std::size_t>(ca.ee_valid_days));
+  ins->bind(12, static_cast<std::size_t>(ca.simple_dn ? 1 : 0));
+  ins->bind(13, join_profiles(ca.permitted_dns));
+  ins->bind(14, join_profiles(ca.permitted_email));
+  ins->bind(15, join_policies(ca.policies));
   ins->spin();
 }
 
@@ -976,26 +985,20 @@ void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
 // other; `root` selects which secret and which token label it uses.
 struct CaSpec {
   std::string purpose; // "root" or the issuing CA's purpose
-  std::string curve, digest;
+  std::string curve;
   std::string key_backend, token_label;
   bool root = false;
 };
 
 CaSpec root_spec(const cfg::Config &c) {
-  return {"root",
-          c.root.curve,
-          c.root.digest,
-          c.root.key_backend,
-          c.root.token_label,
-          true};
+  return {"root", c.root.curve, c.root.key_backend, c.root.token_label, true};
 }
 
 // A declared issuing CA's spec. Total by construction: the caller has
 // already resolved which CA it means (by purpose, or by the profile being
 // issued) and owns the error message when there is none.
 CaSpec spec_of(const cfg::SigningCa &ca) {
-  return {ca.purpose,     ca.curve,       ca.digest,
-          ca.key_backend, ca.token_label, false};
+  return {ca.purpose, ca.curve, ca.key_backend, ca.token_label, false};
 }
 
 // The CA that issues `profile`, or nullptr with the error already logged.
@@ -1192,7 +1195,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
   const auto now = Clock::now();
   const std::vector<uint8_t> root_pub = Botan::X509::BER_encode(*root_key);
   auto root_signer = Botan::X509_Object::choose_sig_format(
-      *root_key, rng, config.root.digest, "");
+      *root_key, rng, signature_digest(*root_key), "");
   const Botan::X509_DN root_dn =
       subject_dn(config.pki, config.root.cn, /*simple=*/false);
   auto root_cert = Botan::X509_CA::make_cert(
@@ -1208,7 +1211,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
     std::shared_ptr<const Botan::Private_Key> key;
     Botan::X509_Certificate cert;
   };
-  Botan::X509_CA issuer(root_cert, *root_key, config.root.digest, rng);
+  Botan::X509_CA issuer(root_cert, *root_key, signature_digest(*root_key), rng);
   std::vector<Minted> minted;
   for (const auto &[purpose, ca] : config.cas) {
     auto key = make_ca_key(config, secrets, tokens, spec_of(ca), ca.slug, rng);
@@ -1268,7 +1271,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
     log::warn("could not write the root artifacts under {}", ca_dir.string());
   std::string names;
   for (const Minted &m : minted) {
-    Botan::X509_CA self(m.cert, *m.key, m.cfg->digest, rng);
+    Botan::X509_CA self(m.cert, *m.key, signature_digest(*m.key), rng);
     if (!write_ca_artifacts(ca_dir, m.cfg->slug, m.cert, self,
                             app::crl_next_update_days, rng))
       log::warn("could not write the artifacts of '{}' under {}", m.cfg->cn,
@@ -1353,7 +1356,8 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
     return std::nullopt;
   }
 
-  Botan::X509_CA issuer(*root_cert, *root_key, config.root.digest, rng);
+  Botan::X509_CA issuer(*root_cert, *root_key, signature_digest(*root_key),
+                        rng);
   const auto tp = Clock::now();
   const std::vector<uint8_t> pub = Botan::X509::BER_encode(*new_key);
   auto cert = Botan::X509_CA::make_cert(
@@ -1367,7 +1371,7 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
   // Artifacts before the database: an interrupted ceremony that leaves
   // files behind is recoverable (the next run replaces them), while an
   // active generation without a published certificate would break issuance.
-  Botan::X509_CA self(cert, *new_key, ca_cfg.digest, rng);
+  Botan::X509_CA self(cert, *new_key, signature_digest(*new_key), rng);
   if (!write_ca_artifacts(ca_dir, next.slug, cert, self,
                           app::crl_next_update_days, rng)) {
     log::error("could not write the new CA artifacts under {}",
@@ -1705,7 +1709,6 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
   c.pkcs11.token_label = S("pkcs11.token_label");
   c.root.cn = S("root.cn");
   c.root.curve = S("root.curve");
-  c.root.digest = S("root.digest");
   c.root.valid_days = I("root.valid_days");
   c.root.slug_prefix = S("root.slug_prefix");
   c.root.slug = S("root.slug");
@@ -1713,8 +1716,8 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
   c.root.token_label = S("root.token_label");
 
   auto cas = dbh->stmt(std::format(
-      "SELECT purpose,profiles,cn,curve,digest,valid_days,slug_prefix,slug,"
-      "key_backend,token_label,ee_curve,ee_digest,ee_valid_days,simple_dn,"
+      "SELECT purpose,profiles,cn,curve,valid_days,slug_prefix,slug,"
+      "key_backend,token_label,ee_curve,ee_valid_days,simple_dn,"
       "permitted_dns,permitted_email,policies FROM {}",
       app::purpose_table));
   while (cas->step()) {
@@ -1723,19 +1726,17 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
     ca.profiles = split_profiles(cas->get_str(1));
     ca.cn = cas->get_str(2);
     ca.curve = cas->get_str(3);
-    ca.digest = cas->get_str(4);
-    ca.valid_days = static_cast<int>(cas->get_size_t(5));
-    ca.slug_prefix = cas->get_str(6);
-    ca.slug = cas->get_str(7);
-    ca.key_backend = cas->get_str(8);
-    ca.token_label = cas->get_str(9);
-    ca.ee_curve = cas->get_str(10);
-    ca.ee_digest = cas->get_str(11);
-    ca.ee_valid_days = static_cast<int>(cas->get_size_t(12));
-    ca.simple_dn = cas->get_size_t(13) != 0;
-    ca.permitted_dns = split_profiles(cas->get_str(14));
-    ca.permitted_email = split_profiles(cas->get_str(15));
-    ca.policies = split_policies(cas->get_str(16));
+    ca.valid_days = static_cast<int>(cas->get_size_t(4));
+    ca.slug_prefix = cas->get_str(5);
+    ca.slug = cas->get_str(6);
+    ca.key_backend = cas->get_str(7);
+    ca.token_label = cas->get_str(8);
+    ca.ee_curve = cas->get_str(9);
+    ca.ee_valid_days = static_cast<int>(cas->get_size_t(10));
+    ca.simple_dn = cas->get_size_t(11) != 0;
+    ca.permitted_dns = split_profiles(cas->get_str(12));
+    ca.permitted_email = split_profiles(cas->get_str(13));
+    ca.policies = split_policies(cas->get_str(14));
     c.cas.emplace(ca.purpose, std::move(ca));
   }
   // An initialized store always holds at least one issuing CA; without one
@@ -1800,8 +1801,8 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
     log::error("the '{}' profile is issued from a CSR only", profile);
     return false;
   }
-  // The profile picks the issuer, and with it the EE policy: curve, digest
-  // and validity ceiling all belong to the CA that will sign.
+  // The profile picks the issuer, and with it the EE policy: curve and
+  // validity ceiling belong to the CA that will sign.
   const cfg::SigningCa *ca_cfg = issuer_for(config, profile);
   if (!ca_cfg)
     return false;
@@ -1957,7 +1958,8 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   Botan::ECDSA_PrivateKey ee_key(rng, grp);
 
   const std::vector<uint8_t> pub = Botan::X509::BER_encode(ee_key);
-  Botan::X509_CA issuer(*sign_cert, *sign_key, ca_cfg->ee_digest, rng);
+  Botan::X509_CA issuer(*sign_cert, *sign_key, signature_digest(*sign_key),
+                        rng);
   const auto tp = Clock::now();
   auto ee_cert = Botan::X509_CA::make_cert(
       issuer.signature_op(), rng, issuer.algorithm_identifier(), pub,
@@ -2348,7 +2350,8 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   // copied from the CSR. Botan's X509_CA::sign_request would honor
   // requested extensions (including basicConstraints CA:true) and the
   // request's own DN, so the cert is built via make_cert instead.
-  Botan::X509_CA issuer(*sign_cert, *sign_key, ca_cfg->ee_digest, rng);
+  Botan::X509_CA issuer(*sign_cert, *sign_key, signature_digest(*sign_key),
+                        rng);
   const auto tp = Clock::now();
   auto ee_cert = Botan::X509_CA::make_cert(
       issuer.signature_op(), rng, issuer.algorithm_identifier(),
@@ -2482,7 +2485,7 @@ bool revoke(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
 
-  Botan::X509_CA ca(*sign_cert, *sign_key, ca_cfg->digest, rng);
+  Botan::X509_CA ca(*sign_cert, *sign_key, signature_digest(*sign_key), rng);
   // Carry forward the entries not pruned per crl_entry_prunable, plus the
   // new one.
   auto entries = prune_crl_entries(*dbh, prev);
@@ -2613,7 +2616,8 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   ensure_cert_index(*dbh);
   Botan::X509_CRL prev(root_crl_path.string());
   // `root_ca` is the CaSpec here, so the CRL issuer is named for its role.
-  Botan::X509_CA root_issuer(*root_cert, *root_key, config.root.digest, rng);
+  Botan::X509_CA root_issuer(*root_cert, *root_key, signature_digest(*root_key),
+                             rng);
   // Pruned per crl_entry_prunable, as the signing CRL.
   auto entries = prune_crl_entries(*dbh, prev);
   const std::size_t pruned = prev.get_revoked().size() - entries.size();
@@ -2692,7 +2696,7 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
   std::vector<Job> jobs;
   const std::size_t now = now_epoch();
   // A scope is a kind ("root" or every issuing CA), so each generation
-  // carries the purpose that says which CA's key and digest sign it.
+  // carries the purpose that says which CA's key signs it.
   auto collect = [&](const std::string &kind, int horizon) {
     for (const CaGen &g : live_cas(*dbh, config, kind)) {
       CaSpec spec = root_spec(config);
@@ -2754,7 +2758,7 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
   for (const Job &j : jobs) {
     const fs::path crl_path = ca_dir / (j.ca.slug + ".crl");
     Botan::X509_CRL prev(crl_path.string());
-    Botan::X509_CA ca(j.cert, *j.key, j.spec.digest, rng);
+    Botan::X509_CA ca(j.cert, *j.key, signature_digest(*j.key), rng);
     const auto kept = prune_crl_entries(*dbh, prev);
     const std::size_t pruned = prev.get_revoked().size() - kept.size();
     const auto next = ca.make_crl(
@@ -2806,11 +2810,11 @@ bool get_cert(const cfg::Config &config, const fs::path &store_dir,
     // The resolved token label is printed on every token-held CA, not the
     // default it may have come from: the snapshot records what was used.
     auto print_ca = [](const std::string &section, const cfg::CaFields &ca) {
-      std::print("\n[{}]\ncn = \"{}\"\ncurve = \"{}\"\ndigest = \"{}\"\n"
+      std::print("\n[{}]\ncn = \"{}\"\ncurve = \"{}\"\n"
                  "valid_days = {}\nslug_prefix = \"{}\"  # slug: {}\n"
                  "key_backend = \"{}\"\n",
-                 section, ca.cn, ca.curve, ca.digest, ca.valid_days,
-                 ca.slug_prefix, ca.slug, ca.key_backend);
+                 section, ca.cn, ca.curve, ca.valid_days, ca.slug_prefix,
+                 ca.slug, ca.key_backend);
       if (ca.key_backend == "pkcs11")
         std::print("token_label = \"{}\"\n", ca.token_label);
     };
@@ -2820,9 +2824,8 @@ bool get_cert(const cfg::Config &config, const fs::path &store_dir,
       std::print("profiles = [");
       for (std::size_t i = 0; i < ca.profiles.size(); ++i)
         std::print("{}\"{}\"", i ? ", " : "", ca.profiles[i]);
-      std::print("]\nee_curve = \"{}\"\nee_digest = \"{}\"\n"
-                 "ee_valid_days = {}\n",
-                 ca.ee_curve, ca.ee_digest, ca.ee_valid_days);
+      std::print("]\nee_curve = \"{}\"\nee_valid_days = {}\n", ca.ee_curve,
+                 ca.ee_valid_days);
       // Only when set: false is the default, so omitting it re-parses the
       // same way and keeps the snapshot free of noise.
       if (ca.simple_dn)

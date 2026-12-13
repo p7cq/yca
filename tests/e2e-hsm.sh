@@ -80,7 +80,6 @@ $6
 $4
 cn = "$1 Root E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8192
 slug_prefix = "$2"
 
@@ -89,11 +88,9 @@ $5
 profiles = ["server", "client"]
 cn = "$1 CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "$3"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
 EOF

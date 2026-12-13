@@ -29,7 +29,6 @@ repository_host = "pki.example.ca"
 [root]
 cn = "ETS Root E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
@@ -37,11 +36,9 @@ slug_prefix = "ets-root-e"
 profiles = ["server", "client"]
 cn = "CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "ca-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
 EOF
@@ -350,7 +347,7 @@ else
 fi
 
 # --- config validation ---
-sed 's/SHA-384/SHA-999/' "$CFG" >"$WORK/bad.toml"
+sed 's/secp384r1/secp999r1/' "$CFG" >"$WORK/bad.toml"
 "$BIN" --config "$WORK/bad.toml" --store "$WORK/pki2" init >/dev/null 2>&1 &&
   bad "invalid config accepted" || ok "invalid config rejected"
 # only Botan curve names: the OpenSSL alias prime256v1 is rejected
@@ -374,7 +371,7 @@ ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" create server \
   --cn bad.ca 2>&1 >/dev/null)" &&
   ok "create runs off the snapshot despite an invalid file" ||
   bad "create blocked by an invalid file"
-printf '%s' "$ERR" | grep -q 'digest.*(ignored)' &&
+printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
   ok "create warns about an invalid file" || bad "create invalid file silent"
 ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" get config 2>&1 >/dev/null)" &&
   ok "get runs despite an invalid file" || bad "get blocked by an invalid file"
@@ -951,11 +948,9 @@ cat >>"$MCFG" <<'EOF'
 profiles = ["client"]
 cn = "mTLS CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "mtls-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 200
 EOF
 m create client --cn c.multi.ca --san=email:c@multi.ca >/dev/null 2>&1 &&
@@ -1043,11 +1038,9 @@ cat >>"$MCFG" <<'EOF'
 profiles = ["email"]
 cn = "Email CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "email-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 825
 permitted_email = ["multi.ca"]
 policies = { email = ["1.3.6.1.4.1.32473.1.3"] }

@@ -45,7 +45,6 @@ repository_host = "pki.example.ca"
 [root]
 cn = "ETS Root E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
@@ -53,11 +52,9 @@ slug_prefix = "ets-root-e"
 profiles = ["server", "client"]
 cn = "CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "ca-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
 EOF

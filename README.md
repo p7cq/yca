@@ -16,9 +16,9 @@ flowchart LR
 
 ## Limitations
 
-- **ECDSA only.** Known curves and digests: `secp256r1`, `secp384r1`,
-  `secp521r1`, `SHA-256`, `SHA-384`, `SHA-512` (verbatim Botan names
-  only).
+- **ECDSA only.** Known curves: `secp256r1`, `secp384r1`, `secp521r1`
+  (verbatim Botan names only). The signature digest follows the signing
+  key: SHA-256, SHA-384 and SHA-512 respectively.
 - **Narrow HSM support.** The `PKCS#11` key backend is tested against
   SoftHSM2 and the Nitrokey HSM 2 via OpenSC only.
 - **Fixed subject DN structure.** Every DN is encoded `C`, `O`, `CN` in
@@ -67,7 +67,6 @@ Shared by `[root]` and `[ca.<purpose>]`
 | ------------- | ------------------------------------------------------------------------------------------ |
 | `cn`          | CA display name (`CN`)                                                                     |
 | `curve`       | CA key curve                                                                               |
-| `digest`      | CA signature digest                                                                        |
 | `valid_days`  | CA certificate validity                                                                    |
 | `slug_prefix` | file/URL identifier; the slug is `<slug_prefix><generation>` (`<generation>` is 1 at init) |
 | `key_backend` | `internal` (default: software key, passphrase-encrypted in the store) or `pkcs11`          |
@@ -79,7 +78,6 @@ Shared by `[root]` and `[ca.<purpose>]`
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `profiles`        | the EE profiles this CA issues, from `server`, `client`, `email`                                                                                         |
 | `ee_curve`        | EE key curve                                                                                                                                             |
-| `ee_digest`       | EE signature digest                                                                                                                                      |
 | `ee_valid_days`   | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email`                                           |
 | `simple_dn`       | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                                                               |
 | `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`; a name outside them is refused at issuance |
@@ -94,7 +92,7 @@ Constraints:
   not `root`.
 - `country_code` is two letters; `repository_host` is a DNS host name (no
   underscores), with no scheme or path.
-- Curves and digests come from the sets in [Limitations](#limitations).
+- Curves come from the set in [Limitations](#limitations).
 - Slug prefixes are lowercase `[a-z0-9.-]`; slug prefixes and CNs are
   unique across all CAs, and no two prefixes differ only by digits.
 - `valid_days` and `ee_valid_days` are positive; `ee_valid_days` is below
@@ -148,7 +146,6 @@ repository_host = "pki.example.ca"
 [root]
 cn = "ETS Root E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 7164
 slug_prefix = "root-e"
 
@@ -156,11 +153,9 @@ slug_prefix = "root-e"
 profiles = ["server", "client"]
 cn = "CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 1194
 slug_prefix = "ca-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 398
 simple_dn = true
 ```

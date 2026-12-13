@@ -345,7 +345,6 @@ repository_host = "pki.example.ca"
 [root]
 cn = "ETS Root E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
@@ -353,16 +352,14 @@ slug_prefix = "ets-root-e"
 profiles = ["server", "client"]
 cn = "CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "ca-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 397
 )";
 
 // Replaces the FIRST occurrence, so a key spelled the same in two sections
-// ("curve", "digest") reaches [root]; the CA's own are anchored on values
+// ("curve") reaches [root]; the CA's own are anchored on values
 // unique to it.
 std::string with(const std::string &from, const std::string &to,
                  std::string s = VALID) { // nest calls for multi-field edits
@@ -487,11 +484,7 @@ TEST_CASE("cfg::load: only Botan curve names, no prime256v1 alias") {
 }
 
 TEST_CASE("cfg::load rejects invalid configs") {
-  // Bare "digest"/"curve" hit [root]: it is the first section spelling them.
-  CHECK_FALSE(loads(with("digest = \"SHA-384\"", "digest = \"sha999\"")));
-  // Digests are Botan's names verbatim; the old lowercase forms are rejected.
-  CHECK_FALSE(loads(with("digest = \"SHA-384\"", "digest = \"sha384\"")));
-  CHECK_FALSE(loads(with("ee_digest = \"SHA-256\"", "ee_digest = \"sha256\"")));
+  // Bare "curve" hits [root]: it is the first section spelling it.
   CHECK_FALSE(loads(with("curve = \"secp384r1\"", "curve = \"rsa2048\"")));
   CHECK_FALSE(loads(with("country_code = \"CA\"", "country_code = \"CAN\"")));
   CHECK_FALSE(loads(with("ee_valid_days = 397", "ee_valid_days = 500")));
@@ -543,11 +536,9 @@ TEST_CASE("cfg::load: profiles are declared, known and owned by one CA") {
 profiles = ["server"]
 cn = "Other CA E1"
 curve = "secp384r1"
-digest = "SHA-384"
 valid_days = 8112
 slug_prefix = "other-e"
 ee_curve = "secp256r1"
-ee_digest = "SHA-256"
 ee_valid_days = 397
 )";
   CHECK(rejected_for(VALID + second, "belongs to exactly one CA"));
@@ -734,6 +725,11 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
         V{"[root] simple_dn: unknown key"});
   CHECK(unknown(in_ca("permited_dns = [\"example.ca\"]")) ==
         V{"[ca.tls] permited_dns: unknown key"});
+  // The digest follows the signing key; it is not config any more.
+  CHECK(unknown(in_root("digest = \"SHA-384\"")) ==
+        V{"[root] digest: unknown key"});
+  CHECK(unknown(in_ca("ee_digest = \"SHA-256\"")) ==
+        V{"[ca.tls] ee_digest: unknown key"});
   CHECK(unknown(in_root(ON_TOKEN + "\ntoken_label = \"ets-root\"") +
                 "\n[pkcs11]\nmodule = \"/usr/lib/opensc-pkcs11.so\"\n"
                 "modul = \"x\"\n") == V{"[pkcs11] modul: unknown key"});
@@ -744,7 +740,7 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
 
   // A file that fails anyway lists them with its errors.
   CHECK(rejected_for(
-      in_ca("stray = 1", with("digest = \"SHA-384\"", "digest = \"sha999\"")),
+      in_ca("stray = 1", with("curve = \"secp384r1\"", "curve = \"rsa2048\"")),
       "[ca.tls] stray: unknown key"));
 }
 
@@ -787,7 +783,7 @@ struct TempPki {
     config.pki.repository_host = "pki.unit.ca";
     config.root.cn = "UT Root E1";
     config.root.curve = "secp256r1"; // canonical (Config built by hand,
-    config.root.digest = "SHA-256";  // no cfg::load validation here)
+                                     // no cfg::load validation here)
     config.root.valid_days = 3650;
     config.root.slug_prefix = "ut-root-e";
     config.root.slug = "ut-root-e1";
@@ -796,12 +792,10 @@ struct TempPki {
     ca.profiles = {"server", "client"};
     ca.cn = "UT CA E1";
     ca.curve = "secp256r1";
-    ca.digest = "SHA-256";
     ca.valid_days = 3000;
     ca.slug_prefix = "ut-ca-e";
     ca.slug = "ut-ca-e1";
     ca.ee_curve = "secp256r1";
-    ca.ee_digest = "SHA-256";
     ca.ee_valid_days = 90;
     ca.policies = {{"server", {"1.3.6.1.4.1.32473.1.1"}},
                    {"client", {"1.3.6.1.4.1.32473.1.2"}}};
@@ -1492,15 +1486,49 @@ TEST_CASE("cert_index records the key identifiers a chain walk follows") {
   CHECK(id("server", 0) != id("signing", 0));
 }
 
+TEST_CASE("the signature digest follows the signing key") {
+  struct Chain {
+    const char *root, *ca, *root_sig, *ca_sig;
+  };
+  for (const Chain &c :
+       {Chain{"secp384r1", "secp256r1", "ECDSA/SHA-384", "ECDSA/SHA-256"},
+        Chain{"secp521r1", "secp384r1", "ECDSA/SHA-512", "ECDSA/SHA-384"}}) {
+    TempPki t;
+    t.config.root.curve = c.root;
+    auto &tls = t.config.cas.at("tls");
+    tls.curve = c.ca;
+    tls.ee_curve = "secp521r1"; // the leaf key has no say
+    REQUIRE(ca::init(t.config, t.dir, kPass));
+    auto eff = ca::load_config(t.dir);
+    REQUIRE(eff.has_value());
+    REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "md.ut.ca", {}));
+    REQUIRE(ca::refresh_crl(*eff, t.dir, kPass));
+
+    auto sig = [](const Botan::X509_Object &o) {
+      return o.signature_algorithm().oid().human_name_or_empty();
+    };
+    const auto ca_dir = t.dir / "ca";
+    // Signed by the root key.
+    CHECK(sig(Botan::X509_Certificate((ca_dir / "ut-root-e1.pem").string())) ==
+          c.root_sig);
+    CHECK(sig(Botan::X509_Certificate((ca_dir / "ut-ca-e1.pem").string())) ==
+          c.root_sig);
+    CHECK(sig(Botan::X509_CRL((ca_dir / "ut-root-e1.crl").string())) ==
+          c.root_sig);
+    // Signed by the issuing CA key.
+    CHECK(sig(Botan::X509_Certificate(
+              (t.dir / "ee" / "md.ut.ca.crt").string())) == c.ca_sig);
+    CHECK(sig(Botan::X509_CRL((ca_dir / "ut-ca-e1.crl").string())) == c.ca_sig);
+  }
+}
+
 TEST_CASE("subjectKeyIdentifier is one fixed hash, whatever signs") {
   TempPki t;
-  // A P-384 chain signing with SHA-384: nothing here would yield SHA-256
+  // A P-384 chain, signing with SHA-384: nothing here would yield SHA-256
   // unless the identifier ignores the signature digest.
   t.config.root.curve = "secp384r1";
-  t.config.root.digest = "SHA-384";
   auto &tls = t.config.cas.at("tls");
   tls.curve = tls.ee_curve = "secp384r1";
-  tls.digest = tls.ee_digest = "SHA-384";
   REQUIRE(ca::init(t.config, t.dir, kPass));
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
