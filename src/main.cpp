@@ -228,11 +228,17 @@ int main(int argc, char **argv) {
                                app::default_list_limit))
       ->check(CLI::NonNegativeNumber);
 
+  auto *config_cmd = app.add_subcommand(
+      "config", "compare yca.toml with what the store applies");
+  auto *config_diff = config_cmd->add_subcommand(
+      "diff", "list what differs between yca.toml and the store");
+  config_cmd->require_subcommand(1);
+
   CLI11_PARSE(app, argc, argv);
 
   // No subcommand: show help.
   if (!*init && !*create && !*enroll && !*sign && !*revoke && !*add &&
-      !*renew && !*refresh && !*get && !*list) {
+      !*renew && !*refresh && !*get && !*list && !*config_cmd) {
     std::fputs(app.help().c_str(), stdout);
     return 0;
   }
@@ -252,21 +258,21 @@ int main(int argc, char **argv) {
 
   try {
     // Any problem with the file is fatal where the file is the input: the
-    // ceremonies.
-    const bool materializes = *init || *add || *renew;
+    // ceremonies and `config`. Everything else runs on the store.
+    const bool file_is_input = *init || *add || *renew || *config_cmd;
     std::optional<cfg::Config> config;
-    if (materializes || *create || *sign) {
+    {
       auto loaded = cfg::load(config_path);
       const auto &problems = loaded ? loaded->unknown : loaded.error();
       for (const auto &p : problems) {
-        if (materializes) {
+        if (file_is_input) {
           log::error("config: {}", p);
           continue;
         }
         log::warn("config: {} (ignored)", p);
         log::to_stderr("config: {} (ignored)", p);
       }
-      if (materializes && !problems.empty())
+      if (file_is_input && !problems.empty())
         log::fatal("invalid configuration");
       if (loaded)
         config = std::move(*loaded);
@@ -296,9 +302,33 @@ int main(int argc, char **argv) {
       return 1;
     }
 
+    if (*config_diff) {
+      const ca::ConfigDiff d = ca::config_diff(*config, *eff, store_dir);
+      auto section = [](const char *title,
+                        const std::vector<std::string> &lines) {
+        if (lines.empty())
+          return;
+        log::to_stdout("{}", title);
+        for (const auto &l : lines)
+          log::to_stdout("  {}", l);
+      };
+      section("pending, applied by 'yca config apply':", d.pending);
+      section("fixed in the store, correct yca.toml:", d.mismatched);
+      section("next generation, used by 'yca renew signing-ca':", d.next_gen);
+      section("not created, run 'yca add signing-ca':", d.not_created);
+      return d.differs() ? app::exit_config_pending : 0;
+    }
+
+    // Services never apply: a file ahead of the store is only reported.
+    if (config && !file_is_input &&
+        ca::config_diff(*config, *eff, store_dir).differs()) {
+      log::warn("config: {} differs from the store; see '{} config diff'",
+                config_path, app::name);
+      log::to_stderr("config: {} differs from the store; see '{} config diff'",
+                     config_path, app::name);
+    }
+
     if (*create) {
-      if (config)
-        ca::reconcile(*config, *eff);
       if (c_cn.empty()) {
         log::error("--cn is required for create {}", c_target);
         return 1;
@@ -329,8 +359,6 @@ int main(int argc, char **argv) {
       return ca::enroll(store_dir, e_id) ? 0 : 1;
 
     if (*sign) {
-      if (config)
-        ca::reconcile(*config, *eff);
       std::optional<std::chrono::seconds> valid;
       if (!s_valid.empty()) {
         valid = util::parse_duration(s_valid);
@@ -366,7 +394,6 @@ int main(int argc, char **argv) {
     if (*add) {
       // `add` reads the FILE: the section it creates is by definition not in
       // the store's snapshot yet. Everything else runs off `eff`.
-      ca::reconcile(*config, *eff);
       return ca::add_signing_ca(*config, store_dir, secrets, a_purpose) ? 0 : 1;
     }
 
@@ -379,7 +406,6 @@ int main(int argc, char **argv) {
         }
         n_purpose = eff->cas.begin()->first;
       }
-      ca::reconcile(*config, *eff);
       return ca::renew_signing_ca(*config, store_dir, secrets, n_purpose,
                                   n_new_cn)
                  ? 0

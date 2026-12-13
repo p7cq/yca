@@ -20,6 +20,7 @@ _yca() {
     'refresh:re-sign the CRLs with a fresh nextUpdate'
     'get:export a certificate, CRL, nonce or the config to stdout'
     'list:list certificates by filter'
+    'config:compare yca.toml with what the store applies'
   )
   local -a reasons=(
     unspecified keyCompromise cACompromise affiliationChanged superseded
@@ -78,6 +79,10 @@ _yca() {
         '--purpose[which issuing CA to rotate]:purpose:' \
         '1:target:(signing-ca)' \
         '--new-cn[the new generation'"'"'s common name]:common name:'
+      ;;
+    config)
+      _arguments \
+        '1:action:(diff)'
       ;;
     refresh)
       _arguments \

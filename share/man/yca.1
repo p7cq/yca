@@ -222,6 +222,18 @@ List certificates matching exactly one filter: \fB\-\-expiring\fR [\fIN\fR],
 (truncated), expiry, status. \fB\-\-tsv\fR emits tab-separated output.
 At most \fB\-\-limit\fR rows are printed (default 50, \fB0\fR for all); a
 truncated listing says so on standard error.
+.TP
+\fBconfig\fR \fIdiff\fR
+Compare \fByca.toml\fR with the store and list what differs, in four
+sections: issuance policy the store has not applied; settings fixed in the
+store that the file contradicts (\fB[root]\fR, an issuing CA's \fBcn\fR, a
+removed \fB[ca.\fIp\fB]\fR whose certificates are not expired); what the
+next \fBrenew signing-ca\fR would change against the active generation;
+and declared sections that \fBadd signing-ca\fR has not created yet. The
+first two set exit status 5, the last two are information. Prints nothing
+when the file and the store agree. The file must be valid. While a
+status-5 difference exists, every other command reports it on standard
+error and runs on what the store holds.
 .SH ENVIRONMENT
 An operation needs only the secrets of the CA keys it touches: issuance
 and the \fBsigning\fR CRL scope the signing side's, \fBrevoke ca\fR and
@@ -292,7 +304,8 @@ inline.
 refusals of \fBcreate\fR and \fBsign\fR have a status of their own: 3 when
 an active certificate for the CN is not yet within its renewal window, 4
 when a name is outside the name constraints of the signing CA certificate
-or a policy OID is not asserted by it.
+or a policy OID is not asserted by it. \fBconfig diff\fR exits 5 when the
+file holds a pending or contradicted setting.
 .SH EXAMPLES
 .nf
 yca init

@@ -826,27 +826,6 @@ KeyValues locked_global(const cfg::Config &c) {
   };
 }
 
-// One issuing CA's locked fields, stored as its own row so a CA declared
-// after init can be locked when it is created.
-KeyValues locked_purpose(const cfg::SigningCa &ca) {
-  return {
-      {"profiles", join_profiles(ca.profiles)},
-      {"cn", ca.cn},
-      {"curve", ca.curve},
-      {"valid_days", std::to_string(ca.valid_days)},
-      {"slug_prefix", ca.slug_prefix},
-      {"slug", ca.slug},
-      {"key_backend", ca.key_backend},
-      {"token_label", ca.token_label},
-      {"ee_curve", ca.ee_curve},
-      {"ee_valid_days", std::to_string(ca.ee_valid_days)},
-      {"simple_dn", ca.simple_dn ? "1" : "0"},
-      {"permitted_dns", join_profiles(ca.permitted_dns)},
-      {"permitted_email", join_profiles(ca.permitted_email)},
-      {"policies", join_policies(ca.policies)},
-  };
-}
-
 // Locks one issuing CA. Called for each CA the ceremony creates, and later
 // for each one added to an initialized store.
 void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
@@ -1696,40 +1675,155 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
   return c;
 }
 
-void reconcile(const cfg::Config &file, const cfg::Config &eff) {
-  // A ceremony reads these from the file, so a change is not ignored: it
-  // is the next generation's.
-  static constexpr std::array<std::string_view, 8> next_gen = {
-      "curve",       "valid_days",  "slug_prefix",   "slug",
-      "key_backend", "token_label", "permitted_dns", "permitted_email"};
-  auto compare = [](const std::string &section, const KeyValues &fk,
-                    const KeyValues &ek) {
-    for (std::size_t i = 0; i < fk.size(); ++i)
-      if (fk[i].second != ek[i].second &&
-          (!section.starts_with("ca.") ||
-           std::ranges::find(next_gen, fk[i].first) == next_gen.end()))
-        log::warn("ignoring readonly params changed in {}.toml ([{}] {}), "
-                  "check against 'get config'",
-                  app::name, section, fk[i].first);
-  };
-  compare("pki/pkcs11/root", locked_global(file), locked_global(eff));
+namespace {
 
-  // Per section from here: a purpose the file declares but the store has
-  // never created is not a change to ignore, it is work not done yet.
+// The permitted nameConstraints subtrees of one name type, sorted.
+std::vector<std::string> permitted_names(const Botan::X509_Certificate &cert,
+                                         Botan::GeneralName::NameType type) {
+  std::vector<std::string> out;
+  for (const auto &s : cert.name_constraints().permitted())
+    if (s.base().type_code() == type)
+      out.push_back(s.base().name());
+  std::ranges::sort(out);
+  return out;
+}
+
+std::string listed(std::vector<std::string> v) {
+  std::ranges::sort(v);
+  return v.empty() ? "none" : join_profiles(v);
+}
+
+int lifetime_days(const Botan::X509_Certificate &cert) {
+  return static_cast<int>((cert.not_after().time_since_epoch() -
+                           cert.not_before().time_since_epoch()) /
+                          (24 * 60 * 60));
+}
+
+// The slug without its generation number.
+std::string slug_prefix_of(const CaGen &g) {
+  const std::string gen = std::to_string(g.gen);
+  return g.slug.ends_with(gen) ? g.slug.substr(0, g.slug.size() - gen.size())
+                               : g.slug;
+}
+
+} // namespace
+
+ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
+                       const fs::path &store_dir) {
+  ConfigDiff d;
+  auto dbh = open_store(store_path(store_dir));
+  auto differs = [](std::vector<std::string> &out, const std::string &where,
+                    const std::string &from, const std::string &to,
+                    std::string_view note = "") {
+    if (from != to)
+      out.push_back(std::format("{}: {} -> {}{}", where, from, to, note));
+  };
+  auto num = [](int v) { return std::to_string(v); };
+  auto flag = [](bool v) { return std::string(v ? "true" : "false"); };
+
+  // Issuance policy: what the store applies against what the file asks.
+  differs(d.pending, "[pki] org_name", applied.pki.org_name, file.pki.org_name);
+  differs(d.pending, "[pki] country_code", applied.pki.country_code,
+          file.pki.country_code);
+  differs(d.pending, "[pki] repository_host", applied.pki.repository_host,
+          file.pki.repository_host);
+  differs(d.pending, "[pkcs11] module",
+          applied.pkcs11.module.empty() ? "none" : applied.pkcs11.module,
+          file.pkcs11.module.empty() ? "none" : file.pkcs11.module);
+
+  // The root has no ceremony after init: the file can only repeat it.
+  const CaGen root = active_ca(*dbh, "root");
+  if (const auto cert = load_ca_cert(store_dir, root.slug)) {
+    const char *is = "the root certificate";
+    auto fact = [&](const char *key, const std::string &in_file,
+                    const std::string &real, const char *where) {
+      if (in_file != real)
+        d.mismatched.push_back(std::format("[root] {}: {} in {}.toml, {} in {}",
+                                           key, in_file, app::name, real,
+                                           where));
+    };
+    fact("cn", file.root.cn, root.cn, is);
+    fact("curve", file.root.curve, curve_of(*cert), is);
+    fact("valid_days", num(file.root.valid_days), num(lifetime_days(*cert)),
+         is);
+    fact("slug_prefix", file.root.slug_prefix, slug_prefix_of(root),
+         "the store");
+    fact("key_backend", file.root.key_backend, root.key_backend, "the store");
+    fact("token_label",
+         file.root.token_label.empty() ? "none" : file.root.token_label,
+         root.token_label.empty() ? "none" : root.token_label, "the store");
+  }
+
   for (const auto &[purpose, ca] : file.cas) {
-    auto it = eff.cas.find(purpose);
-    if (it == eff.cas.end()) {
-      log::to_stderr("[ca.{}] is declared but not created in the store",
-                     purpose);
+    const std::string sec = "[ca." + purpose + "] ";
+    const auto it = applied.cas.find(purpose);
+    if (it == applied.cas.end()) {
+      d.not_created.push_back("[ca." + purpose + "]");
       continue;
     }
-    compare("ca." + purpose, locked_purpose(ca), locked_purpose(it->second));
+    const cfg::SigningCa &was = it->second;
+    differs(d.pending, sec + "profiles", listed(was.profiles),
+            listed(ca.profiles));
+    differs(d.pending, sec + "policies",
+            was.policies.empty() ? "none" : join_policies(was.policies),
+            ca.policies.empty() ? "none" : join_policies(ca.policies));
+    differs(d.pending, sec + "ee_curve", was.ee_curve, ca.ee_curve);
+    differs(d.pending, sec + "ee_valid_days", num(was.ee_valid_days),
+            num(ca.ee_valid_days),
+            ca.ee_valid_days > was.ee_valid_days ? " (widens)" : "");
+    differs(d.pending, sec + "simple_dn", flag(was.simple_dn),
+            flag(ca.simple_dn));
+
+    // The CN names generation 1 only; later ones are named by renew.
+    auto first = dbh->stmt("SELECT cn FROM ca_cert_index WHERE "
+                           "kind='signing' AND purpose=?1 AND gen=1");
+    first->bind(1, purpose);
+    if (first->step() && first->get_str(0) != ca.cn)
+      d.mismatched.push_back(
+          std::format("{}cn: {} in {}.toml, {} in generation 1", sec, ca.cn,
+                      app::name, first->get_str(0)));
+
+    // What the next renew would change against the active generation.
+    const CaGen g = active_ca(*dbh, purpose);
+    const auto cert = load_ca_cert(store_dir, g.slug);
+    if (!cert)
+      continue;
+    using T = Botan::GeneralName::NameType;
+    differs(d.next_gen, sec + "curve", curve_of(*cert), ca.curve);
+    differs(d.next_gen, sec + "valid_days", num(lifetime_days(*cert)),
+            num(ca.valid_days));
+    differs(d.next_gen, sec + "slug_prefix", slug_prefix_of(g), ca.slug_prefix);
+    differs(d.next_gen, sec + "key_backend", g.key_backend, ca.key_backend);
+    differs(d.next_gen, sec + "token_label",
+            g.token_label.empty() ? "none" : g.token_label,
+            ca.token_label.empty() ? "none" : ca.token_label);
+    differs(d.next_gen, sec + "permitted_dns",
+            listed(permitted_names(*cert, T::DNS)), listed(ca.permitted_dns));
+    differs(d.next_gen, sec + "permitted_email",
+            listed(permitted_names(*cert, T::RFC822)),
+            listed(ca.permitted_email));
   }
-  for (const auto &[purpose, ca] : eff.cas)
-    if (!file.cas.contains(purpose))
-      log::warn("[ca.{}] exists in the store but is missing from {}.toml; "
-                "check against 'get config'",
-                purpose, app::name);
+
+  // A section gone from the file: the CA still answers for what is live.
+  const std::size_t now = now_epoch();
+  for (const auto &[purpose, was] : applied.cas) {
+    if (file.cas.contains(purpose))
+      continue;
+    std::string live;
+    for (const CaGen &g : live_cas(*dbh, "signing")) {
+      const auto cert = load_ca_cert(store_dir, g.slug);
+      if (g.purpose == purpose && cert &&
+          static_cast<std::size_t>(cert->not_after().time_since_epoch()) > now)
+        live += (live.empty() ? "" : ", ") + g.slug;
+    }
+    if (live.empty())
+      d.pending.push_back(std::format("[ca.{}]: removed", purpose));
+    else
+      d.mismatched.push_back(
+          std::format("[ca.{}]: not in {}.toml, but {} is not expired", purpose,
+                      app::name, live));
+  }
+  return d;
 }
 
 namespace {

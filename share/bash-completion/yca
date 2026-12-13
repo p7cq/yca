@@ -13,7 +13,7 @@
 _yca() {
     local cur=${COMP_WORDS[COMP_CWORD]}
     local prev=${COMP_WORDS[COMP_CWORD - 1]}
-    local commands="init create enroll sign revoke add renew refresh get list"
+    local commands="init create enroll sign revoke add renew refresh get list config"
     local reasons="unspecified keyCompromise cACompromise affiliationChanged
         superseded cessationOfOperation certificateHold removeFromCRL
         privilegeWithdrawn aACompromise"
@@ -119,6 +119,7 @@ _yca() {
         pos1="server client email ca crl config nonce"
         ;;
     list) opts="--expiring --expired --revoked --last --cn --tsv --limit" ;;
+    config) pos1="diff" ;;
     *) return ;;
     esac
 

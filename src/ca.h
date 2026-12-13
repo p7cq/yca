@@ -117,10 +117,24 @@ bool renew_signing_ca(const cfg::Config &config,
 // truth after init. Returns nullopt if not initialized.
 std::optional<cfg::Config> load_config(const std::filesystem::path &store_dir);
 
-// Compares yca.toml (`file`) against the effective DB config (`eff`, from
-// load_config), called before issuance: a changed field is warned and
-// ignored, except the ones the next ceremony of an issuing CA reads.
-void reconcile(const cfg::Config &file, const cfg::Config &eff);
+// yca.toml against the store, one line per finding.
+struct ConfigDiff {
+  // Issuance policy the store has not applied.
+  std::vector<std::string> pending;
+  // Fields no command can change, where the file contradicts the store.
+  std::vector<std::string> mismatched;
+  // Not differences to act on: what the next renew of a CA would change,
+  // and the sections no ceremony has created yet.
+  std::vector<std::string> next_gen;
+  std::vector<std::string> not_created;
+
+  bool differs() const { return !pending.empty() || !mismatched.empty(); }
+};
+
+// Compares `file` (yca.toml) with `applied` (load_config) and with the CA
+// certificates under `store_dir`.
+ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
+                       const std::filesystem::path &store_dir);
 
 // Issues an end-entity certificate of `profile`, signed by the CA that
 // lists that profile. The profile dictates the certificate's shape (EKU,

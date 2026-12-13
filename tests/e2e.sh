@@ -375,7 +375,8 @@ printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
   ok "create warns about an invalid file" || bad "create invalid file silent"
 ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" get config 2>&1 >/dev/null)" &&
   ok "get runs despite an invalid file" || bad "get blocked by an invalid file"
-[ -z "$ERR" ] && ok "get does not read the file" || bad "get read the file: $ERR"
+printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
+  ok "get warns about an invalid file" || bad "get invalid file silent: $ERR"
 "$BIN" --config "$WORK/nosuch.toml" --store "$PKI" list --cn root-ca \
   >/dev/null 2>&1 && ok "list runs without a config file" ||
   bad "list blocked by a missing file"
@@ -486,12 +487,14 @@ printf '%s' "$ERR" | grep -q "policies.email: not a profile this CA lists" &&
 # --- DB source of truth + reconcile on create ---
 w get config 2>/dev/null | grep -q 'repository_host = "pki.example.ca"' &&
   ok "get config reads DB" || bad "get config"
-# readonly drift on create -> warned and ignored (cert uses DB repository_host)
+# a file ahead of the store -> reported, not applied (cert uses DB repository_host)
 sed 's/pki.example.ca/pki.drift.ca/' "$CFG" >"$WORK/ro.toml"
-"$BIN" --config "$WORK/ro.toml" --store "$PKI" create server --cn ro.ca \
-  >/dev/null 2>&1
-grep -q "ignoring readonly" "$LOG" &&
-  ok "readonly drift warned (log)" || bad "readonly drift not warned"
+ERR="$("$BIN" --config "$WORK/ro.toml" --store "$PKI" create server --cn ro.ca \
+  2>&1 >/dev/null)"
+printf '%s' "$ERR" | grep -q "differs from the store; see 'yca config diff'" &&
+  ok "pending change reported on stderr" || bad "pending change silent: $ERR"
+grep -q "differs from the store" "$LOG" &&
+  ok "pending change reported in the log" || bad "pending change not logged"
 w get server --cn ro.ca 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
   grep -q "pki.example.ca/ca-e1.crt" &&
   ok "readonly drift ignored (DB value used)" || bad "readonly drift applied"
@@ -502,6 +505,33 @@ sed 's/ee_valid_days = 397/ee_valid_days = 90/' "$CFG" >"$WORK/tune.toml"
   >/dev/null 2>&1
 w get config 2>/dev/null | grep -q "ee_valid_days = 397" &&
   ok "ee_valid_days change ignored (locked)" || bad "ee_valid_days synced"
+
+# --- config diff: the file against the store ---
+OUT="$(w config diff 2>&1)" && [ -z "$OUT" ] &&
+  ok "config diff: silent and 0 when nothing differs" ||
+  bad "config diff after init: '$OUT'"
+OUT="$("$BIN" --config "$WORK/tune.toml" --store "$PKI" config diff 2>/dev/null)"
+[ $? -eq 5 ] && ok "config diff: 5 with a pending change" ||
+  bad "config diff exit status with a pending change"
+printf '%s' "$OUT" | grep -q '^  \[ca.tls\] ee_valid_days: 397 -> 90$' &&
+  ok "config diff lists the pending change" || bad "config diff listing: '$OUT'"
+sed 's/^valid_days = 8192/valid_days = 9000/' "$CFG" >"$WORK/rootfact.toml"
+OUT="$("$BIN" --config "$WORK/rootfact.toml" --store "$PKI" config diff 2>/dev/null)"
+[ $? -eq 5 ] &&
+  printf '%s' "$OUT" | grep -q '\[root\] valid_days: 9000 in yca.toml, 8192 in the root certificate' &&
+  ok "config diff: a [root] field must repeat the certificate" ||
+  bad "config diff on a [root] edit: '$OUT'"
+sed 's/^valid_days = 8112/valid_days = 4000/' "$CFG" >"$WORK/nextgen.toml"
+OUT="$("$BIN" --config "$WORK/nextgen.toml" --store "$PKI" config diff 2>/dev/null)" &&
+  printf '%s' "$OUT" | grep -q '\[ca.tls\] valid_days: 8112 -> 4000' &&
+  ok "config diff: next-generation parameters are listed, status 0" ||
+  bad "config diff on a next-generation edit: '$OUT'"
+"$BIN" --config "$WORK/bad.toml" --store "$PKI" config diff >/dev/null 2>&1
+[ $? -eq 1 ] && ok "config diff: 1 on an invalid file" ||
+  bad "config diff exit status on an invalid file"
+"$BIN" --config "$WORK/bad.toml" --store "$PKI" refresh crl >/dev/null 2>&1 &&
+  ok "refresh crl runs despite an invalid file" ||
+  bad "refresh crl blocked by an invalid file"
 
 # --- list (filter-based on cert_index) ---
 w create server --cn l1.ca >/dev/null 2>&1
@@ -968,9 +998,9 @@ G2_NA="$(epoch "$(openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -enddate | cut -d=
   ok "generation 2 has the lifetime the file names" || bad "generation 2 lifetime"
 g create server --cn gen.example.ca >/dev/null 2>&1 &&
   ok "issuance under the renewed CA" || bad "issuance under the renewed CA"
-grep -q "ignoring readonly" "$GLOG" &&
-  bad "a next-generation field reported as ignored" ||
-  ok "next-generation fields are not reported as ignored"
+grep -q "differs from the store" "$GLOG" &&
+  bad "a next-generation field reported as pending" ||
+  ok "next-generation fields are not reported as pending"
 sed 's/secp384r1/secp999r1/' "$GCFG" >"$WORK/gen-bad.toml"
 ERR="$("$BIN" --config "$WORK/gen-bad.toml" --store "$GEN" --log "$GLOG" \
   renew signing-ca --new-cn "CA E3" 2>&1 >/dev/null)" &&

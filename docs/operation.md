@@ -420,19 +420,45 @@ than waiting for the publish timer.
 
 ## Editing yca.toml after init
 
-After `init` the store is the source of truth and the file matters only to
-the commands that read it:
+After `init` every command reads the file, but only some depend on it:
 
-| Command                                               | `yca.toml`                                       |
-| ----------------------------------------------------- | -------------------------------------------------|
-| `init`, `add`, `renew`                                | read; any problem is fatal                       |
-| `create`, `sign`                                      | read; drift warnings only, logged as `(ignored)` |
-| `revoke`, `refresh`, `get`, `list`, `enroll`          | not read                                         |
+| Command                         | `yca.toml`                                                 |
+| ------------------------------- | ---------------------------------------------------------- |
+| `init`, `add`, `renew`, `config` | the input; any problem is fatal                            |
+| everything else                 | compared with the store; problems are warnings `(ignored)` |
 
 A broken or missing file does not stop the CRL timers, revocation, or
-ACME issuance, but it goes unnoticed there: a typo surfaces as a warning
-on the next `create` or `sign` (on stderr and in `yca.log`), or as an error
-on (an eventual) next `add`.
+ACME issuance: those run on the store. It shows as a warning on every
+command (on stderr and in `yca.log`).
+
+`yca config diff` lists what the file says and the store does not:
+
+```bash
+yca config diff
+pending, applied by 'yca config apply':
+  [ca.tls] ee_valid_days: 90 -> 398 (widens)
+fixed in the store, correct yca.toml:
+  [root] valid_days: 9000 in yca.toml, 8192 in the root certificate
+next generation, used by 'yca renew signing-ca':
+  [ca.tls] curve: secp384r1 -> secp256r1
+not created, run 'yca add signing-ca':
+  [ca.mail]
+```
+
+| Section | Meaning | Exit status |
+|---|---|---|
+| pending | issuance policy the store has not applied | 5 |
+| fixed in the store | a `[root]` field, an issuing CA's `cn`, or a removed `[ca.<purpose>]` whose certificates are not expired: the file can only repeat the store | 5 |
+| next generation | what the next `renew signing-ca` would change against the active generation | 0 |
+| not created | a declared `[ca.<purpose>]` waiting for `add signing-ca` | 0 |
+
+No output and status 0 mean the file and the store agree. While a status-5
+difference exists, every other command says so and carries on with what
+the store holds:
+
+```
+config: /etc/yca/yca.toml differs from the store; see 'yca config diff'
+```
 
 To silence the warnings, recreate it from store (or from a backup):
 

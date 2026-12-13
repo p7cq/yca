@@ -112,6 +112,7 @@ CASES=(
   'yca get --|--encoding'
   'yca get |nonce'
   'yca list --|--expiring'
+  'yca config |diff'
   'yca-acme --|--http01-port'
   'yca-acme |eab'
   'yca-acme ari --|--window'

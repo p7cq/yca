@@ -1521,51 +1521,89 @@ TEST_CASE("ca: init + issuance + revocation rules") {
                            std::chrono::days(91)));
 }
 
-TEST_CASE("ca::reconcile warns and ignores every changed field (locked)") {
+TEST_CASE("ca::config_diff: nothing differs right after init") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
-
-  cfg::Config file = t.config;
-  // One field from a global section, one from the CA's own: both locked.
-  file.pki.org_name = "Other";
-  file.cas.at("tls").ee_valid_days = 45;
-  file.cas.at("tls").policies["server"] = {"1.2.3.4"};
-  ca::reconcile(file, *eff);
-  CHECK(eff->pki.org_name == "Example");
-  CHECK(eff->cas.at("tls").ee_valid_days == 90);
-  CHECK(eff->cas.at("tls").policies == t.config.cas.at("tls").policies);
-
-  // Nothing was persisted either: the DB snapshot is untouched.
-  auto reloaded = ca::load_config(t.dir);
-  REQUIRE(reloaded.has_value());
-  CHECK(reloaded->pki.org_name == "Example");
-  CHECK(reloaded->cas.at("tls").ee_valid_days == 90);
+  const auto d = ca::config_diff(t.config, *eff, t.dir);
+  CHECK(d.pending.empty());
+  CHECK(d.mismatched.empty());
+  CHECK(d.next_gen.empty());
+  CHECK(d.not_created.empty());
+  CHECK_FALSE(d.differs());
 }
 
-TEST_CASE("ca::reconcile: a CA is locked as its own section") {
+TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
+  using V = std::vector<std::string>;
 
-  // The store locked exactly the CA the ceremony created.
-  CHECK(eff->cas.size() == 1);
-  CHECK(eff->cas.contains("tls"));
-  CHECK(eff->cas.at("tls").profiles ==
-        std::vector<std::string>{"server", "client"});
-
-  // A purpose declared but never created, and one created but no longer
-  // declared: both are reported, neither changes the effective config.
-  cfg::Config file = t.config;
-  cfg::SigningCa added = file.cas.at("tls");
-  added.purpose = "email";
-  file.cas.erase("tls");
-  file.cas.emplace("email", std::move(added));
-  ca::reconcile(file, *eff);
-  CHECK(eff->cas.size() == 1);
-  CHECK(eff->cas.contains("tls"));
+  SUBCASE("issuance policy is pending, and nothing was applied") {
+    cfg::Config file = t.config;
+    file.pki.org_name = "Other";
+    file.cas.at("tls").ee_valid_days = 45;
+    file.cas.at("tls").simple_dn = true;
+    const auto d = ca::config_diff(file, *eff, t.dir);
+    CHECK(d.pending == V{"[pki] org_name: Example -> Other",
+                         "[ca.tls] ee_valid_days: 90 -> 45",
+                         "[ca.tls] simple_dn: false -> true"});
+    CHECK(d.differs());
+    CHECK(ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 90);
+  }
+  SUBCASE("a longer lifetime is marked") {
+    cfg::Config file = t.config;
+    file.cas.at("tls").ee_valid_days = 120;
+    CHECK(ca::config_diff(file, *eff, t.dir).pending ==
+          V{"[ca.tls] ee_valid_days: 90 -> 120 (widens)"});
+  }
+  SUBCASE("fields no ceremony reads must repeat the facts") {
+    cfg::Config file = t.config;
+    file.root.cn = "Other Root";
+    file.root.valid_days = 1;
+    file.cas.at("tls").cn = "Other CA";
+    const auto d = ca::config_diff(file, *eff, t.dir);
+    CHECK(d.mismatched ==
+          V{"[root] cn: Other Root in yca.toml, UT Root E1 in the root "
+            "certificate",
+            "[root] valid_days: 1 in yca.toml, 3650 in the root certificate",
+            "[ca.tls] cn: Other CA in yca.toml, UT CA E1 in generation 1"});
+    CHECK(d.differs());
+  }
+  SUBCASE("the CN is compared with generation 1, not the active one") {
+    REQUIRE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", "UT CA E2"));
+    CHECK_FALSE(ca::config_diff(t.config, *eff, t.dir).differs());
+  }
+  SUBCASE("the next generation's parameters are information only") {
+    cfg::Config file = t.config;
+    auto &tls = file.cas.at("tls");
+    tls.curve = "secp384r1";
+    tls.valid_days = 1000;
+    tls.slug_prefix = "ut-next-e";
+    tls.permitted_dns = {"ut.ca"};
+    const auto d = ca::config_diff(file, *eff, t.dir);
+    CHECK(d.next_gen == V{"[ca.tls] curve: secp256r1 -> secp384r1",
+                          "[ca.tls] valid_days: 3000 -> 1000",
+                          "[ca.tls] slug_prefix: ut-ca-e -> ut-next-e",
+                          "[ca.tls] permitted_dns: none -> ut.ca"});
+    CHECK_FALSE(d.differs());
+    // Once that generation exists, the file describes it.
+    REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));
+    CHECK(ca::config_diff(file, *eff, t.dir).next_gen.empty());
+  }
+  SUBCASE("sections: declared but not created, and removed while live") {
+    cfg::Config file = t.config;
+    cfg::SigningCa added = file.cas.at("tls");
+    added.purpose = "mail";
+    file.cas.erase("tls");
+    file.cas.emplace("mail", std::move(added));
+    const auto d = ca::config_diff(file, *eff, t.dir);
+    CHECK(d.not_created == V{"[ca.mail]"});
+    CHECK(d.mismatched ==
+          V{"[ca.tls]: not in yca.toml, but ut-ca-e1 is not expired"});
+  }
 }
 
 TEST_CASE("a leaf may not outlive its issuer") {
