@@ -457,7 +457,6 @@ std::optional<Botan::CRL_Code> parse_reason(const std::string &s) {
 //
 // Not via X509_Cert_Options, see detail::subject_dn.
 Botan::Extensions ca_extensions(const std::vector<uint8_t> &pub_key,
-                                const std::string &digest,
                                 std::optional<std::size_t> path_limit,
                                 const Botan::X509_Certificate *issuer) {
   Botan::Extensions ext;
@@ -467,8 +466,8 @@ Botan::Extensions ca_extensions(const std::vector<uint8_t> &pub_key,
   ext.add_new(std::make_unique<Botan::Cert_Extension::Key_Usage>(
                   Botan::Key_Constraints::ca_constraints()),
               true);
-  auto skid =
-      std::make_unique<Botan::Cert_Extension::Subject_Key_ID>(pub_key, digest);
+  auto skid = std::make_unique<Botan::Cert_Extension::Subject_Key_ID>(
+      pub_key, app::skid_hash);
   ext.add_new(std::make_unique<Botan::Cert_Extension::Authority_Key_ID>(
       issuer ? issuer->subject_key_id() : skid->get_key_id()));
   ext.add_new(std::move(skid));
@@ -558,12 +557,13 @@ Botan::Key_Constraints ee_constraints(const profile::Def &prof) {
 //
 // One function because the two lists must not drift: they are the same
 // certificate shape, differing only in where the public key came from.
-Botan::Extensions
-ee_extensions(const cfg::Config &config, const cfg::SigningCa &ca,
-              const profile::Def &prof, const Botan::X509_Certificate &issuer,
-              const std::string &issuer_slug,
-              const std::vector<uint8_t> &pub_key, const std::string &digest,
-              const Botan::AlternativeName &san) {
+Botan::Extensions ee_extensions(const cfg::Config &config,
+                                const cfg::SigningCa &ca,
+                                const profile::Def &prof,
+                                const Botan::X509_Certificate &issuer,
+                                const std::string &issuer_slug,
+                                const std::vector<uint8_t> &pub_key,
+                                const Botan::AlternativeName &san) {
   Botan::Extensions ext;
   ext.add_new(std::make_unique<Botan::Cert_Extension::Basic_Constraints>(false),
               true);
@@ -574,8 +574,8 @@ ee_extensions(const cfg::Config &config, const cfg::SigningCa &ca,
       std::vector<Botan::OID>{Botan::OID(std::string(prof.eku))}));
   ext.add_new(std::make_unique<Botan::Cert_Extension::Authority_Key_ID>(
       issuer.subject_key_id()));
-  ext.add_new(
-      std::make_unique<Botan::Cert_Extension::Subject_Key_ID>(pub_key, digest));
+  ext.add_new(std::make_unique<Botan::Cert_Extension::Subject_Key_ID>(
+      pub_key, app::skid_hash));
   ext.add_new(
       std::make_unique<Botan::Cert_Extension::Subject_Alternative_Name>(san));
   add_ee_pointer_extensions(ext, config, ca, prof, issuer_slug);
@@ -1114,9 +1114,8 @@ Botan::Extensions signing_ca_extensions(const cfg::Config &config,
                                         const cfg::SigningCa &ca,
                                         const Botan::X509_Certificate &root,
                                         const std::string &root_slug,
-                                        const std::vector<uint8_t> &pub_key,
-                                        const std::string &digest) {
-  auto ext = ca_extensions(pub_key, digest, std::size_t{0}, &root);
+                                        const std::vector<uint8_t> &pub_key) {
+  auto ext = ca_extensions(pub_key, std::size_t{0}, &root);
   // The union of what its profiles need, plus each profile's companion EKU
   // (profile.h), and nothing else: verifiers that intersect the EKU sets
   // along a chain refuse a leaf this CA had no business signing, and they
@@ -1200,8 +1199,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
       *root_signer, rng, root_signer->algorithm_identifier(), root_pub,
       Botan::X509_Time(now),
       Botan::X509_Time(now + std::chrono::days(config.root.valid_days)),
-      root_dn, root_dn,
-      ca_extensions(root_pub, config.root.digest, std::nullopt, nullptr));
+      root_dn, root_dn, ca_extensions(root_pub, std::nullopt, nullptr));
 
   // One generation-1 certificate per declared issuing CA, all signed in
   // this single root ceremony.
@@ -1220,8 +1218,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
         Botan::X509_Time(now),
         Botan::X509_Time(now + std::chrono::days(ca.valid_days)),
         root_cert.subject_dn(), subject_dn(config.pki, ca.cn, /*simple=*/false),
-        signing_ca_extensions(config, ca, root_cert, config.root.slug, pub,
-                              config.root.digest));
+        signing_ca_extensions(config, ca, root_cert, config.root.slug, pub));
     minted.push_back({&ca, std::move(key), std::move(cert)});
   }
 
@@ -1365,8 +1362,7 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
       Botan::X509_Time(tp + std::chrono::days(ca_cfg.valid_days)),
       root_cert->subject_dn(),
       subject_dn(config.pki, next.cn, /*simple=*/false),
-      signing_ca_extensions(config, ca_cfg, *root_cert, root.slug, pub,
-                            config.root.digest));
+      signing_ca_extensions(config, ca_cfg, *root_cert, root.slug, pub));
 
   // Artifacts before the database: an interrupted ceremony that leaves
   // files behind is recoverable (the next run replaces them), while an
@@ -1967,8 +1963,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
       issuer.signature_op(), rng, issuer.algorithm_identifier(), pub,
       Botan::X509_Time(tp), Botan::X509_Time(tp + validity),
       sign_cert->subject_dn(), subject_dn(config.pki, cn, ca_cfg->simple_dn),
-      ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug, pub,
-                    ca_cfg->ee_digest, an));
+      ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug, pub, an));
 
   if (!release_ee(ee_cert, *sign_cert, *root_cert))
     return false;
@@ -2361,7 +2356,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
       Botan::X509_Time(tp + validity), sign_cert->subject_dn(),
       subject_dn(config.pki, cn, ca_cfg->simple_dn),
       ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug,
-                    req->raw_public_key(), ca_cfg->ee_digest, an));
+                    req->raw_public_key(), an));
 
   if (!release_ee(ee_cert, *sign_cert, *root_cert))
     return false;

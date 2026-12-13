@@ -1492,6 +1492,36 @@ TEST_CASE("cert_index records the key identifiers a chain walk follows") {
   CHECK(id("server", 0) != id("signing", 0));
 }
 
+TEST_CASE("subjectKeyIdentifier is one fixed hash, whatever signs") {
+  TempPki t;
+  // A P-384 chain signing with SHA-384: nothing here would yield SHA-256
+  // unless the identifier ignores the signature digest.
+  t.config.root.curve = "secp384r1";
+  t.config.root.digest = "SHA-384";
+  auto &tls = t.config.cas.at("tls");
+  tls.curve = tls.ee_curve = "secp384r1";
+  tls.digest = tls.ee_digest = "SHA-384";
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "skid.ut.ca", {}));
+
+  const Botan::X509_Certificate root(
+      (t.dir / "ca" / "ut-root-e1.pem").string());
+  const Botan::X509_Certificate sign((t.dir / "ca" / "ut-ca-e1.pem").string());
+  const Botan::X509_Certificate leaf(
+      (t.dir / "ee" / "skid.ut.ca.crt").string());
+  for (const auto *c : {&root, &sign, &leaf}) {
+    auto id = Botan::HashFunction::create_or_throw(app::skid_hash)
+                  ->process<std::vector<uint8_t>>(c->subject_public_key_info());
+    id.resize(24); // Botan keeps 192 bits
+    CHECK(c->subject_key_id() == id);
+  }
+  CHECK(app::skid_hash == "SHA-256");
+  CHECK(sign.authority_key_id() == root.subject_key_id());
+  CHECK(leaf.authority_key_id() == sign.subject_key_id());
+}
+
 TEST_CASE("renewal window: a near-expiry active cert may be superseded") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));
