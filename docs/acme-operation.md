@@ -453,7 +453,8 @@ yca-acme eab new --allow 'pki.example.ca'
   (`*.example.ca` - any depth below the suffix, not the bare suffix).
   Empty = any name. Orders outside the policy fail with
   `rejectedIdentifier`, and so does a finalize the CA itself refuses
-  (renewal window, name constraints of the issuing CA). The policy is the operator's: it is fixed at
+  (renewal window; name constraints, policy OIDs or extended key usages
+  of the issuing CA certificate). The policy is the operator's: it is fixed at
   `eab new`, and no ACME request can widen it. That includes single-label
   names such as `localhost`, which an empty policy admits too. HTTP-01
   validates them against whatever the PKI host resolves them to: the PKI
@@ -591,7 +592,7 @@ clients need no configuration**: the server publishes `renewalInfo`
 33% remaining, closed at 10%). For clients without ARI support, the
 defaults do not know the policy - acme.sh renews at 60 days of age and
 certbot 30 days before expiry, both **too early** for long-lived certs
-and refused with `serverInternal` at finalize. Align them:
+and refused with `rejectedIdentifier` at finalize. Align them:
 
 The effective leaf lifetime is the daemon's `--valid` when set, else the
 CA's EE `valid_days`:

@@ -236,7 +236,8 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 						"a successor may only be issued once it is within the CA's renewal window")
 			case ycaExitConstraints:
 				refused = problem(http.StatusForbidden, "rejectedIdentifier",
-					"the CA may not issue for this identifier (name constraints)")
+					"the issuing CA certificate does not cover this request "+
+						"(name constraints, policy or extended key usage)")
 			case ycaExitBadCSR:
 				refused = problem(http.StatusBadRequest, "badCSR", badCSRDetail(err))
 			}

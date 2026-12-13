@@ -411,7 +411,8 @@ func TestFinalizeNameConstraintsBlocked(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden || problemType(v) != "rejectedIdentifier" {
 		t.Fatalf("constraint-blocked issuance: %d %v", resp.StatusCode, v)
 	}
-	if d, _ := v["detail"].(string); !strings.Contains(d, "name constraints") {
+	if d, _ := v["detail"].(string); !strings.Contains(d,
+		"(name constraints, policy or extended key usage)") {
 		t.Fatalf("constraint-blocked detail: %v", v)
 	}
 	_, o := e.post(orderPath, nil, e.kid, "")
