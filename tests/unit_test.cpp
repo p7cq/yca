@@ -910,6 +910,73 @@ TEST_CASE("an existing generation's key is found from the facts") {
   }
 }
 
+TEST_CASE(
+    "renew mints what the file describes; the predecessor keeps its own") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "old.ut.ca", {}));
+
+  // yca.toml as edited since init.
+  cfg::Config file = t.config;
+  auto &tls = file.cas.at("tls");
+  tls.curve = "secp384r1";
+  tls.valid_days = 1000;
+  tls.slug_prefix = "ut-next-e";
+  tls.permitted_dns = {"ut.ca"};
+  REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));
+
+  const auto ca_dir = t.dir / "ca";
+  const Botan::X509_Certificate gen2((ca_dir / "ut-next-e2.pem").string());
+  CHECK(gen2.subject_public_key()->key_length() == 384);
+  CHECK(gen2.not_after().time_since_epoch() -
+            gen2.not_before().time_since_epoch() ==
+        1000ULL * 24 * 60 * 60);
+  CHECK_FALSE(gen2.name_constraints().permitted().empty());
+
+  auto sig = [](const Botan::X509_Object &o) {
+    return o.signature_algorithm().oid().human_name_or_empty();
+  };
+  // The new generation issues, with its own key.
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "new.ut.ca", {}));
+  CHECK(sig(Botan::X509_Certificate(
+            (t.dir / "ee" / "new.ut.ca.crt").string())) == "ECDSA/SHA-384");
+  // The retiring one still answers for what it issued, with its P-256 key.
+  REQUIRE(ca::revoke(*eff, t.dir, kPass, "server", "old.ut.ca", "superseded"));
+  REQUIRE(ca::refresh_crl(*eff, t.dir, kPass));
+  const Botan::X509_CRL old_crl((ca_dir / "ut-ca-e1.crl").string());
+  CHECK(old_crl.get_revoked().size() == 1);
+  CHECK(sig(old_crl) == "ECDSA/SHA-256");
+  CHECK(sig(Botan::X509_CRL((ca_dir / "ut-next-e2.crl").string())) ==
+        "ECDSA/SHA-384");
+}
+
+TEST_CASE("a ceremony refuses a slug another generation already carries") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  // The file moved tls to another prefix and hands its old one to a new CA:
+  // valid as a file, but ut-ca-e1 is generation 1 of tls.
+  cfg::Config file = t.config;
+  cfg::SigningCa mail = file.cas.at("tls");
+  file.cas.at("tls").slug_prefix = "ut-moved-e";
+  mail.purpose = "mail";
+  mail.cn = "UT Mail E1";
+  mail.profiles = {"email"};
+  mail.policies.clear();
+  file.cas.emplace(mail.purpose, mail);
+  CHECK_FALSE(ca::add_signing_ca(file, t.dir, kPass, "mail"));
+  // Only the slug stood in the way.
+  auto &fixed = file.cas.at("mail");
+  fixed.slug_prefix = "ut-mail-e";
+  fixed.slug = "ut-mail-e1";
+  CHECK(ca::add_signing_ca(file, t.dir, kPass, "mail"));
+  // tls generation 1 is untouched.
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "still.ut.ca", {}));
+}
+
 TEST_CASE("ca: every indexed row carries the purpose of its CA") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));

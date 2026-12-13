@@ -4,6 +4,7 @@
 #include "ca.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -1384,6 +1385,27 @@ bool cn_is_taken(store::Database &db, const CaGen &root,
   return false;
 }
 
+// The file's own slug checks see only the prefixes it declares today; a
+// prefix edited since an earlier ceremony can land on a recorded slug, and
+// with it on that generation's artifacts and token key.
+bool slug_is_taken(store::Database &db, const CaGen &next) {
+  auto q = db.stmt("SELECT 1 FROM ca_cert_index WHERE slug=?1");
+  q->bind(1, next.slug);
+  if (!q->step())
+    return false;
+  log::error("slug '{}' already names a CA generation; change slug_prefix in "
+             "[ca.{}]",
+             next.slug, next.purpose);
+  return true;
+}
+
+bool store_holds(store::Database &db, const std::string &purpose) {
+  auto q = db.stmt(
+      std::format("SELECT 1 FROM {} WHERE purpose=?1", app::purpose_table));
+  q->bind(1, purpose);
+  return q->step();
+}
+
 } // namespace
 
 bool is_initialized(const fs::path &store_dir) {
@@ -1500,10 +1522,7 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
-  auto held = dbh->stmt(
-      std::format("SELECT 1 FROM {} WHERE purpose=?1", app::purpose_table));
-  held->bind(1, purpose);
-  if (held->step()) {
+  if (store_holds(*dbh, purpose)) {
     log::error("the store already holds CA '{}'; use '{} renew signing-ca "
                "--purpose {}' to rotate it",
                purpose, app::name, purpose);
@@ -1513,7 +1532,7 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   const CaGen root = active_ca(*dbh, "root");
   const CaGen next = first_gen(purpose, *ca_cfg);
   if (!ceremony_secrets_ok(root, next, secrets, "the new CA") ||
-      cn_is_taken(*dbh, root, next.cn))
+      cn_is_taken(*dbh, root, next.cn) || slug_is_taken(*dbh, next))
     return false;
 
   auto minted = mint_ca_generation(config, store_dir, secrets, *ca_cfg, root,
@@ -1546,11 +1565,10 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
     log::error("not initialized; run '{} init'", app::name);
     return false;
   }
+  // The file describes the generation about to be created.
   const cfg::SigningCa *ca_cfg = config.ca(purpose);
   if (!ca_cfg) {
-    log::error("no CA named '{}'; run '{} get config' for the purposes this "
-               "store holds",
-               purpose, app::name);
+    log::error("no [ca.{}] section in {}.toml", purpose, app::name);
     return false;
   }
   if (new_cn.empty()) {
@@ -1561,6 +1579,12 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
+  if (!store_holds(*dbh, purpose)) {
+    log::error("no CA named '{}'; run '{} get config' for the purposes this "
+               "store holds",
+               purpose, app::name);
+    return false;
+  }
 
   const CaGen root = active_ca(*dbh, "root");
   const CaGen incumbent = active_ca(*dbh, purpose);
@@ -1571,7 +1595,7 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
                    ca_cfg->key_backend,
                    ca_cfg->token_label};
   if (!ceremony_secrets_ok(root, next, secrets, "the new generation") ||
-      cn_is_taken(*dbh, root, new_cn))
+      cn_is_taken(*dbh, root, new_cn) || slug_is_taken(*dbh, next))
     return false;
 
   const fs::path pem = store_dir / "ca" / (next.slug + ".pem");
@@ -1673,10 +1697,17 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
 }
 
 void reconcile(const cfg::Config &file, const cfg::Config &eff) {
+  // A ceremony reads these from the file, so a change is not ignored: it
+  // is the next generation's.
+  static constexpr std::array<std::string_view, 8> next_gen = {
+      "curve",       "valid_days",  "slug_prefix",   "slug",
+      "key_backend", "token_label", "permitted_dns", "permitted_email"};
   auto compare = [](const std::string &section, const KeyValues &fk,
                     const KeyValues &ek) {
     for (std::size_t i = 0; i < fk.size(); ++i)
-      if (fk[i].second != ek[i].second)
+      if (fk[i].second != ek[i].second &&
+          (!section.starts_with("ca.") ||
+           std::ranges::find(next_gen, fk[i].first) == next_gen.end()))
         log::warn("ignoring readonly params changed in {}.toml ([{}] {}), "
                   "check against 'get config'",
                   app::name, section, fk[i].first);

@@ -251,9 +251,9 @@ int main(int argc, char **argv) {
   }
 
   try {
-    // Any problem with the file is fatal where the file is materialized
-    // (init and add).
-    const bool materializes = *init || *add;
+    // Any problem with the file is fatal where the file is the input: the
+    // ceremonies.
+    const bool materializes = *init || *add || *renew;
     std::optional<cfg::Config> config;
     if (materializes || *create || *sign) {
       auto loaded = cfg::load(config_path);
@@ -379,7 +379,9 @@ int main(int argc, char **argv) {
         }
         n_purpose = eff->cas.begin()->first;
       }
-      return ca::renew_signing_ca(*eff, store_dir, secrets, n_purpose, n_new_cn)
+      ca::reconcile(*config, *eff);
+      return ca::renew_signing_ca(*config, store_dir, secrets, n_purpose,
+                                  n_new_cn)
                  ? 0
                  : 1;
     }

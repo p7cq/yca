@@ -133,7 +133,10 @@ Each section is snapshotted into the store when it is materialized (at
 `yca init`, or at `add signing-ca` for a `[ca.<purpose>]` declared
 later), and the snapshot becomes the definitive reference: its fields are
 locked, later edits to `yca.toml` are warned and ignored, and changing
-them means re-initializing.
+them means re-initializing. The exception is what `renew signing-ca`
+reads from the file for the next generation of an issuing CA: `curve`,
+`valid_days`, `slug_prefix`, `key_backend`, `token_label`,
+`permitted_dns` and `permitted_email`.
 
 ### Default configuration
 

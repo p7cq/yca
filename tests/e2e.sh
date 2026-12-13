@@ -947,6 +947,37 @@ r create server --cn post.rot.ca >/dev/null 2>&1 &&
   ok "issuance unaffected by the CA revocation" || bad "issuance broken"
 CA_STORE_PASSPHRASE="$CA_STORE_PASSPHRASE_SAVED"
 
+# --- renew reads the next generation's parameters from the file ---
+GEN="$WORK/pki_gen"
+GLOG="$WORK/gen.log"
+GCFG="$WORK/gen.toml"
+g() { "$BIN" --config "$GCFG" --store "$GEN" --log "$GLOG" "$@"; }
+cp "$CFG" "$GCFG"
+g init >/dev/null 2>&1 && ok "generation suite: init" || bad "generation suite: init"
+# The issuing CA's curve is the second `curve` line; its lifetime is unique.
+awk '/^curve = /{n++; if (n == 2) {print "curve = \"secp256r1\""; next}} 1' \
+  "$CFG" | sed 's/^valid_days = 8112/valid_days = 4000/' >"$GCFG"
+g renew signing-ca --new-cn "CA E2" >/dev/null 2>&1 &&
+  ok "renew with an edited file" || bad "renew with an edited file"
+openssl x509 -in "$GEN/ca/ca-e1.pem" -noout -text | grep -q "secp384r1" &&
+  openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -text | grep -q "prime256v1" &&
+  ok "generation 2 has the curve the file names" || bad "generation 2 curve"
+G2_NB="$(epoch "$(openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -startdate | cut -d= -f2)")"
+G2_NA="$(epoch "$(openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -enddate | cut -d= -f2)")"
+[ "$((G2_NA - G2_NB))" -eq "$((4000 * 86400))" ] &&
+  ok "generation 2 has the lifetime the file names" || bad "generation 2 lifetime"
+g create server --cn gen.example.ca >/dev/null 2>&1 &&
+  ok "issuance under the renewed CA" || bad "issuance under the renewed CA"
+grep -q "ignoring readonly" "$GLOG" &&
+  bad "a next-generation field reported as ignored" ||
+  ok "next-generation fields are not reported as ignored"
+sed 's/secp384r1/secp999r1/' "$GCFG" >"$WORK/gen-bad.toml"
+ERR="$("$BIN" --config "$WORK/gen-bad.toml" --store "$GEN" --log "$GLOG" \
+  renew signing-ca --new-cn "CA E3" 2>&1 >/dev/null)" &&
+  bad "renew ran on an invalid file" || ok "renew refuses an invalid file"
+[ ! -f "$GEN/ca/ca-e3.pem" ] &&
+  ok "no generation minted from an invalid file" || bad "generation 3 exists"
+
 # =========================================================================
 # Several issuing CAs: one per purpose, each with its own profiles.
 # =========================================================================

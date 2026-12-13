@@ -159,23 +159,26 @@ not hold: generation 1, signed by the active root, so this is a root key
 ceremony. The section is locked into the store as it is created, which is
 what lets a CA join an initialized store without re\-initializing it.
 Refused when the file declares no such section, or when the store already
-holds that purpose (rotate it with \fBrenew\fR instead). This is the one
-command that reads \fByca.toml\fR rather than the store's snapshot, since
-the section it creates is by definition not in the snapshot yet. Prints
-the new CN on standard output.
+holds that purpose (rotate it with \fBrenew\fR instead), or when its slug
+already names a generation. Like \fBrenew\fR it reads \fByca.toml\fR
+rather than the store's snapshot, since the section it creates is by
+definition not in the snapshot yet. Prints the new CN on standard output.
 .TP
 \fBrenew\fR \fIsigning\-ca\fR [\fB\-\-purpose\fR \fIp\fR] \fB\-\-new\-cn\fR \fIcn\fR
-Create the next generation of one issuing CA: a fresh key and that CA's
-configured profile under the new display name \fIcn\fR, signed by
-the active root, so this brings the root key online like a root CRL
-refresh. The slug is derived (the CA's \fBslug_prefix\fR plus the
+Create the next generation of one issuing CA: a fresh key and the
+certificate \fB[ca.\fIp\fB]\fR describes in \fByca.toml\fR as it stands
+(curve, lifetime, slug prefix, key backend and token, name constraints),
+under the new display name \fIcn\fR, signed by the active root, so this
+brings the root key online like a root CRL refresh. The file must be
+valid. The slug is derived (the CA's \fBslug_prefix\fR plus the
 generation) and with \fBpkcs11\fR the keypair is generated on the token
 under that label. The successor becomes the issuer of every new certificate; the
 incumbent turns retiring and keeps publishing its own CRL until the last
 certificate it signed has expired, so old chains keep validating. Every
 other purpose is untouched. \fB\-\-purpose\fR is required once several
-issuing CAs exist; with one it is inferred. Refused when \fIcn\fR already
-names a generation, or when the new CA would outlive the root. Prints the
+issuing CAs exist; with one it is inferred. Refused when \fIcn\fR or the
+derived slug already names a generation, or when the new CA would outlive
+the root. Prints the
 new CN on standard output.
 .TP
 \fBrefresh\fR \fIcrl\fR [\fBroot\fR|\fBsigning\fR|\fBall\fR]

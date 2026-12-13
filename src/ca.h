@@ -101,8 +101,9 @@ bool add_signing_ca(const cfg::Config &config,
                     const Secrets &secrets, const std::string &purpose);
 
 // Creates the next generation of the issuing CA named by `purpose`: a fresh
-// key and that CA's configured profile under a new display name `new_cn`,
-// signed by the active root (the ceremony that brings the root key online).
+// key and the certificate `config` (the file, not the store) describes for
+// that CA, under a new display name `new_cn`, signed by the active root
+// (the ceremony that brings the root key online).
 // The successor becomes the active issuer for that purpose alone; the
 // incumbent turns `retiring` and keeps publishing its CRL until the last
 // certificate it signed expires. Other purposes are untouched. Prints the
@@ -117,8 +118,8 @@ bool renew_signing_ca(const cfg::Config &config,
 std::optional<cfg::Config> load_config(const std::filesystem::path &store_dir);
 
 // Compares yca.toml (`file`) against the effective DB config (`eff`, from
-// load_config), called before issuance: the config is fully locked, so any
-// changed field is warned and ignored (re-init to change anything).
+// load_config), called before issuance: a changed field is warned and
+// ignored, except the ones the next ceremony of an issuing CA reads.
 void reconcile(const cfg::Config &file, const cfg::Config &eff);
 
 // Issues an end-entity certificate of `profile`, signed by the CA that

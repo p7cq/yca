@@ -277,6 +277,37 @@ w2 renew signing-ca --new-cn "SR CA E2" >/dev/null 2>&1 &&
 ) &&
   ok "revoke ca with only the root token" ||
   bad "revoke ca touched the signing token"
+
+# A rotation may move the CA to another token: the file names where the next
+# generation's key goes, each existing generation keeps its own.
+softhsm2-util --init-token --free --label yca-next \
+  --pin "$PIN" --so-pin 87654321 >/dev/null
+CFG2N="$WORK/split-next.toml"
+sed 's/token_label = "yca-hsm"/token_label = "yca-next"/' "$CFG2" >"$CFG2N"
+w2n() { "$BIN" --config "$CFG2N" --store "$SPKI" "$@"; }
+w2 create server --cn gen2.split.ca >/dev/null 2>&1 &&
+  ok "leaf under generation 2" || bad "leaf under generation 2"
+w2n renew signing-ca --new-cn "SR CA E3" >/dev/null 2>&1 &&
+  ok "renew onto another token" || bad "renew onto another token"
+if command -v pkcs11-tool >/dev/null 2>&1; then
+  pkcs11-tool --module "$MODULE" --token-label yca-next --login --pin "$PIN" \
+    --list-objects --type privkey 2>/dev/null | grep -q "sr-ca-e3" &&
+    ok "generation 3 key on the new token" || bad "generation 3 key misplaced"
+  pkcs11-tool --module "$MODULE" --token-label yca-hsm --login --pin "$PIN" \
+    --list-objects --type privkey 2>/dev/null | grep -q "sr-ca-e3" &&
+    bad "generation 3 key on the old token" ||
+    ok "old token holds no generation 3 key"
+fi
+w2n create server --cn gen3.split.ca >/dev/null 2>&1 &&
+  openssl verify -CAfile "$SPKI/ca/sr-root-e1.pem" \
+    -untrusted "$SPKI/ca/sr-ca-e3.pem" "$SPKI/ee/gen3.split.ca.crt" \
+    >/dev/null 2>&1 &&
+  ok "issuance with the key on the new token" || bad "issuance after the move"
+w2n revoke server --cn gen2.split.ca >/dev/null 2>&1 &&
+  ok "generation 2 still signs its CRL from the old token" ||
+  bad "revoke under the moved CA"
+w2n refresh crl signing >/dev/null 2>&1 &&
+  ok "signing CRL refresh across both tokens" || bad "refresh across tokens"
 unset CA_HSM_ROOT_PIN
 
 # =========================================================================

@@ -425,9 +425,9 @@ the commands that read it:
 
 | Command                                               | `yca.toml`                                       |
 | ----------------------------------------------------- | -------------------------------------------------|
-| `init`, `add`                                         | read; any problem is fatal                       |
+| `init`, `add`, `renew`                                | read; any problem is fatal                       |
 | `create`, `sign`                                      | read; drift warnings only, logged as `(ignored)` |
-| `revoke`, `renew`, `refresh`, `get`, `list`, `enroll` | not read                                         |
+| `revoke`, `refresh`, `get`, `list`, `enroll`          | not read                                         |
 
 A broken or missing file does not stop the CRL timers, revocation, or
 ACME issuance, but it goes unnoticed there: a typo surfaces as a warning
@@ -501,7 +501,7 @@ own scenario in CA rotation.
 |---|---|---|
 | aging out | calendar | issuance stops `ee_valid_days` before the issuing CA's `notAfter`; renew well before that |
 | key compromise | hours | renew, re-issue, then revoke the old generation |
-| policy migration | calendar | new curve; behaves like an aging-out renewal |
+| policy migration | calendar | new curve, token or name constraints: edit `[ca.<purpose>]` first; behaves like an aging-out renewal |
 
 The aging-out horizon is visible without any new tooling:
 
@@ -524,6 +524,12 @@ Do not wait for that: at that point issuance is about to start refusing.
   yours to pick, and it must differ from every existing generation's.
 - With a `pkcs11` backend on that CA, **room on its token** for one more
   keypair (the new generation gets its own, labeled with its slug).
+- **`yca.toml` as the new generation should be**: the renewal builds the
+  certificate from the file's `[pki]` and `[ca.<purpose>]`, not from what
+  generation 1 was created with. `curve`, `valid_days`, `slug_prefix`,
+  `key_backend`, `token_label`, `permitted_dns` and `permitted_email` may
+  all differ from the previous generation, which keeps its own key, token
+  and CRL. A slug that an existing generation already carries is refused.
 
 ### Planned rotation, step by step
 
