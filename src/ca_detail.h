@@ -60,6 +60,9 @@ struct CaGen {
   int gen = 1;
   std::string cn;
   std::string slug;
+  // Where this generation's key lives; a CA may move between generations.
+  std::string key_backend = "internal";
+  std::string token_label;
 };
 
 // ca_cert_index: the CA generations and their state, the answer to "who

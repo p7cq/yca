@@ -35,7 +35,7 @@ public:
   // its public point filled in from the paired public object (a PKCS#11 EC
   // private object carries no public point). Returns nullptr if neither
   // object exists; throws if only half the pair is present or the key is not
-  // on `curve` (the curve declared in config).
+  // on `curve` (for an existing CA, the curve of its certificate).
   std::shared_ptr<Botan::PKCS11::PKCS11_ECDSA_PrivateKey>
   find_keypair(const std::string &label, const std::string &curve);
 

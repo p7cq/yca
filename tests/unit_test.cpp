@@ -881,6 +881,35 @@ TEST_CASE("a store of another schema version is refused, not initialized") {
   CHECK(ca::is_initialized(t.dir));
 }
 
+TEST_CASE("an existing generation's key is found from the facts") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "f1.ut.ca", {}));
+
+  // The config now describes another generation altogether: a different
+  // curve, and keys on a token that does not exist.
+  eff->root.curve = "secp521r1";
+  eff->root.key_backend = "pkcs11";
+  eff->root.token_label = "nowhere";
+  auto &tls = eff->cas.at("tls");
+  tls.curve = "secp521r1";
+  tls.key_backend = "pkcs11";
+  tls.token_label = "nowhere";
+
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "f2.ut.ca", {}));
+  CHECK(ca::revoke(*eff, t.dir, kPass, "server", "f1.ut.ca", "superseded"));
+  CHECK(ca::refresh_crl(*eff, t.dir, kPass));
+
+  auto h = ca::detail::open_store(t.dir / "ca-store.db");
+  for (const char *purpose : {"root", "tls"}) {
+    const auto g = ca::detail::active_ca(*h, purpose);
+    CHECK(g.key_backend == "internal");
+    CHECK(g.token_label.empty());
+  }
+}
+
 TEST_CASE("ca: every indexed row carries the purpose of its CA") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));

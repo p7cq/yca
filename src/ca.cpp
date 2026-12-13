@@ -155,42 +155,49 @@ std::string kind_of(const std::string &purpose) {
   return purpose == "root" ? "root" : "signing";
 }
 
+// The columns every generation lookup selects, and the row they make.
+constexpr const char *kGenColumns =
+    "SELECT purpose,gen,cn,slug,key_backend,token_label FROM ca_cert_index ";
+
+CaGen gen_row(store::Statement &q) {
+  return {q.get_str(0), static_cast<int>(q.get_size_t(1)),
+          q.get_str(2), q.get_str(3),
+          q.get_str(4), q.get_str(5)};
+}
+
 std::optional<CaGen> gen_by_cn(store::Database &db, const std::string &kind,
                                const std::string &cn) {
-  auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
-                   "WHERE kind=?1 AND cn=?2 LIMIT 1");
+  auto q =
+      db.stmt(std::string(kGenColumns) + "WHERE kind=?1 AND cn=?2 LIMIT 1");
   q->bind(1, kind);
   q->bind(2, cn);
   if (!q->step())
     return std::nullopt;
-  return CaGen{q->get_str(0), static_cast<int>(q->get_size_t(1)), q->get_str(2),
-               q->get_str(3)};
+  return gen_row(*q);
 }
 
 std::vector<CaGen> live_cas(store::Database &db, const std::string &kind) {
   std::vector<CaGen> out;
   // Ordered by purpose then generation: a scope covering several issuing
   // CAs walks each one's lineage oldest first.
-  auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
+  auto q = db.stmt(std::string(kGenColumns) +
                    "WHERE kind=?1 AND status IN "
                    "('active','retiring') ORDER BY purpose, gen");
   q->bind(1, kind);
   while (q->step())
-    out.push_back({q->get_str(0), static_cast<int>(q->get_size_t(1)),
-                   q->get_str(2), q->get_str(3)});
+    out.push_back(gen_row(*q));
   return out;
 }
 
 CaGen active_ca(store::Database &db, const std::string &purpose) {
-  auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
-                   "WHERE purpose=?1 AND status='active' "
-                   "ORDER BY gen DESC LIMIT 1");
+  auto q =
+      db.stmt(std::string(kGenColumns) + "WHERE purpose=?1 AND status='active' "
+                                         "ORDER BY gen DESC LIMIT 1");
   q->bind(1, purpose);
   if (!q->step())
     throw std::runtime_error(std::format(
         "the store records no active generation for CA '{}'", purpose));
-  return CaGen{q->get_str(0), static_cast<int>(q->get_size_t(1)), q->get_str(2),
-               q->get_str(3)};
+  return gen_row(*q);
 }
 
 void index_cert(store::Database &db, const Botan::X509_Certificate &c,
@@ -867,33 +874,35 @@ void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
   ins->spin();
 }
 
-// Which CA a key operation is about: the parameters that stay constant
-// across that CA's generations (see the layout matrix in config.cpp). The
-// per-generation identity is CaGen, whose slug is both the artifact base
-// name and the on-token key label, so it stays a separate argument - one
-// spec spans every generation of its CA. The root is a spec like any
-// other; `root` selects which secret and which token label it uses.
+// Where one generation's key lives and which secret opens it (see the
+// layout matrix in config.cpp). The root is a spec like any other; `root`
+// selects which secret it uses.
 struct CaSpec {
   std::string purpose; // "root" or the issuing CA's purpose
-  std::string curve;
   std::string key_backend, token_label;
   bool root = false;
 };
 
-CaSpec root_spec(const cfg::Config &c) {
-  return {"root", c.root.curve, c.root.key_backend, c.root.token_label, true};
+CaSpec spec_of(const CaGen &g) {
+  return {g.purpose, g.key_backend, g.token_label, g.purpose == "root"};
 }
 
-// A declared issuing CA's spec. Total by construction: the caller has
-// already resolved which CA it means (by purpose, or by the profile being
-// issued) and owns the error message when there is none.
-CaSpec spec_of(const cfg::SigningCa &ca) {
-  return {ca.purpose, ca.curve, ca.key_backend, ca.token_label, false};
+// Generation 1 of a CA, as the config declares it.
+CaGen first_gen(const std::string &purpose, const cfg::CaFields &ca) {
+  return {purpose, 1, ca.cn, ca.slug, ca.key_backend, ca.token_label};
+}
+
+// The curve of a CA certificate's key, by Botan's name.
+std::string curve_of(const Botan::X509_Certificate &cert) {
+  const auto key = cert.subject_public_key();
+  const auto *ec = dynamic_cast<const Botan::EC_PublicKey *>(key.get());
+  if (!ec)
+    throw std::runtime_error("CA certificate key is not on an EC curve");
+  return ec->domain().get_curve_oid().human_name_or_empty();
 }
 
 // Records `g` as the active generation of its CA, with where its key lives.
-void record_generation(store::Database &db, const CaGen &g,
-                       const CaSpec &spec) {
+void record_generation(store::Database &db, const CaGen &g) {
   auto ins = db.stmt("INSERT INTO ca_cert_index "
                      "(kind,purpose,gen,cn,slug,status,key_backend,"
                      "token_label) VALUES (?1,?2,?3,?4,?5,'active',?6,?7)");
@@ -902,8 +911,8 @@ void record_generation(store::Database &db, const CaGen &g,
   ins->bind(3, static_cast<std::size_t>(g.gen));
   ins->bind(4, g.cn);
   ins->bind(5, g.slug);
-  ins->bind(6, spec.key_backend);
-  ins->bind(7, spec.token_label);
+  ins->bind(6, g.key_backend);
+  ins->bind(7, g.token_label);
   ins->spin();
 }
 
@@ -970,15 +979,6 @@ const cfg::SigningCa *issuer_for(const cfg::Config &config,
   const cfg::SigningCa *ca = config.ca_for_profile(profile);
   if (!ca)
     log::error("no configured CA issues the '{}' profile", profile);
-  return ca;
-}
-
-// The configuration of the CA a stored generation belongs to.
-const cfg::SigningCa *config_of(const cfg::Config &config, const CaGen &gen) {
-  const cfg::SigningCa *ca = config.ca(gen.purpose);
-  if (!ca)
-    log::error("the store holds CA '{}' but no [ca.{}] section describes it",
-               gen.cn, gen.purpose);
   return ca;
 }
 
@@ -1050,7 +1050,7 @@ ca_key(const cfg::Config &config, const ca::Secrets &secrets,
        const std::string &slug, TokenSessions &tokens) {
   if (ca.key_backend == "pkcs11") {
     auto key = open_token(config, secrets, tokens, ca, /*read_write=*/false)
-                   .find_keypair(slug, ca.curve);
+                   .find_keypair(slug, curve_of(cert));
     if (!key)
       throw std::runtime_error(
           std::format("CA key '{}' not found on the token", slug));
@@ -1064,13 +1064,13 @@ ca_key(const cfg::Config &config, const ca::Secrets &secrets,
 std::shared_ptr<const Botan::Private_Key>
 make_ca_key(const cfg::Config &config, const ca::Secrets &secrets,
             TokenSessions &tokens, const CaSpec &spec, const std::string &slug,
-            Botan::RandomNumberGenerator &rng) {
+            const std::string &curve, Botan::RandomNumberGenerator &rng) {
   if (spec.key_backend == "pkcs11")
     return token_ca_key(
         open_token(config, secrets, tokens, spec, /*read_write=*/true), slug,
-        spec.curve);
+        curve);
   return std::make_shared<Botan::ECDSA_PrivateKey>(
-      rng, Botan::EC_Group::from_name(spec.curve));
+      rng, Botan::EC_Group::from_name(curve));
 }
 
 // The certificate profile of an issuing CA: pathlen 0, the EKUs it may
@@ -1148,10 +1148,11 @@ bool create(const cfg::Config &config, const fs::path &db_path,
             const ca::Secrets &secrets) {
   Botan::AutoSeeded_RNG rng;
 
-  const CaSpec root_ca = root_spec(config);
+  const CaGen root = first_gen("root", config.root);
+  const CaSpec root_ca = spec_of(root);
   TokenSessions tokens;
-  auto root_key =
-      make_ca_key(config, secrets, tokens, root_ca, config.root.slug, rng);
+  auto root_key = make_ca_key(config, secrets, tokens, root_ca, root.slug,
+                              config.root.curve, rng);
 
   // The anchor, self-signed. Not via X509::create_self_signed_cert (see
   // detail::subject_dn): assembled here, issuer DN equal to the subject.
@@ -1177,7 +1178,9 @@ bool create(const cfg::Config &config, const fs::path &db_path,
   Botan::X509_CA issuer(root_cert, *root_key, signature_digest(*root_key), rng);
   std::vector<Minted> minted;
   for (const auto &[purpose, ca] : config.cas) {
-    auto key = make_ca_key(config, secrets, tokens, spec_of(ca), ca.slug, rng);
+    auto key =
+        make_ca_key(config, secrets, tokens, spec_of(first_gen(purpose, ca)),
+                    ca.slug, ca.curve, rng);
     const std::vector<uint8_t> pub = Botan::X509::BER_encode(*key);
     auto cert = Botan::X509_CA::make_cert(
         issuer.signature_op(), rng, issuer.algorithm_identifier(), pub,
@@ -1217,12 +1220,10 @@ bool create(const cfg::Config &config, const fs::path &db_path,
     lock_purpose(*db, ca);
 
   index_cert(*db, root_cert, "root", "root");
-  record_generation(*db, {"root", 1, config.root.cn, config.root.slug},
-                    root_ca);
+  record_generation(*db, root);
   for (const Minted &m : minted) {
     index_cert(*db, m.cert, "signing", m.cfg->purpose);
-    record_generation(*db, {m.cfg->purpose, 1, m.cfg->cn, m.cfg->slug},
-                      spec_of(*m.cfg));
+    record_generation(*db, first_gen(m.cfg->purpose, *m.cfg));
   }
 
   const fs::path ca_dir = db_path.parent_path() / "ca";
@@ -1248,10 +1249,10 @@ bool create(const cfg::Config &config, const fs::path &db_path,
 }
 
 // Both root ceremonies need the root key and the new CA's own secret.
-bool ceremony_secrets_ok(const cfg::Config &config, const Secrets &secrets,
-                         const cfg::SigningCa &ca_cfg, const char *what) {
-  const CaSpec root_ca = root_spec(config);
-  const CaSpec sign_ca = spec_of(ca_cfg);
+bool ceremony_secrets_ok(const CaGen &root, const CaGen &next,
+                         const Secrets &secrets, const char *what) {
+  const CaSpec root_ca = spec_of(root);
+  const CaSpec sign_ca = spec_of(next);
   if (ca_secret(root_ca, secrets).empty()) {
     log::error("{} not set (the root key signs {})", secret_env(root_ca), what);
     return false;
@@ -1280,8 +1281,8 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
                    const CaGen &root, const CaGen &next,
                    Botan::Certificate_Store_In_SQL &store,
                    Botan::RandomNumberGenerator &rng) {
-  const CaSpec root_ca = root_spec(config);
-  const CaSpec sign_ca = spec_of(ca_cfg);
+  const CaSpec root_ca = spec_of(root);
+  const CaSpec sign_ca = spec_of(next);
   const fs::path ca_dir = store_dir / "ca";
 
   auto root_cert = load_ca_cert(store_dir, root.slug);
@@ -1304,10 +1305,11 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
     if (root_ca.key_backend == "pkcs11")
       root_key = token_ca_key(
           open_token(config, secrets, tokens, root_ca, /*read_write=*/true),
-          root.slug, root_ca.curve);
+          root.slug, curve_of(*root_cert));
     else
       root_key = store.find_key(*root_cert);
-    new_key = make_ca_key(config, secrets, tokens, sign_ca, next.slug, rng);
+    new_key = make_ca_key(config, secrets, tokens, sign_ca, next.slug,
+                          ca_cfg.curve, rng);
   } catch (const std::exception &e) {
     log::error("cannot load the CA keys (wrong {}?): {}",
                secret_word_both(root_ca, sign_ca), e.what());
@@ -1434,9 +1436,9 @@ bool init(const cfg::Config &config, const fs::path &store_dir,
 
   // The CA secrets are settled before anything touches the filesystem: a
   // failed precondition must not leave a store_dir (or a log file) behind.
-  std::vector<CaSpec> specs{root_spec(config)};
+  std::vector<CaSpec> specs{spec_of(first_gen("root", config.root))};
   for (const auto &[purpose, ca] : config.cas)
-    specs.push_back(spec_of(ca));
+    specs.push_back(spec_of(first_gen(purpose, ca)));
   Secrets eff = secrets;
   for (const CaSpec &ca : specs) // a token PIN cannot be invented
     if (ca.key_backend == "pkcs11" && ca_secret(ca, eff).empty()) {
@@ -1494,9 +1496,6 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
                app::name);
     return false;
   }
-  if (!ceremony_secrets_ok(config, secrets, *ca_cfg, "the new CA"))
-    return false;
-
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
@@ -1512,8 +1511,9 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   }
 
   const CaGen root = active_ca(*dbh, "root");
-  const CaGen next{purpose, 1, ca_cfg->cn, ca_cfg->slug};
-  if (cn_is_taken(*dbh, root, next.cn))
+  const CaGen next = first_gen(purpose, *ca_cfg);
+  if (!ceremony_secrets_ok(root, next, secrets, "the new CA") ||
+      cn_is_taken(*dbh, root, next.cn))
     return false;
 
   auto minted = mint_ca_generation(config, store_dir, secrets, *ca_cfg, root,
@@ -1529,7 +1529,7 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   // The section is locked as it is created, which is the whole point: the
   // rest of the config stays frozen and this one joins it.
   lock_purpose(*dbh, *ca_cfg);
-  record_generation(*dbh, next, spec_of(*ca_cfg));
+  record_generation(*dbh, next);
   commit_write(*dbh);
 
   log::info("added issuing CA '{}' ({}) as {}, issuing {}", next.cn, purpose,
@@ -1553,8 +1553,6 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
                purpose, app::name);
     return false;
   }
-  if (!ceremony_secrets_ok(config, secrets, *ca_cfg, "the new generation"))
-    return false;
   if (new_cn.empty()) {
     log::error("--new-cn is required (the new generation's common name)");
     return false;
@@ -1566,9 +1564,14 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
 
   const CaGen root = active_ca(*dbh, "root");
   const CaGen incumbent = active_ca(*dbh, purpose);
-  const CaGen next{purpose, incumbent.gen + 1, new_cn,
-                   ca_cfg->slug_prefix + std::to_string(incumbent.gen + 1)};
-  if (cn_is_taken(*dbh, root, new_cn))
+  const CaGen next{purpose,
+                   incumbent.gen + 1,
+                   new_cn,
+                   ca_cfg->slug_prefix + std::to_string(incumbent.gen + 1),
+                   ca_cfg->key_backend,
+                   ca_cfg->token_label};
+  if (!ceremony_secrets_ok(root, next, secrets, "the new generation") ||
+      cn_is_taken(*dbh, root, new_cn))
     return false;
 
   const fs::path pem = store_dir / "ca" / (next.slug + ".pem");
@@ -1593,7 +1596,7 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
                           "WHERE purpose=?1 AND status='active'");
   retire->bind(1, next.purpose);
   retire->spin();
-  record_generation(*dbh, next, spec_of(*ca_cfg));
+  record_generation(*dbh, next);
   commit_write(*dbh);
 
   log::info("renewed the signing CA: generation {} '{}' ({}) is now active; "
@@ -1818,18 +1821,18 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
     log::error("not initialized; run '{} init'", app::name);
     return false;
   }
-  const CaSpec sign_ca = spec_of(*ca_cfg);
-  if (ca_secret(sign_ca, secrets).empty()) {
-    log::error("{} not set (required to sign with the CA)",
-               secret_env(sign_ca));
-    return false;
-  }
 
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
   const CaGen sign = active_ca(*dbh, ca_cfg->purpose);
+  const CaSpec sign_ca = spec_of(sign);
+  if (ca_secret(sign_ca, secrets).empty()) {
+    log::error("{} not set (required to sign with the CA)",
+               secret_env(sign_ca));
+    return false;
+  }
   auto sign_cert = load_ca_cert(store_dir, sign.slug);
   if (!sign_cert) {
     log::error("signing CA cert not found under {}",
@@ -2170,18 +2173,18 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     log::error("not initialized; run '{} init'", app::name);
     return false;
   }
-  const CaSpec sign_ca = spec_of(*ca_cfg);
-  if (ca_secret(sign_ca, secrets).empty()) {
-    log::error("{} not set (required to sign with the CA)",
-               secret_env(sign_ca));
-    return false;
-  }
 
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
   const CaGen sign = active_ca(*dbh, ca_cfg->purpose);
+  const CaSpec sign_ca = spec_of(sign);
+  if (ca_secret(sign_ca, secrets).empty()) {
+    log::error("{} not set (required to sign with the CA)",
+               secret_env(sign_ca));
+    return false;
+  }
   auto sign_cert = load_ca_cert(store_dir, sign.slug);
   if (!sign_cert) {
     log::error("signing CA cert not found under {}",
@@ -2339,11 +2342,8 @@ bool revoke(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   const CaGen sign = *issuing;
-  // So it is that CA's key and secret.
-  const cfg::SigningCa *ca_cfg = config_of(config, sign);
-  if (!ca_cfg)
-    return false;
-  const CaSpec sign_ca = spec_of(*ca_cfg);
+  // So it is that generation's key and secret.
+  const CaSpec sign_ca = spec_of(sign);
   if (ca_secret(sign_ca, secrets).empty()) {
     log::error("{} not set (required to sign the CRL)", secret_env(sign_ca));
     return false;
@@ -2438,11 +2438,6 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
     log::error("not initialized; run '{} init'", app::name);
     return false;
   }
-  const CaSpec root_ca = root_spec(config);
-  if (ca_secret(root_ca, secrets).empty()) {
-    log::error("{} not set (the root key signs its CRL)", secret_env(root_ca));
-    return false;
-  }
   if (selector.empty()) {
     log::error("revoke ca needs --cn (an issuing CA generation's name, or "
                "<purpose>-ca for that CA's active generation)");
@@ -2454,6 +2449,11 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
   const CaGen root = active_ca(*dbh, "root");
+  const CaSpec root_ca = spec_of(root);
+  if (ca_secret(root_ca, secrets).empty()) {
+    log::error("{} not set (the root key signs its CRL)", secret_env(root_ca));
+    return false;
+  }
 
   if (selector == "root-ca" || selector == root.cn) {
     log::error("the root cannot be revoked; remove it from the trust stores "
@@ -2570,16 +2570,6 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
 
   const bool do_root = scope != CrlScope::Signing;
   const bool do_sign = scope != CrlScope::Root;
-  std::vector<CaSpec> specs{root_spec(config)};
-  for (const auto &[purpose, ca] : config.cas)
-    specs.push_back(spec_of(ca));
-  // Each scope needs only its own CAs' secrets; that is the point of the
-  // separate cadences (a signing run works with the root token in the safe).
-  for (const CaSpec &ca : specs)
-    if ((ca.root ? do_root : do_sign) && ca_secret(ca, secrets).empty()) {
-      log::error("{} not set (required to sign the CRL)", secret_env(ca));
-      return false;
-    }
 
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
@@ -2601,12 +2591,13 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
   // carries the purpose that says which CA's key signs it.
   auto collect = [&](const std::string &kind, int horizon) {
     for (const CaGen &g : live_cas(*dbh, kind)) {
-      CaSpec spec = root_spec(config);
-      if (kind != "root") {
-        const cfg::SigningCa *ca_cfg = config_of(config, g);
-        if (!ca_cfg)
-          return false;
-        spec = spec_of(*ca_cfg);
+      // Each scope needs only its own generations' secrets; that is the
+      // point of the separate cadences (a signing run works with the root
+      // token in the safe).
+      const CaSpec spec = spec_of(g);
+      if (ca_secret(spec, secrets).empty()) {
+        log::error("{} not set (required to sign the CRL)", secret_env(spec));
+        return false;
       }
       auto cert = load_ca_cert(store_dir, g.slug);
       const fs::path crl_path = ca_dir / (g.slug + ".crl");
@@ -2644,7 +2635,7 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
       j.key = ca_key(config, secrets, store, j.cert, j.spec, j.ca.slug, tokens);
   } catch (const std::exception &e) {
     log::error("cannot load CA key (wrong {}?): {}",
-               secret_word_both(specs.front(), specs.back()), e.what());
+               secret_word_both(jobs.front().spec, jobs.back().spec), e.what());
     return false;
   }
   for (const Job &j : jobs)
