@@ -258,7 +258,7 @@ yca-acme [flags]
 --id          enrolled identity used for signing (default acme)
 --valid       validity requested per issuance, passed to `yca sign --valid`
               (e.g. 90d). The CA validates it: [5m, ee_valid_days], the
-              locked policy being the ceiling. Empty (default): the CA
+              applied policy being the ceiling. Empty (default): the CA
               issues at its ee_valid_days policy. This is the lever for
               short ACME certificates without touching the CA config -
               set it in the systemd unit and restart the daemon.

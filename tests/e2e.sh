@@ -525,6 +525,66 @@ OUT="$("$BIN" --config "$WORK/nextgen.toml" --store "$PKI" config diff 2>/dev/nu
   ok "refresh crl runs despite an invalid file" ||
   bad "refresh crl blocked by an invalid file"
 
+# --- config apply: the pending policy becomes the applied one ---
+OUT="$("$BIN" --config "$WORK/tune.toml" --store "$PKI" config apply 2>/dev/null)" &&
+  [ "$OUT" = "[ca.tls] ee_valid_days: 397 -> 90" ] &&
+  ok "config apply prints what it applied" || bad "config apply: '$OUT'"
+"$BIN" --config "$WORK/tune.toml" --store "$PKI" config diff >/dev/null 2>&1 &&
+  ok "config diff: 0 after config apply" || bad "still pending after apply"
+"$BIN" --config "$WORK/tune.toml" --store "$PKI" create server \
+  --cn applied.example.ca >/dev/null 2>&1
+AP_NB="$(epoch "$(openssl x509 -in "$PKI/ee/applied.example.ca.crt" -noout -startdate | cut -d= -f2)")"
+AP_NA="$(epoch "$(openssl x509 -in "$PKI/ee/applied.example.ca.crt" -noout -enddate | cut -d= -f2)")"
+[ "$((AP_NA - AP_NB))" -eq "$((90 * 86400))" ] &&
+  ok "issuance runs on the applied lifetime" || bad "applied lifetime not used"
+# A field fixed in the store stops the whole apply, pending policy included.
+sed 's/^valid_days = 8192/valid_days = 9000/' "$CFG" >"$WORK/rootfact.toml"
+ERR="$("$BIN" --config "$WORK/rootfact.toml" --store "$PKI" config apply 2>&1 >/dev/null)" &&
+  bad "config apply accepted a contradicted [root] field" ||
+  ok "config apply refuses a contradicted [root] field"
+printf '%s' "$ERR" | grep -q "nothing applied" &&
+  "$BIN" --config "$WORK/tune.toml" --store "$PKI" config diff >/dev/null 2>&1 &&
+  ok "a refused apply leaves the store as it was" || bad "refused apply: '$ERR'"
+# Back to the suite's own file, the longer lifetime marked in the history.
+OUT="$(w config apply 2>/dev/null)" &&
+  [ "$OUT" = "[ca.tls] ee_valid_days: 90 -> 397 (widens)" ] &&
+  ok "config apply restores the suite's policy" || bad "apply back: '$OUT'"
+if command -v sqlite3 >/dev/null 2>&1; then
+  [ "$(sqlite3 "$PKI/ca-store.db" \
+    "SELECT section||' '||key||' '||old||' '||new FROM config_history ORDER BY rowid" |
+    tr '\n' ';')" = "ca.tls ee_valid_days 397 90;ca.tls ee_valid_days 90 397 (widens);" ] &&
+    ok "config_history records each applied change" || bad "config_history rows"
+else
+  echo "  skip: config_history (sqlite3 CLI not installed)"
+fi
+
+# A profile given to a CA after its ceremony: blocked until a generation
+# carries its EKU and policy, then applied and issued.
+ECFG="$WORK/eku.toml"
+EKU="$WORK/pki_eku"
+sed 's/profiles = \["server", "client"\]/profiles = ["server"]/; s/, client = \[[^]]*\]//' \
+  "$CFG" >"$ECFG"
+e1() { "$BIN" --config "$ECFG" --store "$EKU" "$@"; }
+e2() { "$BIN" --config "$CFG" --store "$EKU" "$@"; }
+e1 init >/dev/null 2>&1 && ok "profile suite: init with server only" ||
+  bad "profile suite: init"
+OUT="$(e2 config diff 2>/dev/null)"
+printf '%s' "$OUT" | grep -q 'carries no extended key usage for the client profile' &&
+  printf '%s' "$OUT" | grep -q 'does not assert the client policy 1.3.6.1.4.1.32473.1.2' &&
+  ok "config diff names what the CA certificate cannot back" ||
+  bad "blocked profile not reported: '$OUT'"
+e2 config apply >/dev/null 2>&1 &&
+  bad "config apply accepted a profile without its EKU" ||
+  ok "config apply refuses a profile without its EKU"
+e2 create client --cn eku.example.ca --san dns:eku.example.ca >/dev/null 2>&1 &&
+  bad "client issued before the profile was applied" ||
+  ok "no client issuance before the profile is applied"
+e2 renew signing-ca --new-cn "CA E2" >/dev/null 2>&1 &&
+  e2 config apply >/dev/null 2>&1 &&
+  ok "after a renewal the profile applies" || bad "profile not applied after renew"
+e2 create client --cn eku.example.ca --san dns:eku.example.ca >/dev/null 2>&1 &&
+  ok "client issued under the new generation" || bad "client issuance after apply"
+
 # --- list (filter-based on cert_index) ---
 w create server --cn l1.ca >/dev/null 2>&1
 w create server --cn l2.ca >/dev/null 2>&1

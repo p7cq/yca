@@ -113,6 +113,7 @@ CASES=(
   'yca get |nonce'
   'yca list --|--expiring'
   'yca config |diff'
+  'yca config |apply'
   'yca-acme --|--http01-port'
   'yca-acme |eab'
   'yca-acme ari --|--window'

@@ -534,6 +534,35 @@ const char *name_type(Botan::GeneralName::NameType t) {
 
 namespace detail {
 
+std::vector<std::string> not_covered(const Botan::X509_Certificate &sign_cert,
+                                     const cfg::SigningCa &ca,
+                                     const profile::Def &prof) {
+  std::vector<std::string> out;
+  // Botan's path validation does not process certificate policies, so the
+  // subset rule is checked here: a leaf may assert only what its CA does.
+  if (auto it = ca.policies.find(std::string(prof.name));
+      it != ca.policies.end()) {
+    const auto &ca_oids = sign_cert.certificate_policy_oids();
+    std::string missing;
+    for (const auto &oid : it->second)
+      if (std::ranges::find(ca_oids, Botan::OID(oid)) == ca_oids.end())
+        missing += (missing.empty() ? "" : ", ") + oid;
+    if (!missing.empty())
+      out.push_back(
+          std::format("does not assert the {} policy {}", prof.name, missing));
+  }
+  // Nor does it intersect the EKUs along the chain, which is what stricter
+  // verifiers do: the leaf's must be among the CA's.
+  const auto &ca_ekus = sign_cert.extended_key_usage();
+  if (!ca_ekus.empty() &&
+      std::ranges::find(ca_ekus, Botan::OID(std::string(prof.eku))) ==
+          ca_ekus.end())
+    out.push_back(std::format("carries no extended key usage for the {} "
+                              "profile ({})",
+                              prof.name, prof.eku));
+  return out;
+}
+
 bool precheck_ee(const Botan::X509_Certificate &sign_cert,
                  const Botan::AlternativeName &an, const cfg::SigningCa &ca,
                  const profile::Def &prof) {
@@ -579,32 +608,9 @@ bool precheck_ee(const Botan::X509_Certificate &sign_cert,
     }
   }
 
-  // Botan's path validation does not process certificate policies, so the
-  // subset rule is checked here: a leaf may assert only what its CA does.
-  if (auto it = ca.policies.find(std::string(prof.name));
-      it != ca.policies.end()) {
-    const auto &ca_oids = sign_cert.certificate_policy_oids();
-    std::string missing;
-    for (const auto &oid : it->second)
-      if (std::ranges::find(ca_oids, Botan::OID(oid)) == ca_oids.end())
-        missing += (missing.empty() ? "" : ", ") + oid;
-    if (!missing.empty()) {
-      log::error("refused: the signing CA certificate does not assert the "
-                 "{} policy {}",
-                 prof.name, missing);
-      ok = false;
-    }
-  }
-
-  // Nor does it intersect the EKUs along the chain, which is what stricter
-  // verifiers do: the leaf's must be among the CA's.
-  const auto &ca_ekus = sign_cert.extended_key_usage();
-  if (!ca_ekus.empty() &&
-      std::ranges::find(ca_ekus, Botan::OID(std::string(prof.eku))) ==
-          ca_ekus.end()) {
-    log::error("refused: the signing CA certificate carries no extended key "
-               "usage for the {} profile ({}); it takes a new generation",
-               prof.name, prof.eku);
+  for (const auto &lack : not_covered(sign_cert, ca, prof)) {
+    log::error("refused: the signing CA certificate {}; renew the CA first",
+               lack);
     ok = false;
   }
   return ok;
@@ -916,6 +922,9 @@ void create_schema(store::Database &db) {
                   "slug TEXT NOT NULL, status TEXT NOT NULL, "
                   "key_backend TEXT NOT NULL, token_label TEXT NOT NULL, "
                   "PRIMARY KEY (kind, purpose, gen))");
+  db.create_table("CREATE TABLE config_history ("
+                  "ts INTEGER NOT NULL, section TEXT NOT NULL, "
+                  "key TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL)");
   db.create_table("CREATE TABLE enrollment ("
                   "id TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'ee', "
                   "created INTEGER NOT NULL, nonce TEXT, "
@@ -1672,23 +1681,31 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
   ConfigDiff d;
   auto dbh = open_store(store_path(store_dir));
   auto differs = [](std::vector<std::string> &out, const std::string &where,
-                    const std::string &from, const std::string &to,
-                    std::string_view note = "") {
+                    const std::string &from, const std::string &to) {
     if (from != to)
-      out.push_back(std::format("{}: {} -> {}{}", where, from, to, note));
+      out.push_back(std::format("{}: {} -> {}", where, from, to));
+  };
+  auto pend = [&](const std::string &section, const std::string &key,
+                  const std::string &from, std::string to,
+                  std::string_view note = "") {
+    if (from == to)
+      return;
+    to += note;
+    d.pending.push_back(
+        std::format("[{}] {}: {} -> {}", section, key, from, to));
+    d.changes.push_back({section, key, from, to});
   };
   auto num = [](int v) { return std::to_string(v); };
   auto flag = [](bool v) { return std::string(v ? "true" : "false"); };
 
   // Issuance policy: what the store applies against what the file asks.
-  differs(d.pending, "[pki] org_name", applied.pki.org_name, file.pki.org_name);
-  differs(d.pending, "[pki] country_code", applied.pki.country_code,
-          file.pki.country_code);
-  differs(d.pending, "[pki] repository_host", applied.pki.repository_host,
-          file.pki.repository_host);
-  differs(d.pending, "[pkcs11] module",
-          applied.pkcs11.module.empty() ? "none" : applied.pkcs11.module,
-          file.pkcs11.module.empty() ? "none" : file.pkcs11.module);
+  pend("pki", "org_name", applied.pki.org_name, file.pki.org_name);
+  pend("pki", "country_code", applied.pki.country_code, file.pki.country_code);
+  pend("pki", "repository_host", applied.pki.repository_host,
+       file.pki.repository_host);
+  pend("pkcs11", "module",
+       applied.pkcs11.module.empty() ? "none" : applied.pkcs11.module,
+       file.pkcs11.module.empty() ? "none" : file.pkcs11.module);
 
   // The root has no ceremony after init: the file can only repeat it.
   const CaGen root = active_ca(*dbh, "root");
@@ -1721,17 +1738,15 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
       continue;
     }
     const cfg::SigningCa &was = it->second;
-    differs(d.pending, sec + "profiles", listed(was.profiles),
-            listed(ca.profiles));
-    differs(d.pending, sec + "policies",
-            was.policies.empty() ? "none" : join_policies(was.policies),
-            ca.policies.empty() ? "none" : join_policies(ca.policies));
-    differs(d.pending, sec + "ee_curve", was.ee_curve, ca.ee_curve);
-    differs(d.pending, sec + "ee_valid_days", num(was.ee_valid_days),
-            num(ca.ee_valid_days),
-            ca.ee_valid_days > was.ee_valid_days ? " (widens)" : "");
-    differs(d.pending, sec + "simple_dn", flag(was.simple_dn),
-            flag(ca.simple_dn));
+    const std::string name = "ca." + purpose;
+    pend(name, "profiles", listed(was.profiles), listed(ca.profiles));
+    pend(name, "policies",
+         was.policies.empty() ? "none" : join_policies(was.policies),
+         ca.policies.empty() ? "none" : join_policies(ca.policies));
+    pend(name, "ee_curve", was.ee_curve, ca.ee_curve);
+    pend(name, "ee_valid_days", num(was.ee_valid_days), num(ca.ee_valid_days),
+         ca.ee_valid_days > was.ee_valid_days ? " (widens)" : "");
+    pend(name, "simple_dn", flag(was.simple_dn), flag(ca.simple_dn));
 
     // The CN names generation 1 only; later ones are named by renew.
     auto first = dbh->stmt("SELECT cn FROM ca_cert_index WHERE "
@@ -1747,6 +1762,11 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
     const auto cert = load_ca_cert(store_dir, g.slug);
     if (!cert)
       continue;
+    // Policy the active certificate cannot back waits for a generation.
+    for (const auto &profile : ca.profiles)
+      if (const profile::Def *def = profile::find(profile))
+        for (const auto &lack : not_covered(*cert, ca, *def))
+          d.blocked.push_back(sec + "the active CA certificate " + lack);
     using T = Botan::GeneralName::NameType;
     differs(d.next_gen, sec + "curve", curve_of(*cert), ca.curve);
     differs(d.next_gen, sec + "valid_days", num(lifetime_days(*cert)),
@@ -1775,14 +1795,61 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
           static_cast<std::size_t>(cert->not_after().time_since_epoch()) > now)
         live += (live.empty() ? "" : ", ") + g.slug;
     }
-    if (live.empty())
+    if (live.empty()) {
       d.pending.push_back(std::format("[ca.{}]: removed", purpose));
-    else
+      d.changes.push_back({"ca." + purpose, "", "present", "removed"});
+    } else
       d.mismatched.push_back(
           std::format("[ca.{}]: not in {}.toml, but {} is not expired", purpose,
                       app::name, live));
   }
   return d;
+}
+
+bool config_apply(const cfg::Config &file, const fs::path &store_dir,
+                  ConfigDiff &d) {
+  auto dbh = open_store(store_path(store_dir));
+  begin_write(*dbh);
+  const auto applied = load_config(store_dir);
+  if (!applied)
+    return false;
+  d = config_diff(file, *applied, store_dir);
+  if (!d.mismatched.empty() || !d.blocked.empty())
+    return false;
+
+  // The file's policy replaces the applied one, section by section; a CA
+  // no ceremony has created yet has no row to replace.
+  for (const auto &[k, v] : global_policy(file)) {
+    auto up = dbh->stmt(
+        std::format("INSERT OR REPLACE INTO {} (key, value) VALUES (?1, ?2)",
+                    app::config_table));
+    up->bind(1, k);
+    up->bind(2, v);
+    up->spin();
+  }
+  for (const auto &[purpose, was] : applied->cas) {
+    auto del = dbh->stmt(
+        std::format("DELETE FROM {} WHERE purpose=?1", app::purpose_table));
+    del->bind(1, purpose);
+    del->spin();
+    if (const cfg::SigningCa *ca = file.ca(purpose))
+      record_policy(*dbh, *ca);
+  }
+  const std::size_t now = now_epoch();
+  for (const ConfigDiff::Change &c : d.changes) {
+    auto h = dbh->stmt("INSERT INTO config_history (ts,section,key,old,new) "
+                       "VALUES (?1,?2,?3,?4,?5)");
+    h->bind(1, now);
+    h->bind(2, c.section);
+    h->bind(3, c.key);
+    h->bind(4, c.from);
+    h->bind(5, c.to);
+    h->spin();
+  }
+  commit_write(*dbh);
+  for (const auto &line : d.pending)
+    log::info("config applied: {}", line);
+  return true;
 }
 
 namespace {

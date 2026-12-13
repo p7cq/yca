@@ -154,6 +154,25 @@ openssl verify -CAfile "$PKI/ca/ets-root-e1.pem" \
   -untrusted "$PKI/ca/ca-e1.pem" "$PKI/ee/server.ca.crt" >/dev/null 2>&1 &&
   ok "EE chain verifies to root" || bad "chain verify failed"
 
+# --- the module path is an applied setting, moved with config apply ---
+ln -s "$MODULE" "$WORK/moved-module.so"
+sed "s|module = \"$MODULE\"|module = \"$WORK/moved-module.so\"|" "$CFG" \
+  >"$WORK/moved.toml"
+wm() { "$BIN" --config "$WORK/moved.toml" --store "$PKI" "$@"; }
+wm config diff 2>/dev/null | grep -q '\[pkcs11\] module: .* -> .*moved-module.so$' &&
+  ok "a module path change is pending" || bad "module path change not reported"
+wm config apply >/dev/null 2>&1 && ok "module path applied" ||
+  bad "module path apply"
+wm create server --cn moved.ca >/dev/null 2>&1 &&
+  ok "issuance through the applied module path" || bad "issuance after the move"
+# The store's path is the one in use, whatever the file says.
+rm "$WORK/moved-module.so"
+w create server --cn stale.ca >/dev/null 2>&1 &&
+  bad "issuance used the file's module path" ||
+  ok "issuance uses the applied module path, not the file's"
+w config apply >/dev/null 2>&1 && w create server --cn back.ca >/dev/null 2>&1 &&
+  ok "module path applied back" || bad "module path apply back"
+
 # --- wrong PIN rejected (no retry loop; softhsm has no lockout) ---
 (
   export CA_HSM_PIN=9999

@@ -119,7 +119,7 @@ _yca() {
         pos1="server client email ca crl nonce"
         ;;
     list) opts="--expiring --expired --revoked --last --cn --tsv --limit" ;;
-    config) pos1="diff" ;;
+    config) pos1="diff apply" ;;
     *) return ;;
     esac
 

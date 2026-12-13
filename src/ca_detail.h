@@ -148,6 +148,12 @@ bool outlives_issuer(const Botan::X509_Certificate &issuer,
 //
 // EKU: an EKU the CA certificate carries as a companion
 // (profile::Def::ca_companion_eku) counts like any other.
+//
+// not_covered is the part about the profile: what the certificate lacks
+// for it, one phrase each, empty when it is covered.
+std::vector<std::string> not_covered(const Botan::X509_Certificate &sign_cert,
+                                     const cfg::SigningCa &ca,
+                                     const profile::Def &prof);
 bool precheck_ee(const Botan::X509_Certificate &sign_cert,
                  const Botan::AlternativeName &an, const cfg::SigningCa &ca,
                  const profile::Def &prof);

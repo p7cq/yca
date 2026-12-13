@@ -122,8 +122,16 @@ std::optional<cfg::Config> load_config(const std::filesystem::path &store_dir);
 
 // yca.toml against the store, one line per finding.
 struct ConfigDiff {
-  // Issuance policy the store has not applied.
+  // Issuance policy the store has not applied: as lines, and as the
+  // changes config_history records.
+  struct Change {
+    std::string section, key, from, to;
+  };
   std::vector<std::string> pending;
+  std::vector<Change> changes;
+  // Pending policy the active CA certificate cannot back: an EKU or a
+  // policy OID that only a new generation can carry.
+  std::vector<std::string> blocked;
   // Fields no command can change, where the file contradicts the store.
   std::vector<std::string> mismatched;
   // Not differences to act on: what the next renew of a CA would change,
@@ -138,6 +146,13 @@ struct ConfigDiff {
 // certificates under `store_dir`.
 ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
                        const std::filesystem::path &store_dir);
+
+// Makes the pending policy of `file` the applied one and records each
+// change in config_history. All or nothing: false, with the store
+// untouched, while `d` holds a mismatched or blocked line. `d` is the diff
+// the decision was taken on.
+bool config_apply(const cfg::Config &file,
+                  const std::filesystem::path &store_dir, ConfigDiff &d);
 
 // Issues an end-entity certificate of `profile`, signed by the CA that
 // lists that profile. The profile dictates the certificate's shape (EKU,

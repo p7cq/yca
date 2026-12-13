@@ -20,7 +20,7 @@ _yca() {
     'refresh:re-sign the CRLs with a fresh nextUpdate'
     'get:export a certificate, CRL or nonce to stdout'
     'list:list certificates by filter'
-    'config:compare yca.toml with what the store applies'
+    'config:compare yca.toml with the store, apply its policy'
   )
   local -a reasons=(
     unspecified keyCompromise cACompromise affiliationChanged superseded
@@ -82,7 +82,7 @@ _yca() {
       ;;
     config)
       _arguments \
-        '1:action:(diff)'
+        '1:action:(diff apply)'
       ;;
     refresh)
       _arguments \

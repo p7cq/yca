@@ -212,8 +212,9 @@ under a constrained CA, and neither is a name type it does not constrain.
 
 The same check covers the profile itself: a CA certificate carries the
 extended key usages of the profiles it was created with, so a profile
-given to a CA afterwards is refused until `renew signing-ca` creates a
-generation that carries its EKU.
+given to a CA afterwards needs a generation that carries its EKU.
+`config apply` refuses it until `renew signing-ca` has created one (see
+[Changing the configuration](#changing-the-configuration)).
 
 | Exit status | Meaning                                                                      |
 | ----------- | ---------------------------------------------------------------------------- |
@@ -422,9 +423,33 @@ deliberate trade-off for a root key that stays quiet the rest of the
 year. `revoke ca` re-signs the root CRL itself; publish it at once rather
 than waiting for the publish timer.
 
-## Editing yca.toml after init
+## Changing the configuration
 
-After `init` every command reads the file, but only some depend on it:
+`yca.toml` says what you want; the store holds what issuance runs on. An
+edit takes effect in one of three ways, by the kind of setting:
+
+```mermaid
+flowchart LR
+  E[edit yca.toml] --> D[yca config diff]
+  D -->|issuance policy| A[yca config apply]
+  D -->|next generation of a CA| R[yca renew signing-ca]
+  D -->|new CA section| N[yca add signing-ca]
+  A --> V{every pending setting<br>backed by the facts?}
+  V -->|no| X[nothing applied, exit 1]
+  V -->|yes| H[applied at once,<br>recorded in config_history]
+```
+
+| Setting | Takes effect with |
+|---|---|
+| `[pki]`, `[pkcs11] module`, and per issuing CA `profiles`, `policies`, `ee_curve`, `ee_valid_days`, `simple_dn` | `yca config apply` |
+| an issuing CA's `curve`, `valid_days`, `slug_prefix`, `key_backend`, `token_label`, `permitted_dns`, `permitted_email` | the next `yca renew signing-ca` |
+| a new `[ca.<purpose>]` | `yca add signing-ca` |
+| `[root]`, an issuing CA's `cn` | never: the file can only repeat the store |
+
+Nothing else applies a setting: the timers and `yca-acme` run on the
+store, so an edit reaches issuance only when an operator applies it.
+
+Every command reads the file, but only some depend on it:
 
 | Command                         | `yca.toml`                                                 |
 | ------------------------------- | ---------------------------------------------------------- |
@@ -452,6 +477,7 @@ not created, run 'yca add signing-ca':
 | Section | Meaning | Exit status |
 |---|---|---|
 | pending | issuance policy the store has not applied | 5 |
+| blocked | a pending profile or policy OID that the active CA certificate does not carry: `renew signing-ca` first, then apply | 5 |
 | fixed in the store | a `[root]` field, an issuing CA's `cn`, or a removed `[ca.<purpose>]` whose certificates are not expired: the file can only repeat the store | 5 |
 | next generation | what the next `renew signing-ca` would change against the active generation | 0 |
 | not created | a declared `[ca.<purpose>]` waiting for `add signing-ca` | 0 |
@@ -463,6 +489,30 @@ the store holds:
 ```
 config: /etc/yca/yca.toml differs from the store; see 'yca config diff'
 ```
+
+`yca config apply` makes the pending policy the applied one and prints
+each change. It applies everything or nothing: one setting that is fixed
+in the store, or that the active CA certificate does not cover, stops the
+whole apply.
+
+```bash
+yca config apply
+[ca.tls] ee_valid_days: 90 -> 398 (widens)
+```
+
+`(widens)` marks a change that loosens the policy. Each applied change is
+kept, with its time, in the store:
+
+```bash
+sudo -u yca sqlite3 /var/lib/yca/store/ca-store.db \
+  "SELECT datetime(ts,'unixepoch'), section, key, old, new FROM config_history"
+```
+
+Who ran the command is in the sudo log, at the same time.
+
+A `[ca.<purpose>]` section stays in the file as long as one of its
+generations is not expired: its CRL still has to be published. After
+that, removing the section and applying drops its policy from the store.
 
 A lost file is restored from a backup: the store does not hold enough to
 write one. Then `yca config diff` names every value that differs, with the

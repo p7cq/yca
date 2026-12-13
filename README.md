@@ -139,8 +139,8 @@ runs on:
   `permitted_dns` and `permitted_email` describe the next `renew`.
 - The store keeps the issuance policy it applies: `[pki]`, the PKCS#11
   module, and per issuing CA `profiles`, `policies`, `ee_curve`,
-  `ee_valid_days` and `simple_dn`. A later edit of these is reported, not
-  applied.
+  `ee_valid_days` and `simple_dn`. A later edit of these takes effect
+  with `yca config apply`, never on its own.
 
 `yca config diff` shows where the file and the store differ.
 
@@ -276,9 +276,10 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 | `get <server\|client\|email\|ca\|crl\|nonce> [--cn <cn>] [--id <id>] [--encoding pem\|der] [--chain]` | export to stdout. `ca`/`crl` take `--cn root-ca\|<purpose>-ca` (or a generation CN); `signing-ca` works while exactly one issuing CA exists; `--cn -` reads the CN from stdin. `--chain` appends the issuers, nearest first, stopping below the self-signed root that relying parties already hold; any EE profile or `ca`, and PEM only. |
 | `list <filter> [--tsv] [--limit N]` | one filter of `--expiring [N]`, `--expired [N]`, `--revoked [N]`, `--last [N]` (window in days) or `--cn <cn>`. |
 | `config diff` | list differences between `yca.toml` and the store; exit status 5 when a setting is pending or contradicts the store. |
+| `config apply` | make the pending issuance policy of `yca.toml` the applied one, all or nothing; each change is printed and recorded in the store. |
 
 `--valid` requests a shorter validity for one issuance in range
-`[5m, ee_valid_days]`; the locked policy is the default and the ceiling.
+`[5m, ee_valid_days]`; the applied policy is the default and the ceiling.
 
 Examples:
 

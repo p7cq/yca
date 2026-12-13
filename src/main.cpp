@@ -229,9 +229,11 @@ int main(int argc, char **argv) {
       ->check(CLI::NonNegativeNumber);
 
   auto *config_cmd = app.add_subcommand(
-      "config", "compare yca.toml with what the store applies");
+      "config", "compare yca.toml with the store, apply its policy");
   auto *config_diff = config_cmd->add_subcommand(
       "diff", "list what differs between yca.toml and the store");
+  auto *config_apply = config_cmd->add_subcommand(
+      "apply", "make the pending issuance policy of yca.toml the applied one");
   config_cmd->require_subcommand(1);
 
   CLI11_PARSE(app, argc, argv);
@@ -313,10 +315,26 @@ int main(int argc, char **argv) {
           log::to_stdout("  {}", l);
       };
       section("pending, applied by 'yca config apply':", d.pending);
+      section("blocked until 'yca renew signing-ca':", d.blocked);
       section("fixed in the store, correct yca.toml:", d.mismatched);
       section("next generation, used by 'yca renew signing-ca':", d.next_gen);
       section("not created, run 'yca add signing-ca':", d.not_created);
       return d.differs() ? app::exit_config_pending : 0;
+    }
+
+    if (*config_apply) {
+      ca::ConfigDiff d;
+      if (!ca::config_apply(*config, store_dir, d)) {
+        for (const auto &l : d.blocked)
+          log::error("config: {}", l);
+        for (const auto &l : d.mismatched)
+          log::error("config: {}", l);
+        log::error("nothing applied; see '{} config diff'", app::name);
+        return 1;
+      }
+      for (const auto &l : d.pending)
+        log::to_stdout("{}", l);
+      return 0;
     }
 
     // Services never apply: a file ahead of the store is only reported.

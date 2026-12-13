@@ -228,7 +228,21 @@ and declared sections that \fBadd signing-ca\fR has not created yet. The
 first two set exit status 5, the last two are information. Prints nothing
 when the file and the store agree. The file must be valid. While a
 status-5 difference exists, every other command reports it on standard
-error and runs on what the store holds.
+error and runs on what the store holds. A fifth section names pending
+profiles and policy OIDs that the active CA certificate does not carry;
+those need \fBrenew signing-ca\fR before they can be applied.
+.TP
+\fBconfig\fR \fIapply\fR
+Make the pending issuance policy of \fByca.toml\fR the applied one:
+\fB[pki]\fR, the PKCS#11 module, and per issuing CA its profiles, policy
+OIDs, \fBee_curve\fR, \fBee_valid_days\fR and \fBsimple_dn\fR. Effective
+at once; prints each change, marking with \fB(widens)\fR one that loosens
+the policy, and records it in the store (table \fBconfig_history\fR).
+Applies everything or nothing: refused, with exit status 1, while the
+file contradicts a setting fixed in the store or asks for something the
+active CA certificate does not cover. A \fB[ca.\fIp\fB]\fR section that
+left the file is dropped once none of its generations is live. No other
+command applies a setting. Needs no secret.
 .SH ENVIRONMENT
 An operation needs only the secrets of the CA keys it touches: issuance
 and the \fBsigning\fR CRL scope the signing side's, \fBrevoke ca\fR and

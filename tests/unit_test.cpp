@@ -1656,6 +1656,109 @@ TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
   }
 }
 
+TEST_CASE("ca::config_apply moves the file's policy into the store") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  cfg::Config file = t.config;
+  file.pki.repository_host = "pki2.unit.ca";
+  file.cas.at("tls").ee_valid_days = 120;
+  file.cas.at("tls").simple_dn = true;
+
+  ca::ConfigDiff d;
+  REQUIRE(ca::config_apply(file, t.dir, d));
+  CHECK(d.pending.size() == 3);
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  CHECK(eff->pki.repository_host == "pki2.unit.ca");
+  CHECK(eff->cas.at("tls").ee_valid_days == 120);
+  CHECK(eff->cas.at("tls").simple_dn);
+  CHECK_FALSE(ca::config_diff(file, *eff, t.dir).differs());
+
+  // Issuance runs on it at once.
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "ap.ut.ca", {}));
+  const Botan::X509_Certificate leaf((t.dir / "ee" / "ap.ut.ca.crt").string());
+  CHECK(leaf.not_after().time_since_epoch() -
+            leaf.not_before().time_since_epoch() ==
+        120ULL * 24 * 60 * 60);
+  CHECK(leaf.subject_dn().get_attribute("X520.Organization").empty());
+
+  // One history row per change, the widening marked there too.
+  store::Database h((t.dir / "ca-store.db").string());
+  CHECK(h.row_count("config_history") == 3);
+  auto q = h.stmt("SELECT old,new FROM config_history WHERE "
+                  "section='ca.tls' AND key='ee_valid_days'");
+  REQUIRE(q->step());
+  CHECK(q->get_str(0) == "90");
+  CHECK(q->get_str(1) == "120 (widens)");
+
+  // Applying again finds nothing to do.
+  REQUIRE(ca::config_apply(file, t.dir, d));
+  CHECK(d.pending.empty());
+  CHECK(h.row_count("config_history") == 3);
+}
+
+TEST_CASE("ca::config_apply applies everything or nothing") {
+  TempPki t;
+  // Two issuing CAs, so that one can leave the file.
+  t.config.cas.at("tls").profiles = {"server"};
+  t.config.cas.at("tls").policies.erase("client");
+  cfg::SigningCa cli = t.config.cas.at("tls");
+  cli.purpose = "cli";
+  cli.profiles = {"client"};
+  cli.cn = "UT CLI E1";
+  cli.slug_prefix = "ut-cli-e";
+  cli.slug = "ut-cli-e1";
+  cli.policies.clear();
+  t.config.cas.emplace(cli.purpose, std::move(cli));
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  const auto db = (t.dir / "ca-store.db").string();
+  auto untouched = [&] {
+    return ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 90 &&
+           store::Database(db).row_count("config_history") == 0;
+  };
+  cfg::Config file = t.config;
+  file.cas.at("tls").ee_valid_days = 45; // would apply on its own
+  ca::ConfigDiff d;
+
+  SUBCASE("a field fixed in the store stops it") {
+    file.root.cn = "Other Root";
+    CHECK_FALSE(ca::config_apply(file, t.dir, d));
+    CHECK(d.mismatched.size() == 1);
+    CHECK(untouched());
+  }
+  SUBCASE("policy the CA certificate cannot back waits for a generation") {
+    file.cas.at("tls").policies["server"].push_back("1.2.3.4");
+    CHECK_FALSE(ca::config_apply(file, t.dir, d));
+    REQUIRE(d.blocked.size() == 1);
+    CHECK(d.blocked[0] == "[ca.tls] the active CA certificate does not assert "
+                          "the server policy 1.2.3.4");
+    CHECK(untouched());
+    // The next generation carries it.
+    REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));
+    CHECK(ca::config_apply(file, t.dir, d));
+    CHECK(ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 45);
+  }
+  SUBCASE("a section leaves the store only once nothing of it is live") {
+    file.cas.erase("cli");
+    CHECK_FALSE(ca::config_apply(file, t.dir, d));
+    CHECK(untouched());
+    store::Database(db)
+        .stmt("UPDATE ca_cert_index SET status='revoked' WHERE purpose='cli'")
+        ->spin();
+    REQUIRE(ca::config_apply(file, t.dir, d));
+    const auto eff = ca::load_config(t.dir);
+    CHECK_FALSE(eff->cas.contains("cli"));
+    CHECK(eff->cas.at("tls").ee_valid_days == 45);
+    store::Database h(db);
+    auto q = h.stmt("SELECT new FROM config_history WHERE section='ca.cli'");
+    REQUIRE(q->step());
+    CHECK(q->get_str(0) == "removed");
+    // Its generations stay on record.
+    auto g = h.stmt("SELECT 1 FROM ca_cert_index WHERE purpose='cli'");
+    CHECK(g->step());
+  }
+}
+
 TEST_CASE("a leaf may not outlive its issuer") {
   log::config().default_level = log::Level::OFF; // helper logs the refusal
   Botan::AutoSeeded_RNG rng;
