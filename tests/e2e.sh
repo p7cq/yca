@@ -256,9 +256,9 @@ SN_BEFORE="$(crlnum "$PKI/ca/ca-e1.crl")"
 RN_BEFORE="$(crlnum "$PKI/ca/ets-root-e1.crl")"
 NU_BEFORE="$(openssl crl -inform DER -in "$PKI/ca/ca-e1.crl" -noout -nextupdate | cut -d= -f2)"
 w refresh crl >/dev/null 2>&1 && ok "refresh crl" || bad "refresh crl"
-[ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -eq "$((SN_BEFORE + 1))" ] &&
+[ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -gt "$((SN_BEFORE))" ] &&
   ok "signing crlNumber incremented" || bad "signing crlNumber"
-[ "$(($(crlnum "$PKI/ca/ets-root-e1.crl")))" -eq "$((RN_BEFORE + 1))" ] &&
+[ "$(($(crlnum "$PKI/ca/ets-root-e1.crl")))" -gt "$((RN_BEFORE))" ] &&
   ok "root crlNumber incremented" || bad "root crlNumber"
 [ "$(openssl crl -inform DER -in "$PKI/ca/ca-e1.crl" -noout -text 2>/dev/null |
   grep -c 'Serial Number')" -ge 1 ] &&
@@ -280,14 +280,14 @@ SN_SCOPED="$(crlnum "$PKI/ca/ca-e1.crl")"
 RN_SCOPED="$(crlnum "$PKI/ca/ets-root-e1.crl")"
 w refresh crl signing >/dev/null 2>&1 &&
   ok "refresh crl signing" || bad "refresh crl signing"
-[ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -eq "$((SN_SCOPED + 1))" ] &&
+[ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -gt "$((SN_SCOPED))" ] &&
   [ "$(($(crlnum "$PKI/ca/ets-root-e1.crl")))" -eq "$((RN_SCOPED))" ] &&
   ok "signing scope leaves the root CRL untouched" ||
   bad "signing scope touched the root CRL"
 w refresh crl root >/dev/null 2>&1 &&
   ok "refresh crl root" || bad "refresh crl root"
-[ "$(($(crlnum "$PKI/ca/ets-root-e1.crl")))" -eq "$((RN_SCOPED + 1))" ] &&
-  [ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -eq "$((SN_SCOPED + 1))" ] &&
+[ "$(($(crlnum "$PKI/ca/ets-root-e1.crl")))" -gt "$((RN_SCOPED))" ] &&
+  [ "$(($(crlnum "$PKI/ca/ca-e1.crl")))" -gt "$((SN_SCOPED))" ] &&
   ok "root scope leaves the signing CRL untouched" ||
   bad "root scope touched the signing CRL"
 # 183-day root horizon vs 7-day signing horizon (no clamping: both CAs
@@ -861,8 +861,8 @@ N1="$(crlnum "$ROT/ca/ca-e1.crl")"
 N2="$(crlnum "$ROT/ca/ca-e2.crl")"
 r refresh crl signing >/dev/null 2>&1 &&
   ok "refresh crl signing after rotation" || bad "refresh after rotation"
-[ "$(($(crlnum "$ROT/ca/ca-e1.crl")))" -eq "$((N1 + 1))" ] &&
-  [ "$(($(crlnum "$ROT/ca/ca-e2.crl")))" -eq "$((N2 + 1))" ] &&
+[ "$(($(crlnum "$ROT/ca/ca-e1.crl")))" -gt "$((N1))" ] &&
+  [ "$(($(crlnum "$ROT/ca/ca-e2.crl")))" -gt "$((N2))" ] &&
   ok "both generations' CRLs refreshed" || bad "fan-out missed a generation"
 
 # Revoking a leaf issued before the rotation lands on ITS issuer's CRL.
@@ -891,7 +891,7 @@ r revoke ca --cn "CA E1" --serial DEADBEEF >/dev/null 2>&1 &&
 RN_BEFORE_CA="$(crlnum "$ROT/ca/ets-root-e1.crl")"
 r revoke ca --cn "CA E1" --reason cACompromise >/dev/null 2>&1 &&
   ok "revoke ca (retiring generation)" || bad "revoke ca"
-[ "$(($(crlnum "$ROT/ca/ets-root-e1.crl")))" -eq "$((RN_BEFORE_CA + 1))" ] &&
+[ "$(($(crlnum "$ROT/ca/ets-root-e1.crl")))" -gt "$((RN_BEFORE_CA))" ] &&
   ok "root crlNumber incremented" || bad "root crlNumber"
 [ "$(openssl crl -inform DER -in "$ROT/ca/ets-root-e1.crl" -noout -text 2>/dev/null |
   grep -c 'Serial Number')" -eq 1 ] &&
@@ -915,7 +915,7 @@ R1="$(crlnum "$ROT/ca/ca-e1.crl")"
 R2="$(crlnum "$ROT/ca/ca-e2.crl")"
 r refresh crl signing >/dev/null 2>&1
 [ "$(($(crlnum "$ROT/ca/ca-e1.crl")))" -eq "$((R1))" ] &&
-  [ "$(($(crlnum "$ROT/ca/ca-e2.crl")))" -eq "$((R2 + 1))" ] &&
+  [ "$(($(crlnum "$ROT/ca/ca-e2.crl")))" -gt "$((R2))" ] &&
   ok "revoked generation dropped from the refresh" || bad "revoked gen refreshed"
 
 # The store is still initialized although the config's own anchor is revoked.

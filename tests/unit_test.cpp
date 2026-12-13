@@ -1030,7 +1030,7 @@ TEST_CASE("ca::revoke_ca puts a signing generation on the root CRL") {
   const Botan::X509_CRL after(root_crl);
   REQUIRE(after.get_revoked().size() == 1);
   CHECK(after.get_revoked()[0].serial().magnitude() == e1.serial_number());
-  CHECK(after.crl_number() == before.crl_number() + 1);
+  CHECK(after.crl_number() > before.crl_number());
   // The entry rides on a CRL that is fresh by construction: no separate
   // root refresh is owed, only publication.
   CHECK(after.this_update().time_since_epoch() >=
@@ -1219,7 +1219,7 @@ TEST_CASE("ca::revoke_ca touches only the victim's own lineage") {
   const auto tls_crl = (t.dir / "ca" / "ut-ca-e1.crl").string();
   const auto before = Botan::X509_CRL(tls_crl).crl_number();
   REQUIRE(ca::refresh_crl(*eff, t.dir, kPass, ca::CrlScope::Signing));
-  CHECK(Botan::X509_CRL(tls_crl).crl_number() == before + 1);
+  CHECK(Botan::X509_CRL(tls_crl).crl_number() > before);
 }
 
 TEST_CASE("ca::is_initialized: active anchors must match the locked config") {
@@ -1556,6 +1556,20 @@ TEST_CASE("renewal window: a near-expiry active cert may be superseded") {
       ca::revoke(*eff, t.dir, kPass, "server", "rw.ut.ca", "superseded"));
 }
 
+TEST_CASE("the first CRL of a generation is numbered from the clock") {
+  TempPki t;
+  const auto before = ca::detail::now_epoch();
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  // Not 1: after a re-init over the same CA name and key, a relying party
+  // compares this number with the one it has cached.
+  for (const char *slug : {"ut-root-e1", "ut-ca-e1"}) {
+    const Botan::X509_CRL crl(
+        (t.dir / "ca" / (std::string(slug) + ".crl")).string());
+    CHECK(crl.crl_number() >= before);
+    CHECK(crl.crl_number() <= ca::detail::now_epoch());
+  }
+}
+
 TEST_CASE("ca::refresh_crl re-signs the scoped CRLs in place") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));
@@ -1572,8 +1586,8 @@ TEST_CASE("ca::refresh_crl re-signs the scoped CRLs in place") {
   REQUIRE(ca::refresh_crl(*eff, t.dir, kPass));       // default scope: all
 
   const Botan::X509_CRL root_after(root_path), sign_after(sign_path);
-  CHECK(root_after.crl_number() == root_before.crl_number() + 1);
-  CHECK(sign_after.crl_number() == sign_before.crl_number() + 1);
+  CHECK(root_after.crl_number() > root_before.crl_number());
+  CHECK(sign_after.crl_number() > sign_before.crl_number());
   // Same revocation sets: the revoked entry survives, none appears on root.
   CHECK(sign_after.get_revoked().size() == sign_before.get_revoked().size());
   CHECK(root_after.get_revoked().empty());
@@ -1592,13 +1606,13 @@ TEST_CASE("ca::refresh_crl re-signs the scoped CRLs in place") {
   // Signing scope: signing CRL advances, root CRL stays byte-identical.
   REQUIRE(ca::refresh_crl(*eff, t.dir, kPass, ca::CrlScope::Signing));
   const Botan::X509_CRL root_s(root_path), sign_s(sign_path);
-  CHECK(sign_s.crl_number() == sign_after.crl_number() + 1);
+  CHECK(sign_s.crl_number() > sign_after.crl_number());
   CHECK(root_s.crl_number() == root_after.crl_number());
 
   // Root scope: the mirror image.
   REQUIRE(ca::refresh_crl(*eff, t.dir, kPass, ca::CrlScope::Root));
   const Botan::X509_CRL root_r(root_path), sign_r(sign_path);
-  CHECK(root_r.crl_number() == root_s.crl_number() + 1);
+  CHECK(root_r.crl_number() > root_s.crl_number());
   CHECK(sign_r.crl_number() == sign_s.crl_number());
 }
 

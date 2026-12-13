@@ -1144,6 +1144,25 @@ Botan::Extensions signing_ca_extensions(const cfg::Config &config,
   return ext;
 }
 
+// The crlNumber of the CRL about to be signed: the signing time in epoch
+// seconds, or the previous number plus one while the clock has not moved
+// past it. Time-based so that it keeps rising (RFC 5280 5.2.3) across a
+// re-init over the same CA name and key, where a counter would restart
+// below the number a relying party has cached. `prev` is nullptr for the
+// first CRL of a generation.
+Botan::BigInt next_crl_number(const Botan::X509_CRL *prev) {
+  const Botan::BigInt now = Botan::BigInt::from_u64(now_epoch());
+  if (!prev || !prev->crl_number_bigint())
+    return now;
+  return std::max(now, *prev->crl_number_bigint() + 1);
+}
+
+// "#<crlNumber>" of a CRL yca signed, for the log.
+std::string crl_tag(const Botan::X509_CRL &crl) {
+  return "#" +
+         crl.crl_number_bigint().value_or(Botan::BigInt()).to_dec_string();
+}
+
 // The published artifacts of one CA generation: certificate (PEM for the
 // store's own lookups, DER for the repository) plus an empty signed CRL, so
 // the CDP URL resolves before any revocation.
@@ -1154,7 +1173,10 @@ bool write_ca_artifacts(const fs::path &ca_dir, const std::string &slug,
   return write_pem(ca_dir / (slug + ".pem"), cert) &&
          write_der(ca_dir / (slug + ".crt"), cert) &&
          write_der(ca_dir / (slug + ".crl"),
-                   issuer.new_crl(rng, crl_next_update(cert, crl_horizon)));
+                   issuer.make_crl({}, next_crl_number(nullptr), rng,
+                                   std::chrono::system_clock::now(),
+                                   std::chrono::seconds(
+                                       crl_next_update(cert, crl_horizon))));
 }
 
 bool create(const cfg::Config &config, const fs::path &db_path,
@@ -2467,11 +2489,11 @@ bool revoke(const cfg::Config &config, const fs::path &store_dir,
 
   Botan::X509_CA ca(*sign_cert, *sign_key, ca_cfg->digest, rng);
   // Carry forward the entries not pruned per crl_entry_prunable, plus the
-  // new one; make_crl continues the crlNumber that update_crl would.
+  // new one.
   auto entries = prune_crl_entries(*dbh, prev);
   const std::size_t pruned = prev.get_revoked().size() - entries.size();
   entries.emplace_back(*target_cert, *reason);
-  const auto updated = ca.make_crl(entries, prev.crl_number() + 1, rng,
+  const auto updated = ca.make_crl(entries, next_crl_number(&prev), rng,
                                    std::chrono::system_clock::now(),
                                    std::chrono::seconds(crl_next_update(
                                        *sign_cert, app::crl_next_update_days)));
@@ -2496,8 +2518,8 @@ bool revoke(const cfg::Config &config, const fs::path &store_dir,
             target_cert->subject_dn().get_first_attribute("X520.CommonName"),
             Botan::hex_encode(target_cert->serial_number()), reason_str);
   if (pruned)
-    log::info("pruned {} expired entries from CRL #{}", pruned,
-              updated.crl_number());
+    log::info("pruned {} expired entries from CRL {}", pruned,
+              crl_tag(updated));
   return true;
 }
 
@@ -2602,7 +2624,7 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   const std::size_t pruned = prev.get_revoked().size() - entries.size();
   entries.emplace_back(*victim_cert, *reason);
   const auto updated = root_issuer.make_crl(
-      entries, prev.crl_number() + 1, rng, std::chrono::system_clock::now(),
+      entries, next_crl_number(&prev), rng, std::chrono::system_clock::now(),
       std::chrono::seconds(
           crl_next_update(*root_cert, app::root_crl_next_update_days)));
   if (!write_der(root_crl_path, updated)) {
@@ -2625,10 +2647,10 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   commit_write(*dbh);
 
   log::info("revoked signing CA generation {} '{}' (serial {}, reason: {}); "
-            "root CRL #{} carries it",
+            "root CRL {} carries it",
             victim->gen, victim->cn,
             Botan::hex_encode(victim_cert->serial_number()), reason_str,
-            updated.crl_number());
+            crl_tag(updated));
   if (pruned)
     log::info("pruned {} expired entries from the root CRL", pruned);
   log::to_stderr("publish the root CRL now: relying parties may keep serving "
@@ -2741,13 +2763,12 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
     const auto kept = prune_crl_entries(*dbh, prev);
     const std::size_t pruned = prev.get_revoked().size() - kept.size();
     const auto next = ca.make_crl(
-        kept, prev.crl_number() + 1, rng, std::chrono::system_clock::now(),
+        kept, next_crl_number(&prev), rng, std::chrono::system_clock::now(),
         std::chrono::seconds(crl_next_update(j.cert, j.horizon)));
     ok = write_der(crl_path, next) && ok;
-    refreshed += std::format("{}{} #{}{}", refreshed.empty() ? "" : ", ",
-                             j.ca.slug, next.crl_number(),
-                             pruned ? std::format(" (pruned {})", pruned)
-                                    : std::string());
+    refreshed += std::format(
+        "{}{} {}{}", refreshed.empty() ? "" : ", ", j.ca.slug, crl_tag(next),
+        pruned ? std::format(" (pruned {})", pruned) : std::string());
   }
   commit_write(*dbh);
   if (!ok) {
