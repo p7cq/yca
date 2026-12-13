@@ -30,6 +30,7 @@
 
 #include "app.h"
 #include "ca_detail.h"
+#include "keyalg.h"
 #include "log.h"
 #include "p11.h"
 #include "profile.h"
@@ -244,18 +245,12 @@ std::size_t now_epoch() {
 }
 
 std::string signature_digest(const Botan::Public_Key &key) {
-  if (key.algo_name() == "ECDSA")
-    switch (key.key_length()) {
-    case 256:
-      return "SHA-256";
-    case 384:
-      return "SHA-384";
-    case 521:
-      return "SHA-512";
-    }
-  throw std::runtime_error(std::format("no signature digest for a {} key of "
-                                       "{} bits",
-                                       key.algo_name(), key.key_length()));
+  const keyalg::Def *alg = keyalg::of_key(key);
+  if (!alg || alg->digest.empty())
+    throw std::runtime_error(std::format("no signature digest for a {} key of "
+                                         "{} bits",
+                                         key.algo_name(), key.key_length()));
+  return std::string(alg->digest);
 }
 
 bool outlives_issuer(const Botan::X509_Certificate &issuer,
@@ -858,11 +853,10 @@ CaGen first_gen(const std::string &purpose, const cfg::CaFields &ca) {
 
 // The curve of a CA certificate's key, by Botan's name.
 std::string curve_of(const Botan::X509_Certificate &cert) {
-  const auto key = cert.subject_public_key();
-  const auto *ec = dynamic_cast<const Botan::EC_PublicKey *>(key.get());
-  if (!ec)
-    throw std::runtime_error("CA certificate key is not on an EC curve");
-  return ec->domain().get_curve_oid().human_name_or_empty();
+  const keyalg::Def *alg = keyalg::of_key(*cert.subject_public_key());
+  if (!alg || alg->group.empty())
+    throw std::runtime_error("CA certificate key is not on a supported curve");
+  return std::string(alg->group);
 }
 
 // Records `g` as the active generation of its CA, with where its key lives.

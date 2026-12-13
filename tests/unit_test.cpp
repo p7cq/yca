@@ -16,6 +16,7 @@
 #include "ca.h"
 #include "ca_detail.h"
 #include "config.h"
+#include "keyalg.h"
 #include "log.h"
 #include "store.h"
 #include "util.h"
@@ -1794,6 +1795,31 @@ TEST_CASE("cert_index records the key identifiers a chain walk follows") {
   CHECK(id("signing", 1) == id("root", 0));
   CHECK(id("server", 1) == id("signing", 0));
   CHECK(id("server", 0) != id("signing", 0));
+}
+
+TEST_CASE("keyalg: one identifier per key algorithm and parameter set") {
+  Botan::AutoSeeded_RNG rng;
+  struct Case {
+    const char *group, *id, *digest;
+  };
+  for (const Case &c : {Case{"secp256r1", "ecdsa-p256", "SHA-256"},
+                        Case{"secp384r1", "ecdsa-p384", "SHA-384"},
+                        Case{"secp521r1", "ecdsa-p521", "SHA-512"}}) {
+    const Botan::ECDSA_PrivateKey key(rng, Botan::EC_Group::from_name(c.group));
+    const keyalg::Def *alg = keyalg::of_key(key);
+    REQUIRE(alg);
+    CHECK(alg->id == c.id);
+    CHECK(alg->digest == c.digest);
+    // And back: the identifier names the group the key is on.
+    CHECK(keyalg::find(c.id)->group == c.group);
+  }
+  // In the vocabulary, not in this build.
+  for (const char *id : {"ed25519", "ml-dsa-65", "slh-dsa-sha2-128s"}) {
+    REQUIRE(keyalg::find(id));
+    CHECK_FALSE(keyalg::find(id)->supported);
+  }
+  CHECK(keyalg::find("rsa-2048") == nullptr);
+  CHECK(keyalg::find("secp384r1") == nullptr);
 }
 
 TEST_CASE("the signature digest follows the signing key") {
