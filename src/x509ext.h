@@ -22,7 +22,7 @@ namespace x509ext {
 // The only excluded subtrees are the two that cover every iPAddress (see
 // exclude_all_ip). There is no directoryName: this encoder does not emit
 // it. A directoryName subtree fits only leaves issued with the
-// full DN (C, O, CN, see ca::detail::subject_dn); a [ca.*] simple_dn leaf
+// full DN (C, O, CN, see ca::detail::subject_dn); a [ca.*.ee] simple_dn leaf
 // carries the CN alone, which no non-empty subtree can contain. The S/MIME
 // BR ask for one (7.1.5).
 struct NameConstraints {

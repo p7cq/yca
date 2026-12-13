@@ -44,19 +44,21 @@ repository_host = "pki.example.ca"
 
 [root]
 cn = "ETS Root E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
 [ca.tls]
 profiles = ["server", "client"]
 cn = "CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "ca-e"
-ee_curve = "secp256r1"
-ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
+
+[ca.tls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 397
 EOF
 
 PASS=0
@@ -97,7 +99,7 @@ PORT=$((20000 + RANDOM % 20000))
 VAPORT=$((PORT + 1))
 DIR_URL="https://localhost:$PORT/acme/directory"
 # --valid 90d: the daemon requests a shorter validity than the CA's
-# ee_valid_days ceiling (397) - asserted on the issued leaf below.
+# EE valid_days ceiling (397) - asserted on the issued leaf below.
 "$WORK/yca-acme" --state "$WORK/acme.db" --listen "127.0.0.1:$PORT" \
   --url "https://localhost:$PORT" --yca "$BIN" --config "$CFG" \
   --store "$PKI" --id acme --http01-port "$VAPORT" --valid 90d \

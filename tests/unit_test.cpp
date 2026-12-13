@@ -345,22 +345,24 @@ repository_host = "pki.example.ca"
 
 [root]
 cn = "ETS Root E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
 [ca.tls]
 profiles = ["server", "client"]
 cn = "CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "ca-e"
-ee_curve = "secp256r1"
-ee_valid_days = 397
+
+[ca.tls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 397
 )";
 
 // Replaces the FIRST occurrence, so a key spelled the same in two sections
-// ("curve") reaches [root]; the CA's own are anchored on values
+// ("key_algorithm") reaches [root]; the CA's own are anchored on values
 // unique to it.
 std::string with(const std::string &from, const std::string &to,
                  std::string s = VALID) { // nest calls for multi-field edits
@@ -376,6 +378,9 @@ std::string in_root(const std::string &line, const std::string &s = VALID) {
 }
 std::string in_ca(const std::string &line, const std::string &s = VALID) {
   return with("cn = \"CA E1\"", line + "\ncn = \"CA E1\"", s);
+}
+std::string in_ee(const std::string &line, const std::string &s = VALID) {
+  return with("valid_days = 397", line + "\nvalid_days = 397", s);
 }
 
 std::expected<cfg::Config, std::vector<std::string>>
@@ -468,38 +473,49 @@ TEST_CASE("cfg::load parses values") {
   const auto c = parse(VALID);
   REQUIRE(c.has_value());
   CHECK(c->pki.repository_host == "pki.example.ca");
-  CHECK(c->root.curve == "secp384r1");
+  CHECK(c->root.key_algorithm == "ecdsa-p384");
   CHECK(c->cas.at("tls").purpose == "tls");
   CHECK(c->cas.at("tls").profiles ==
         std::vector<std::string>{"server", "client"});
-  CHECK(c->cas.at("tls").ee_valid_days == 397);
-  CHECK(c->cas.at("tls").ee_curve == "secp256r1");
+  CHECK(c->cas.at("tls").ee.valid_days == 397);
+  CHECK(c->cas.at("tls").ee.key_algorithm == "ecdsa-p256");
   // Slugs derive from the prefixes at generation 1; never parsed.
   CHECK(c->root.slug == "ets-root-e1");
   CHECK(c->cas.at("tls").slug == "ca-e1");
 }
 
 TEST_CASE("cfg::load: only Botan curve names, no prime256v1 alias") {
-  CHECK_FALSE(
-      loads(with("ee_curve = \"secp256r1\"", "ee_curve = \"prime256v1\"")));
+  CHECK_FALSE(loads(with("key_algorithm = \"ecdsa-p256\"",
+                         "key_algorithm = \"prime256v1\"")));
 }
 
 TEST_CASE("cfg::load rejects invalid configs") {
-  // Bare "curve" hits [root]: it is the first section spelling it.
-  CHECK_FALSE(loads(with("curve = \"secp384r1\"", "curve = \"rsa2048\"")));
+  // Bare "key_algorithm" hits [root]: it is the first section spelling it.
+  CHECK_FALSE(loads(
+      with("key_algorithm = \"ecdsa-p384\"", "key_algorithm = \"rsa-2048\"")));
+  // The old spellings are not identifiers.
+  CHECK(rejected_for(
+      with("key_algorithm = \"ecdsa-p384\"", "key_algorithm = \"secp384r1\""),
+      "[root] key_algorithm: unknown key algorithm 'secp384r1' "
+      "(supported: ecdsa-p256, ecdsa-p384, ecdsa-p521)"));
+  // In the vocabulary, not in this build.
+  CHECK(rejected_for(
+      with("key_algorithm = \"ecdsa-p384\"", "key_algorithm = \"ml-dsa-65\""),
+      "this build does not support the key algorithm "
+      "'ml-dsa-65'"));
   CHECK_FALSE(loads(with("country_code = \"CA\"", "country_code = \"CAN\"")));
-  CHECK_FALSE(loads(with("ee_valid_days = 397", "ee_valid_days = 500")));
+  CHECK_FALSE(loads(with("valid_days = 397", "valid_days = 500")));
   CHECK_FALSE(loads(with("org_name = \"Example\"", "org_name = \"\"")));
   CHECK_FALSE(loads(with("cn = \"CA E1\"\n", "")));
 
   // The EE validity must sit under its own CA's lifetime.
   const std::string short_ca =
-      with("ee_valid_days = 397", "ee_valid_days = 20",
+      with("valid_days = 397", "valid_days = 20",
            with("valid_days = 8112", "valid_days = 30"));
   CHECK(loads(short_ca)); // ee 20 < 30: fine
-  CHECK_FALSE(loads(with("ee_valid_days = 20", "ee_valid_days = 30",
+  CHECK_FALSE(loads(with("valid_days = 20", "valid_days = 30",
                          short_ca))); // no longer under its CA
-  CHECK_FALSE(loads(with("ee_valid_days = 397", "ee_valid_days = 8112")));
+  CHECK_FALSE(loads(with("valid_days = 397", "valid_days = 8112")));
   // ...and the CA's under the root's.
   CHECK(rejected_for(with("valid_days = 8192", "valid_days = 8000"),
                      "must be < [root] valid_days"));
@@ -514,7 +530,8 @@ TEST_CASE("cfg::load: sections are required") {
 }
 
 TEST_CASE("cfg::load: the purpose names the [ca.*] section") {
-  CHECK(loads(with("[ca.tls]", "[ca.email-sign]")));
+  CHECK(loads(with("[ca.tls.ee]", "[ca.email-sign.ee]",
+                   with("[ca.tls]", "[ca.email-sign]"))));
   // 'root' names the anchor, declared in its own section.
   CHECK(rejected_for(with("[ca.tls]", "[ca.root]"), "[ca.root]"));
   // The purpose ends up in messages and selectors: same charset as a slug.
@@ -536,11 +553,13 @@ TEST_CASE("cfg::load: profiles are declared, known and owned by one CA") {
 [ca.other]
 profiles = ["server"]
 cn = "Other CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "other-e"
-ee_curve = "secp256r1"
-ee_valid_days = 397
+
+[ca.other.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 397
 )";
   CHECK(rejected_for(VALID + second, "belongs to exactly one CA"));
 
@@ -591,22 +610,22 @@ TEST_CASE("cfg::load: simple_dn is a preference the profile may veto") {
   // CA silently unconstrainable.
   const auto plain = parse(VALID);
   REQUIRE(plain.has_value());
-  CHECK_FALSE(plain->cas.at("tls").simple_dn);
+  CHECK_FALSE(plain->cas.at("tls").ee.simple_dn);
 
   // Honored on a CA whose profiles all tolerate a bare CN.
-  const auto simple = parse(in_ca("simple_dn = true"));
+  const auto simple = parse(in_ee("simple_dn = true"));
   REQUIRE(simple.has_value());
-  CHECK(simple->cas.at("tls").simple_dn);
-  CHECK(loads(in_ca("simple_dn = false")));
+  CHECK(simple->cas.at("tls").ee.simple_dn);
+  CHECK(loads(in_ee("simple_dn = false")));
 
   // Refused, not silently dropped, on a CA carrying a profile whose subject
   // must be organizational: the store would otherwise hold a knob it does
   // not honor.
   CHECK(rejected_for(
-      in_ca("simple_dn = true", with("profiles = [\"server\", \"client\"]",
+      in_ee("simple_dn = true", with("profiles = [\"server\", \"client\"]",
                                      "profiles = [\"server\", \"email\"]")),
       "simple_dn: the 'email' profile"));
-  CHECK(rejected_for(in_ca("simple_dn = \"yes\""), "must be a boolean"));
+  CHECK(rejected_for(in_ee("simple_dn = \"yes\""), "must be a boolean"));
 }
 
 TEST_CASE("ca::detail::subject_dn encodes C, O, CN") {
@@ -709,14 +728,16 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
 
   // Every key the loader reads is known, in every section.
   const std::string ON_TOKEN = "key_backend = \"pkcs11\"";
-  CHECK(unknown(in_ca("simple_dn = true\npermitted_dns = [\"example.ca\"]\n"
-                      "permitted_email = [\"example.ca\"]\n"
-                      "policies = { server = [\"1.2.3\"] }\n" +
-                          ON_TOKEN,
-                      in_root(ON_TOKEN + "\ntoken_label = \"ets-root\"")) +
-                "\n[pkcs11]\nmodule = \"/usr/lib/opensc-pkcs11.so\"\n"
-                "token_label = \"ets\"\n")
-            .empty());
+  CHECK(
+      unknown(in_ee("simple_dn = true",
+                    in_ca("permitted_dns = [\"example.ca\"]\n"
+                          "permitted_email = [\"example.ca\"]\n"
+                          "policies = { server = [\"1.2.3\"] }\n" +
+                              ON_TOKEN,
+                          in_root(ON_TOKEN + "\ntoken_label = \"ets-root\""))) +
+              "\n[pkcs11]\nmodule = \"/usr/lib/opensc-pkcs11.so\"\n"
+              "token_label = \"ets\"\n")
+          .empty());
 
   CHECK(unknown(with("country_code = \"CA\"",
                      "contry = \"CA\"\ncountry_code = \"CA\"")) ==
@@ -724,11 +745,24 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
   // A key valid in [ca.*] only is unknown in [root].
   CHECK(unknown(in_root("simple_dn = true")) ==
         V{"[root] simple_dn: unknown key"});
+  // The EE settings moved to [ca.<purpose>.ee].
+  CHECK(unknown(in_ca("simple_dn = true")) ==
+        V{"[ca.tls] simple_dn: unknown key"});
+  CHECK(unknown(in_ca("ee_valid_days = 90")) ==
+        V{"[ca.tls] ee_valid_days: unknown key"});
+  CHECK(unknown(in_ee("stray = 1")) == V{"[ca.tls.ee] stray: unknown key"});
+  CHECK(rejected_for(with("[ca.tls.ee]\nkey_algorithm = \"ecdsa-p256\"\n"
+                          "valid_days = 397\n",
+                          ""),
+                     "missing section [ca.tls.ee]"));
   CHECK(unknown(in_ca("permited_dns = [\"example.ca\"]")) ==
         V{"[ca.tls] permited_dns: unknown key"});
   // The digest follows the signing key; it is not config any more.
   CHECK(unknown(in_root("digest = \"SHA-384\"")) ==
         V{"[root] digest: unknown key"});
+  // key_algorithm replaced it.
+  CHECK(unknown(in_root("curve = \"secp384r1\"")) ==
+        V{"[root] curve: unknown key"});
   CHECK(unknown(in_ca("ee_digest = \"SHA-256\"")) ==
         V{"[ca.tls] ee_digest: unknown key"});
   CHECK(unknown(in_root(ON_TOKEN + "\ntoken_label = \"ets-root\"") +
@@ -740,9 +774,9 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
         V{"stray: unknown key outside any section"});
 
   // A file that fails anyway lists them with its errors.
-  CHECK(rejected_for(
-      in_ca("stray = 1", with("curve = \"secp384r1\"", "curve = \"rsa2048\"")),
-      "[ca.tls] stray: unknown key"));
+  CHECK(rejected_for(in_ca("stray = 1", with("key_algorithm = \"ecdsa-p384\"",
+                                             "key_algorithm = \"rsa-2048\"")),
+                     "[ca.tls] stray: unknown key"));
 }
 
 TEST_CASE("cfg::load validates repository_host as a DNS host, optional :port") {
@@ -783,8 +817,8 @@ struct TempPki {
     config.pki.country_code = "CA";
     config.pki.repository_host = "pki.unit.ca";
     config.root.cn = "UT Root E1";
-    config.root.curve = "secp256r1"; // canonical (Config built by hand,
-                                     // no cfg::load validation here)
+    config.root.key_algorithm = "ecdsa-p256"; // (Config built by hand,
+                                              // no cfg::load validation here)
     config.root.valid_days = 3650;
     config.root.slug_prefix = "ut-root-e";
     config.root.slug = "ut-root-e1";
@@ -792,12 +826,12 @@ struct TempPki {
     ca.purpose = "tls";
     ca.profiles = {"server", "client"};
     ca.cn = "UT CA E1";
-    ca.curve = "secp256r1";
+    ca.key_algorithm = "ecdsa-p256";
     ca.valid_days = 3000;
     ca.slug_prefix = "ut-ca-e";
     ca.slug = "ut-ca-e1";
-    ca.ee_curve = "secp256r1";
-    ca.ee_valid_days = 90;
+    ca.ee.key_algorithm = "ecdsa-p256";
+    ca.ee.valid_days = 90;
     ca.policies = {{"server", {"1.3.6.1.4.1.32473.1.1"}},
                    {"client", {"1.3.6.1.4.1.32473.1.2"}}};
     config.cas.emplace(ca.purpose, std::move(ca));
@@ -890,12 +924,12 @@ TEST_CASE("an existing generation's key is found from the facts") {
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "f1.ut.ca", {}));
 
   // The config now describes another generation altogether: a different
-  // curve, and keys on a token that does not exist.
-  eff->root.curve = "secp521r1";
+  // key algorithm, and keys on a token that does not exist.
+  eff->root.key_algorithm = "ecdsa-p521";
   eff->root.key_backend = "pkcs11";
   eff->root.token_label = "nowhere";
   auto &tls = eff->cas.at("tls");
-  tls.curve = "secp521r1";
+  tls.key_algorithm = "ecdsa-p521";
   tls.key_backend = "pkcs11";
   tls.token_label = "nowhere";
 
@@ -922,7 +956,7 @@ TEST_CASE(
   // yca.toml as edited since init.
   cfg::Config file = t.config;
   auto &tls = file.cas.at("tls");
-  tls.curve = "secp384r1";
+  tls.key_algorithm = "ecdsa-p384";
   tls.valid_days = 1000;
   tls.slug_prefix = "ut-next-e";
   tls.permitted_dns = {"ut.ca"};
@@ -1503,7 +1537,7 @@ TEST_CASE("ca: init + issuance + revocation rules") {
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
   // The store returns the policy it applies, and only that.
-  CHECK(eff->cas.at("tls").ee_valid_days == 90);
+  CHECK(eff->cas.at("tls").ee.valid_days == 90);
   CHECK(eff->cas.at("tls").profiles == t.config.cas.at("tls").profiles);
   CHECK(eff->cas.at("tls").policies == t.config.cas.at("tls").policies);
   CHECK(eff->pki.repository_host == "pki.unit.ca");
@@ -1556,8 +1590,8 @@ TEST_CASE("ca: init + issuance + revocation rules") {
                            {{ca::San::Type::Uri, "spiffe://ut.ca/a"},
                             {ca::San::Type::Uri, "spiffe://ut.ca/b"}}));
 
-  // --valid override: [5m, ee_valid_days] - the policy is the ceiling,
-  // shorter is always allowed (ee_valid_days here: 90).
+  // --valid override: [5m, the EE valid_days] - the policy is the ceiling,
+  // shorter is always allowed (here: 90).
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "short.ut.ca", {},
                      std::chrono::hours(1)));
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "min.ut.ca", {},
@@ -1595,20 +1629,20 @@ TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
   SUBCASE("issuance policy is pending, and nothing was applied") {
     cfg::Config file = t.config;
     file.pki.org_name = "Other";
-    file.cas.at("tls").ee_valid_days = 45;
-    file.cas.at("tls").simple_dn = true;
+    file.cas.at("tls").ee.valid_days = 45;
+    file.cas.at("tls").ee.simple_dn = true;
     const auto d = ca::config_diff(file, *eff, t.dir);
     CHECK(d.pending == V{"[pki] org_name: Example -> Other",
-                         "[ca.tls] ee_valid_days: 90 -> 45",
-                         "[ca.tls] simple_dn: false -> true"});
+                         "[ca.tls.ee] valid_days: 90 -> 45",
+                         "[ca.tls.ee] simple_dn: false -> true"});
     CHECK(d.differs());
-    CHECK(ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 90);
+    CHECK(ca::load_config(t.dir)->cas.at("tls").ee.valid_days == 90);
   }
   SUBCASE("a longer lifetime is marked") {
     cfg::Config file = t.config;
-    file.cas.at("tls").ee_valid_days = 120;
+    file.cas.at("tls").ee.valid_days = 120;
     CHECK(ca::config_diff(file, *eff, t.dir).pending ==
-          V{"[ca.tls] ee_valid_days: 90 -> 120 (widens)"});
+          V{"[ca.tls.ee] valid_days: 90 -> 120 (widens)"});
   }
   SUBCASE("fields no ceremony reads must repeat the facts") {
     cfg::Config file = t.config;
@@ -1630,12 +1664,12 @@ TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
   SUBCASE("the next generation's parameters are information only") {
     cfg::Config file = t.config;
     auto &tls = file.cas.at("tls");
-    tls.curve = "secp384r1";
+    tls.key_algorithm = "ecdsa-p384";
     tls.valid_days = 1000;
     tls.slug_prefix = "ut-next-e";
     tls.permitted_dns = {"ut.ca"};
     const auto d = ca::config_diff(file, *eff, t.dir);
-    CHECK(d.next_gen == V{"[ca.tls] curve: secp256r1 -> secp384r1",
+    CHECK(d.next_gen == V{"[ca.tls] key_algorithm: ecdsa-p256 -> ecdsa-p384",
                           "[ca.tls] valid_days: 3000 -> 1000",
                           "[ca.tls] slug_prefix: ut-ca-e -> ut-next-e",
                           "[ca.tls] permitted_dns: none -> ut.ca"});
@@ -1662,8 +1696,8 @@ TEST_CASE("ca::config_apply moves the file's policy into the store") {
   REQUIRE(ca::init(t.config, t.dir, kPass));
   cfg::Config file = t.config;
   file.pki.repository_host = "pki2.unit.ca";
-  file.cas.at("tls").ee_valid_days = 120;
-  file.cas.at("tls").simple_dn = true;
+  file.cas.at("tls").ee.valid_days = 120;
+  file.cas.at("tls").ee.simple_dn = true;
 
   ca::ConfigDiff d;
   REQUIRE(ca::config_apply(file, t.dir, d));
@@ -1671,8 +1705,8 @@ TEST_CASE("ca::config_apply moves the file's policy into the store") {
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
   CHECK(eff->pki.repository_host == "pki2.unit.ca");
-  CHECK(eff->cas.at("tls").ee_valid_days == 120);
-  CHECK(eff->cas.at("tls").simple_dn);
+  CHECK(eff->cas.at("tls").ee.valid_days == 120);
+  CHECK(eff->cas.at("tls").ee.simple_dn);
   CHECK_FALSE(ca::config_diff(file, *eff, t.dir).differs());
 
   // Issuance runs on it at once.
@@ -1687,7 +1721,7 @@ TEST_CASE("ca::config_apply moves the file's policy into the store") {
   store::Database h((t.dir / "ca-store.db").string());
   CHECK(h.row_count("config_history") == 3);
   auto q = h.stmt("SELECT old,new FROM config_history WHERE "
-                  "section='ca.tls' AND key='ee_valid_days'");
+                  "section='ca.tls.ee' AND key='valid_days'");
   REQUIRE(q->step());
   CHECK(q->get_str(0) == "90");
   CHECK(q->get_str(1) == "120 (widens)");
@@ -1714,11 +1748,11 @@ TEST_CASE("ca::config_apply applies everything or nothing") {
   REQUIRE(ca::init(t.config, t.dir, kPass));
   const auto db = (t.dir / "ca-store.db").string();
   auto untouched = [&] {
-    return ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 90 &&
+    return ca::load_config(t.dir)->cas.at("tls").ee.valid_days == 90 &&
            store::Database(db).row_count("config_history") == 0;
   };
   cfg::Config file = t.config;
-  file.cas.at("tls").ee_valid_days = 45; // would apply on its own
+  file.cas.at("tls").ee.valid_days = 45; // would apply on its own
   ca::ConfigDiff d;
 
   SUBCASE("a field fixed in the store stops it") {
@@ -1737,7 +1771,7 @@ TEST_CASE("ca::config_apply applies everything or nothing") {
     // The next generation carries it.
     REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));
     CHECK(ca::config_apply(file, t.dir, d));
-    CHECK(ca::load_config(t.dir)->cas.at("tls").ee_valid_days == 45);
+    CHECK(ca::load_config(t.dir)->cas.at("tls").ee.valid_days == 45);
   }
   SUBCASE("a section leaves the store only once nothing of it is live") {
     file.cas.erase("cli");
@@ -1749,7 +1783,7 @@ TEST_CASE("ca::config_apply applies everything or nothing") {
     REQUIRE(ca::config_apply(file, t.dir, d));
     const auto eff = ca::load_config(t.dir);
     CHECK_FALSE(eff->cas.contains("cli"));
-    CHECK(eff->cas.at("tls").ee_valid_days == 45);
+    CHECK(eff->cas.at("tls").ee.valid_days == 45);
     store::Database h(db);
     auto q = h.stmt("SELECT new FROM config_history WHERE section='ca.cli'");
     REQUIRE(q->step());
@@ -1827,13 +1861,13 @@ TEST_CASE("the signature digest follows the signing key") {
     const char *root, *ca, *root_sig, *ca_sig;
   };
   for (const Chain &c :
-       {Chain{"secp384r1", "secp256r1", "ECDSA/SHA-384", "ECDSA/SHA-256"},
-        Chain{"secp521r1", "secp384r1", "ECDSA/SHA-512", "ECDSA/SHA-384"}}) {
+       {Chain{"ecdsa-p384", "ecdsa-p256", "ECDSA/SHA-384", "ECDSA/SHA-256"},
+        Chain{"ecdsa-p521", "ecdsa-p384", "ECDSA/SHA-512", "ECDSA/SHA-384"}}) {
     TempPki t;
-    t.config.root.curve = c.root;
+    t.config.root.key_algorithm = c.root;
     auto &tls = t.config.cas.at("tls");
-    tls.curve = c.ca;
-    tls.ee_curve = "secp521r1"; // the leaf key has no say
+    tls.key_algorithm = c.ca;
+    tls.ee.key_algorithm = "ecdsa-p521"; // the leaf key has no say
     REQUIRE(ca::init(t.config, t.dir, kPass));
     auto eff = ca::load_config(t.dir);
     REQUIRE(eff.has_value());
@@ -1862,9 +1896,10 @@ TEST_CASE("subjectKeyIdentifier is one fixed hash, whatever signs") {
   TempPki t;
   // A P-384 chain, signing with SHA-384: nothing here would yield SHA-256
   // unless the identifier ignores the signature digest.
-  t.config.root.curve = "secp384r1";
+  t.config.root.key_algorithm = "ecdsa-p384";
   auto &tls = t.config.cas.at("tls");
-  tls.curve = tls.ee_curve = "secp384r1";
+  tls.key_algorithm = "ecdsa-p384";
+  tls.ee.key_algorithm = "ecdsa-p384";
   REQUIRE(ca::init(t.config, t.dir, kPass));
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());

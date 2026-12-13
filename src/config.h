@@ -41,8 +41,8 @@ struct Pkcs11 {
 struct CaFields {
   // The CA certificate's Common Name.
   std::string cn;
-  // The CA key's ECDSA curve.
-  std::string curve;
+  // The CA key's algorithm, a keyalg identifier.
+  std::string key_algorithm;
   // The CA certificate's validity in days.
   int valid_days = 0;
   // Configured stable part of the slug; the full slug is
@@ -58,18 +58,13 @@ struct CaFields {
   std::string token_label;
 };
 
-// [ca.<purpose>]: one issuing CA, dedicated to the profiles it lists.
-struct SigningCa : CaFields {
-  // The section key: a stable identifier for this CA's lineage.
-  std::string purpose;
-  // The EE profiles this CA issues. Each profile belongs to exactly one
-  // CA, which is how issuance routes to an issuer.
-  std::vector<std::string> profiles;
-  // The end-entity key's ECDSA curve.
-  std::string ee_curve;
+// [ca.<purpose>.ee]: how the end-entity certificates of one CA are issued.
+struct Ee {
+  // The algorithm of the keys `create` generates, a keyalg identifier.
+  std::string key_algorithm;
   // Default and ceiling for EE validity under this CA. Per CA because the
   // ceiling is profile policy, not a property of the deployment.
-  int ee_valid_days = 0;
+  int valid_days = 0;
   // Reduce the subject DN of the certificates this CA issues to the CN
   // alone, dropping the organizational attributes (C and O) every DN here
   // otherwise carries. It governs what the CA issues, not its own
@@ -80,6 +75,17 @@ struct SigningCa : CaFields {
   // subject must be organizational (profile::Def::full_dn) refuses the knob at
   // load.
   bool simple_dn = false;
+};
+
+// [ca.<purpose>]: one issuing CA, dedicated to the profiles it lists.
+struct SigningCa : CaFields {
+  // The section key: a stable identifier for this CA's lineage.
+  std::string purpose;
+  // The EE profiles this CA issues. Each profile belongs to exactly one
+  // CA, which is how issuance routes to an issuer.
+  std::vector<std::string> profiles;
+  // [ca.<purpose>.ee]
+  Ee ee;
   // Optional nameConstraints permitted subtrees. Absent means the CA is
   // bounded only by its EKU, which bounds what a certificate may be used
   // for but not who it may be issued to.

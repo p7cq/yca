@@ -257,9 +257,9 @@ yca-acme [flags]
 --store       passed through to yca --store
 --id          enrolled identity used for signing (default acme)
 --valid       validity requested per issuance, passed to `yca sign --valid`
-              (e.g. 90d). The CA validates it: [5m, ee_valid_days], the
+              (e.g. 90d). The CA validates it: [5m, its EE valid_days], the
               applied policy being the ceiling. Empty (default): the CA
-              issues at its ee_valid_days policy. This is the lever for
+              issues at its EE valid_days policy. This is the lever for
               short ACME certificates without touching the CA config -
               set it in the systemd unit and restart the daemon.
 --http01-port port the validator connects to on identifiers (default 80)
@@ -594,13 +594,13 @@ certbot 30 days before expiry, both **too early** for long-lived certs
 and refused with `serverInternal` at finalize. Align them:
 
 The effective leaf lifetime is the daemon's `--valid` when set, else the
-CA's `ee_valid_days`:
+CA's EE `valid_days`:
 
 | Leaf lifetime  | Earliest renewal age | acme.sh            | certbot (renew_before_expiry) |
 |----------------|----------------------|--------------------|-------------------------------|
 | 90 (`--valid 90d`) | 61 days          | `--days 61`        | 29 days                       |
 | 180            | 121 days             | `--days 121`       | 59 days                       |
-| 398 (ee_valid_days default) | 267 days | `--days 267`      | 131 days                      |
+| 398 (EE valid_days default) | 267 days | `--days 267`      | 131 days                      |
 
 (Earliest age = just past 67% of the lifetime. A refused renewal is
 harmless - the client retries on its schedule - but a cron that retries a

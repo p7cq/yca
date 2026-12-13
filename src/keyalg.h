@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iterator>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -71,6 +72,16 @@ inline const Def *of_key(const Botan::Public_Key &key) {
         *group == Botan::EC_Group::from_name(d.group))
       return &d;
   return nullptr;
+}
+
+// The EC group a configured identifier generates on, by Botan's name.
+// Throws for one this build cannot use.
+inline std::string group_of(std::string_view id) {
+  const Def *alg = find(id);
+  if (!alg || !alg->supported)
+    throw std::runtime_error("no supported key algorithm '" + std::string(id) +
+                             "'");
+  return std::string(alg->group);
 }
 
 } // namespace keyalg

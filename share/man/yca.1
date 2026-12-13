@@ -37,13 +37,13 @@ issuing CA its profiles, policy OIDs and EE settings); every other
 command runs on that, and only warns about a problem in the file or a
 difference from the store (see \fBconfig diff\fR).
 Per\-issuance flexibility is \fB\-\-valid\fR, capped by
-\fBee_valid_days\fR.
+\fBvalid_days\fR of \fB[ca.<purpose>.ee]\fR.
 .PP
 Subject DNs are encoded \fBC\fR, \fBO\fR, \fBCN\fR, from the most general
 component to the most specific, as X.500 prescribes and as every publicly
 trusted certificate does. The order is significant rather than cosmetic: a
 \fBdirectoryName\fR name constraint is compared position by position. A CA
-certificate always carries the full DN; \fB[ca.<purpose>] simple_dn =
+certificate always carries the full DN; \fB[ca.<purpose>.ee] simple_dn =
 true\fR reduces the leaves that CA issues to the bare \fBCN\fR, and is
 refused on a CA carrying a profile whose subject must be organizational
 (\fBemail\fR).
@@ -97,8 +97,8 @@ address (use \fBip\fR). A
 the \fBspiffe\fR scheme must be a valid SPIFFE ID; at most one
 \fBuri\fR per certificate (an X509\-SVID carries exactly one).
 \fB\-\-valid\fR
-requests a shorter validity for this one issuance, range [5m,
-\fBee_valid_days\fR]: the configured policy is both the default and the
+requests a shorter validity for this one issuance, range [5m, the CA's EE
+\fBvalid_days\fR]: the applied policy is both the default and the
 ceiling, a request below it is always allowed; nothing is persisted. One
 active certificate per (CN, profile); once the active one has
 less than 33% of its lifetime left, an overlapping successor may be issued
@@ -118,7 +118,7 @@ Issue an end-entity certificate from an external PKCS#10 CSR, gated by a
 valid (\fIid\fR, \fInonce\fR) pair from \fBget nonce\fR; the nonce is
 consumed on success (single use). \fIcsr\fR is inline PEM, \fB\-\fR for
 standard input, or a file path (PEM/DER auto-detected). Only the public key
-(ECDSA on the \fBee_curve\fR curve), the subject CN and the supported SANs
+(of the CA's EE \fBkey_algorithm\fR), the subject CN and the supported SANs
 (dns, email, IPv4, URI) are taken from the CSR; every other requested
 extension is ignored and the CA dictates the profile. The subject DN is
 rebuilt from the CA's own configuration, so a requested
@@ -163,7 +163,8 @@ already names a generation. Prints the new CN on standard output.
 \fBrenew\fR \fIsigning\-ca\fR [\fB\-\-purpose\fR \fIp\fR] \fB\-\-new\-cn\fR \fIcn\fR
 Create the next generation of one issuing CA: a fresh key and the
 certificate \fB[ca.\fIp\fB]\fR describes in \fByca.toml\fR as it stands
-(curve, lifetime, slug prefix, key backend and token, name constraints),
+(key algorithm, lifetime, slug prefix, key backend and token, name
+constraints),
 under the new display name \fIcn\fR, signed by the active root, so this
 brings the root key online like a root CRL refresh. The file must be
 valid. The slug is derived (the CA's \fBslug_prefix\fR plus the
@@ -235,7 +236,7 @@ those need \fBrenew signing-ca\fR before they can be applied.
 \fBconfig\fR \fIapply\fR
 Make the pending issuance policy of \fByca.toml\fR the applied one:
 \fB[pki]\fR, the PKCS#11 module, and per issuing CA its profiles, policy
-OIDs, \fBee_curve\fR, \fBee_valid_days\fR and \fBsimple_dn\fR. Effective
+OIDs and its \fB[ca.\fIp\fB.ee]\fR table. Effective
 at once; prints each change, marking with \fB(widens)\fR one that loosens
 the policy, and records it in the store (table \fBconfig_history\fR).
 Applies everything or nothing: refused, with exit status 1, while the

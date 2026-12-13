@@ -54,7 +54,7 @@ active certs, `get`/`revoke` operate on the newest (revoke again to clear
 the older).
 
 A certificate may never outlive its issuer: once the requested validity
-(`ee_valid_days` or `--valid`) would end after the signing
+(the EE `valid_days` or `--valid`) would end after the signing
 CA's own `notAfter`, issuance (`create` and `sign` alike) is refused - lower
 the configured validity, or renew the signing CA.
 
@@ -68,8 +68,8 @@ from the CSR - every other requested extension (basicConstraints, keyUsage,
 EKU, ...) is ignored - the CA dictates the profile.
 
 **Requester side** - generate the key and CSR with openssl (the key must be
-ECDSA on the issuing CA's configured `ee_curve`; `prime256v1` is the OpenSSL name
-for `secp256r1`):
+of the issuing CA's EE `key_algorithm`; for `ecdsa-p256` the OpenSSL curve
+name is `prime256v1`):
 
 ```bash
 openssl ecparam -genkey -name prime256v1 -noout -out server.key
@@ -179,7 +179,7 @@ Verify what was issued - the hostile parts of a CSR never survive:
 yca get server --cn server.example.ca | openssl x509 -noout -subject \
     -ext basicConstraints,keyUsage,extendedKeyUsage,subjectAltName
 # subject=CN=server.example.ca          <- DN rebuilt by the CA; bare CN
-#                                          because [ca.tls] sets simple_dn
+#                                          because [ca.tls.ee] sets simple_dn
 # CA:FALSE, Digital Signature, TLS Web Server Authentication
 # DNS:example.ca, DNS:server.example.ca <- DNS:CN always added
 ```
@@ -411,7 +411,7 @@ loads the root key, so the routine job does not touch it. Each refresh
 (and each revoke) also prunes entries whose certificate has expired, per
 RFC 5280 3.3: an entry stays until one scheduled CRL issued beyond the
 certificate's validity has carried it, then drops off. The CRL therefore
-holds at most `ee_valid_days` worth of revocations regardless of the CA's
+holds at most the EE `valid_days` worth of revocations regardless of the CA's
 age; the store's `cert_index` keeps the full revocation history. Without
 a refresh, strict CRL checkers consider a CRL stale once its `nextUpdate`
 passes, so the timers matter.
@@ -441,8 +441,8 @@ flowchart LR
 
 | Setting | Takes effect with |
 |---|---|
-| `[pki]`, `[pkcs11] module`, and per issuing CA `profiles`, `policies`, `ee_curve`, `ee_valid_days`, `simple_dn` | `yca config apply` |
-| an issuing CA's `curve`, `valid_days`, `slug_prefix`, `key_backend`, `token_label`, `permitted_dns`, `permitted_email` | the next `yca renew signing-ca` |
+| `[pki]`, `[pkcs11] module`, and per issuing CA `profiles`, `policies` and its `[ca.<purpose>.ee]` table | `yca config apply` |
+| an issuing CA's `key_algorithm`, `valid_days`, `slug_prefix`, `key_backend`, `token_label`, `permitted_dns`, `permitted_email` | the next `yca renew signing-ca` |
 | a new `[ca.<purpose>]` | `yca add signing-ca` |
 | `[root]`, an issuing CA's `cn` | never: the file can only repeat the store |
 
@@ -465,11 +465,11 @@ command (on stderr and in `yca.log`).
 ```bash
 yca config diff
 pending, applied by 'yca config apply':
-  [ca.tls] ee_valid_days: 90 -> 398 (widens)
+  [ca.tls.ee] valid_days: 90 -> 398 (widens)
 fixed in the store, correct yca.toml:
   [root] valid_days: 9000 in yca.toml, 8192 in the root certificate
 next generation, used by 'yca renew signing-ca':
-  [ca.tls] curve: secp384r1 -> secp256r1
+  [ca.tls] key_algorithm: ecdsa-p384 -> ecdsa-p256
 not created, run 'yca add signing-ca':
   [ca.mail]
 ```
@@ -497,7 +497,7 @@ whole apply.
 
 ```bash
 yca config apply
-[ca.tls] ee_valid_days: 90 -> 398 (widens)
+[ca.tls.ee] valid_days: 90 -> 398 (widens)
 ```
 
 `(widens)` marks a change that loosens the policy. Each applied change is
@@ -539,13 +539,15 @@ sudoedit /etc/yca/yca.toml
 # [ca.email]
 # profiles = ["email"]
 # cn = "Email CA E1"
-# curve = "secp384r1"
+# key_algorithm = "ecdsa-p384"
 # valid_days = 1194
 # slug_prefix = "ca-email-e"
-# ee_curve = "secp256r1"
-# ee_valid_days = 825
 # permitted_email = ["example.ca"]
 # policies = { email = ["1.3.6.1.4.1.32473.1.3"] }
+#
+# [ca.email.ee]
+# key_algorithm = "ecdsa-p256"
+# valid_days = 825
 
 # 2. Create it (root key online)
 yca add signing-ca --purpose email
@@ -577,15 +579,15 @@ own scenario in CA rotation.
 
 | Trigger | Urgency | What it looks like |
 |---|---|---|
-| aging out | calendar | issuance stops `ee_valid_days` before the issuing CA's `notAfter`; renew well before that |
+| aging out | calendar | issuance stops the EE `valid_days` before the issuing CA's `notAfter`; renew well before that |
 | key compromise | hours | renew, re-issue, then revoke the old generation |
-| policy migration | calendar | new curve, token or name constraints: edit `[ca.<purpose>]` first; behaves like an aging-out renewal |
+| policy migration | calendar | new key algorithm, token or name constraints: edit `[ca.<purpose>]` first; behaves like an aging-out renewal |
 
 The aging-out horizon is visible without any new tooling:
 
 ```bash
 yca list --expiring 398     # an issuing CA appears once it is within
-                            # its own ee_valid_days of its notAfter
+                            # its own EE valid_days of its notAfter
 ```
 
 Do not wait for that: at that point issuance is about to start refusing.
@@ -604,7 +606,8 @@ Do not wait for that: at that point issuance is about to start refusing.
   keypair (the new generation gets its own, labeled with its slug).
 - **`yca.toml` as the new generation should be**: the renewal builds the
   certificate from the file's `[pki]` and `[ca.<purpose>]`, not from what
-  generation 1 was created with. `curve`, `valid_days`, `slug_prefix`,
+  generation 1 was created with. `key_algorithm`, `valid_days`,
+  `slug_prefix`,
   `key_backend`, `token_label`, `permitted_dns` and `permitted_email` may
   all differ from the previous generation, which keeps its own key, token
   and CRL. A slug that an existing generation already carries is refused.

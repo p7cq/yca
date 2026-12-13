@@ -14,6 +14,7 @@
 
 #include "app.h"
 #include "ca_detail.h"
+#include "keyalg.h"
 #include "log.h"
 #include "util.h"
 
@@ -74,13 +75,14 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
 
   const std::string md = signature_digest(*sign_key);
   Botan::X509_CA issuer(*sign_cert, *sign_key, md, rng);
-  Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
+  Botan::EC_Group grp =
+      Botan::EC_Group::from_name(keyalg::group_of(ca_cfg->ee.key_algorithm));
   Botan::ECDSA_PrivateKey ee_key(rng, grp); // reused for all seeded certs
 
   const auto now = Clock::now();
   const Botan::X509_Time nb(now - std::chrono::days(2));
   const Botan::X509_Time active_na(now +
-                                   std::chrono::days(ca_cfg->ee_valid_days));
+                                   std::chrono::days(ca_cfg->ee.valid_days));
   const Botan::X509_Time expired_na(now - std::chrono::days(1));
 
   std::vector<Botan::CRL_Entry> revoked;
@@ -106,7 +108,7 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
     auto cert = Botan::X509_CA::make_cert(
         issuer.signature_op(), rng, issuer.algorithm_identifier(), ee_pub, nb,
         status == 'e' ? expired_na : active_na, sign_cert->subject_dn(),
-        subject_dn(config.pki, cn, ca_cfg->simple_dn), ext);
+        subject_dn(config.pki, cn, ca_cfg->ee.simple_dn), ext);
     store.insert_cert(cert);
     index_cert(*dbh, cert, server ? "server" : "client", sign.purpose,
                status == 'r' ? "revoked" : "active",

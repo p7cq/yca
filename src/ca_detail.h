@@ -131,7 +131,7 @@ std::string signature_digest(const Botan::Public_Key &key);
 // issuer does - and says so on the error channel. Past the issuer's notAfter
 // the whole chain fails validation (RFC 5280), so the leaf's tail would be
 // dead weight: issuance must stop. The config loader only guarantees
-// ee_valid_days < signing_ca_valid_days at init time; this is the
+// the EE valid_days < the CA's valid_days at init time; this is the
 // runtime guard against the signing CA aging past the difference.
 bool outlives_issuer(const Botan::X509_Certificate &issuer,
                      std::chrono::seconds validity);

@@ -57,7 +57,7 @@ inline constexpr int default_list_window_days = 30;
 inline constexpr int default_list_limit = 50;
 
 // The --valid floor: below 5 minutes clock skew makes a certificate dead
-// on arrival. The ceiling is the effective ee_valid_days policy (the
+// on arrival. The ceiling is the applied [ca.*.ee] valid_days (the
 // industry model: the CA sets a maximum, a request may always be shorter).
 inline constexpr int min_valid_override_minutes = 5;
 

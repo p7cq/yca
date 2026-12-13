@@ -72,7 +72,7 @@ struct Def {
 inline constexpr Def kDefs[] = {
     // The TLS profiles are the only ones with no use for an organizational
     // subject: a server is named by its dNSName SANs and a client by the
-    // SAN its relying party matches, so [ca.*] simple_dn may reduce them.
+    // SAN its relying party matches, so [ca.*.ee] simple_dn may reduce them.
     {"server", "1.3.6.1.5.5.7.3.1", false, Subject::DnsCn, false, 398, false,
      ""},
     {"client", "1.3.6.1.5.5.7.3.2", false, Subject::RequireSan, false, 398,

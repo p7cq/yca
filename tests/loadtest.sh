@@ -26,19 +26,21 @@ repository_host = "pki.test.ca"
 
 [root]
 cn = "TTS Root Load Test"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8192
 slug_prefix = "tts-root-load-e"
 
 [ca.tls]
 profiles = ["server", "client"]
 cn = "CA Load Test"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "ca-load-e"
-ee_curve = "secp256r1"
-ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
+
+[ca.tls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 397
 EOF
 
 export CA_STORE_PASSPHRASE=loadtest

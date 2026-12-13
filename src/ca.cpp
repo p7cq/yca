@@ -833,16 +833,16 @@ KeyValues global_policy(const cfg::Config &c) {
 
 // One issuing CA's applied policy. Called for each CA a ceremony creates.
 void record_policy(store::Database &db, const cfg::SigningCa &ca) {
-  auto ins = db.stmt(std::format(
-      "INSERT INTO {} (purpose,profiles,policies,ee_curve,ee_valid_days,"
-      "simple_dn) VALUES (?1,?2,?3,?4,?5,?6)",
-      app::purpose_table));
+  auto ins = db.stmt(
+      std::format("INSERT INTO {} (purpose,profiles,policies,ee_key_algorithm,"
+                  "ee_valid_days,ee_simple_dn) VALUES (?1,?2,?3,?4,?5,?6)",
+                  app::purpose_table));
   ins->bind(1, ca.purpose);
   ins->bind(2, join_profiles(ca.profiles));
   ins->bind(3, join_policies(ca.policies));
-  ins->bind(4, ca.ee_curve);
-  ins->bind(5, static_cast<std::size_t>(ca.ee_valid_days));
-  ins->bind(6, static_cast<std::size_t>(ca.simple_dn ? 1 : 0));
+  ins->bind(4, ca.ee.key_algorithm);
+  ins->bind(5, static_cast<std::size_t>(ca.ee.valid_days));
+  ins->bind(6, static_cast<std::size_t>(ca.ee.simple_dn ? 1 : 0));
   ins->spin();
 }
 
@@ -851,12 +851,13 @@ CaGen first_gen(const std::string &purpose, const cfg::CaFields &ca) {
   return {purpose, 1, ca.cn, ca.slug, ca.key_backend, ca.token_label};
 }
 
-// The curve of a CA certificate's key, by Botan's name.
-std::string curve_of(const Botan::X509_Certificate &cert) {
+// The key algorithm of a CA certificate.
+const keyalg::Def &key_algorithm_of(const Botan::X509_Certificate &cert) {
   const keyalg::Def *alg = keyalg::of_key(*cert.subject_public_key());
-  if (!alg || alg->group.empty())
-    throw std::runtime_error("CA certificate key is not on a supported curve");
-  return std::string(alg->group);
+  if (!alg)
+    throw std::runtime_error(
+        "The CA certificate key algorithm is not supported");
+  return *alg;
 }
 
 // Records `g` as the active generation of its CA, with where its key lives.
@@ -882,9 +883,9 @@ void create_schema(store::Database &db) {
                               app::config_table));
   db.create_table(std::format("CREATE TABLE {} ("
                               "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
-                              "NULL, policies TEXT NOT NULL, ee_curve TEXT "
-                              "NOT NULL, ee_valid_days INTEGER NOT NULL, "
-                              "simple_dn INTEGER NOT NULL)",
+                              "NULL, policies TEXT NOT NULL, ee_key_algorithm "
+                              "TEXT NOT NULL, ee_valid_days INTEGER NOT "
+                              "NULL, ee_simple_dn INTEGER NOT NULL)",
                               app::purpose_table));
   db.create_table(
       "CREATE TABLE cert_index ("
@@ -1006,8 +1007,9 @@ ca_key(const cfg::Config &config, const ca::Secrets &secrets,
        const Botan::X509_Certificate &cert, const CaGen &ca,
        TokenSessions &tokens) {
   if (ca.key_backend == "pkcs11") {
-    auto key = open_token(config, secrets, tokens, ca, /*read_write=*/false)
-                   .find_keypair(ca.slug, curve_of(cert));
+    auto key =
+        open_token(config, secrets, tokens, ca, /*read_write=*/false)
+            .find_keypair(ca.slug, std::string(key_algorithm_of(cert).group));
     if (!key)
       throw std::runtime_error(
           std::format("CA key '{}' not found on the token", ca.slug));
@@ -1020,8 +1022,10 @@ ca_key(const cfg::Config &config, const ca::Secrets &secrets,
 // in-memory ECDSA that the caller persists encrypted into the store.
 std::shared_ptr<const Botan::Private_Key>
 make_ca_key(const cfg::Config &config, const ca::Secrets &secrets,
-            TokenSessions &tokens, const CaGen &ca, const std::string &curve,
+            TokenSessions &tokens, const CaGen &ca,
+            const std::string &key_algorithm,
             Botan::RandomNumberGenerator &rng) {
+  const std::string curve = keyalg::group_of(key_algorithm);
   if (ca.key_backend == "pkcs11")
     return token_ca_key(
         open_token(config, secrets, tokens, ca, /*read_write=*/true), ca.slug,
@@ -1107,8 +1111,8 @@ bool create(const cfg::Config &config, const fs::path &db_path,
 
   const CaGen root = first_gen("root", config.root);
   TokenSessions tokens;
-  auto root_key =
-      make_ca_key(config, secrets, tokens, root, config.root.curve, rng);
+  auto root_key = make_ca_key(config, secrets, tokens, root,
+                              config.root.key_algorithm, rng);
 
   // The anchor, self-signed. Not via X509::create_self_signed_cert (see
   // detail::subject_dn): assembled here, issuer DN equal to the subject.
@@ -1135,7 +1139,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
   std::vector<Minted> minted;
   for (const auto &[purpose, ca] : config.cas) {
     auto key = make_ca_key(config, secrets, tokens, first_gen(purpose, ca),
-                           ca.curve, rng);
+                           ca.key_algorithm, rng);
     const std::vector<uint8_t> pub = Botan::X509::BER_encode(*key);
     auto cert = Botan::X509_CA::make_cert(
         issuer.signature_op(), rng, issuer.algorithm_identifier(), pub,
@@ -1255,10 +1259,11 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
     if (root.key_backend == "pkcs11")
       root_key = token_ca_key(
           open_token(config, secrets, tokens, root, /*read_write=*/true),
-          root.slug, curve_of(*root_cert));
+          root.slug, std::string(key_algorithm_of(*root_cert).group));
     else
       root_key = store.find_key(*root_cert);
-    new_key = make_ca_key(config, secrets, tokens, next, ca_cfg.curve, rng);
+    new_key =
+        make_ca_key(config, secrets, tokens, next, ca_cfg.key_algorithm, rng);
   } catch (const std::exception &e) {
     log::error("cannot load the CA keys (wrong {}?): {}",
                secret_word_both(root, next), e.what());
@@ -1597,17 +1602,17 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
   c.pkcs11.module = S("pkcs11.module");
 
   auto cas = dbh->stmt(std::format(
-      "SELECT purpose,profiles,policies,ee_curve,ee_valid_days,simple_dn "
-      "FROM {}",
+      "SELECT purpose,profiles,policies,ee_key_algorithm,ee_valid_days,"
+      "ee_simple_dn FROM {}",
       app::purpose_table));
   while (cas->step()) {
     cfg::SigningCa ca;
     ca.purpose = cas->get_str(0);
     ca.profiles = split_profiles(cas->get_str(1));
     ca.policies = split_policies(cas->get_str(2));
-    ca.ee_curve = cas->get_str(3);
-    ca.ee_valid_days = static_cast<int>(cas->get_size_t(4));
-    ca.simple_dn = cas->get_size_t(5) != 0;
+    ca.ee.key_algorithm = cas->get_str(3);
+    ca.ee.valid_days = static_cast<int>(cas->get_size_t(4));
+    ca.ee.simple_dn = cas->get_size_t(5) != 0;
     c.cas.emplace(ca.purpose, std::move(ca));
   }
   // An initialized store always holds at least one issuing CA; without one
@@ -1693,7 +1698,8 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
                                            where));
     };
     fact("cn", file.root.cn, root.cn, is);
-    fact("curve", file.root.curve, curve_of(*cert), is);
+    fact("key_algorithm", file.root.key_algorithm,
+         std::string(key_algorithm_of(*cert).id), is);
     fact("valid_days", num(file.root.valid_days), num(lifetime_days(*cert)),
          is);
     fact("slug_prefix", file.root.slug_prefix, slug_prefix_of(root),
@@ -1717,10 +1723,13 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
     pend(name, "policies",
          was.policies.empty() ? "none" : join_policies(was.policies),
          ca.policies.empty() ? "none" : join_policies(ca.policies));
-    pend(name, "ee_curve", was.ee_curve, ca.ee_curve);
-    pend(name, "ee_valid_days", num(was.ee_valid_days), num(ca.ee_valid_days),
-         ca.ee_valid_days > was.ee_valid_days ? " (widens)" : "");
-    pend(name, "simple_dn", flag(was.simple_dn), flag(ca.simple_dn));
+    pend(name + ".ee", "key_algorithm", was.ee.key_algorithm,
+         ca.ee.key_algorithm);
+    pend(name + ".ee", "valid_days", num(was.ee.valid_days),
+         num(ca.ee.valid_days),
+         ca.ee.valid_days > was.ee.valid_days ? " (widens)" : "");
+    pend(name + ".ee", "simple_dn", flag(was.ee.simple_dn),
+         flag(ca.ee.simple_dn));
 
     // The CN names generation 1 only; later ones are named by renew.
     auto first = dbh->stmt("SELECT cn FROM ca_cert_index WHERE "
@@ -1742,7 +1751,8 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
         for (const auto &lack : not_covered(*cert, ca, *def))
           d.blocked.push_back(sec + "the active CA certificate " + lack);
     using T = Botan::GeneralName::NameType;
-    differs(d.next_gen, sec + "curve", curve_of(*cert), ca.curve);
+    differs(d.next_gen, sec + "key_algorithm",
+            std::string(key_algorithm_of(*cert).id), ca.key_algorithm);
     differs(d.next_gen, sec + "valid_days", num(lifetime_days(*cert)),
             num(ca.valid_days));
     differs(d.next_gen, sec + "slug_prefix", slug_prefix_of(g), ca.slug_prefix);
@@ -1830,10 +1840,10 @@ namespace {
 
 bool check_valid_override(const cfg::SigningCa &ca, std::chrono::seconds v) {
   if (v >= std::chrono::minutes(app::min_valid_override_minutes) &&
-      v <= std::chrono::days(ca.ee_valid_days))
+      v <= std::chrono::days(ca.ee.valid_days))
     return true;
-  log::error("--valid must be in [{}m, {}d] (up to ee_valid_days)",
-             app::min_valid_override_minutes, ca.ee_valid_days);
+  log::error("--valid must be in [{}m, {}d] (up to [ca.{}.ee] valid_days)",
+             app::min_valid_override_minutes, ca.ee.valid_days, ca.purpose);
   return false;
 }
 
@@ -1858,7 +1868,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   if (!ca_cfg)
     return false;
   const std::chrono::seconds validity = valid_override.value_or(
-      std::chrono::seconds(std::chrono::days(ca_cfg->ee_valid_days)));
+      std::chrono::seconds(std::chrono::days(ca_cfg->ee.valid_days)));
   if (valid_override && !check_valid_override(*ca_cfg, *valid_override))
     return false;
 
@@ -2000,7 +2010,8 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   if (duplicate())
     return Refusal::RenewalWindow;
 
-  Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
+  Botan::EC_Group grp =
+      Botan::EC_Group::from_name(keyalg::group_of(ca_cfg->ee.key_algorithm));
   Botan::ECDSA_PrivateKey ee_key(rng, grp);
 
   const std::vector<uint8_t> pub = Botan::X509::BER_encode(ee_key);
@@ -2010,7 +2021,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   auto ee_cert = Botan::X509_CA::make_cert(
       issuer.signature_op(), rng, issuer.algorithm_identifier(), pub,
       Botan::X509_Time(tp), Botan::X509_Time(tp + validity),
-      sign_cert->subject_dn(), subject_dn(config.pki, cn, ca_cfg->simple_dn),
+      sign_cert->subject_dn(), subject_dn(config.pki, cn, ca_cfg->ee.simple_dn),
       ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug, pub, an));
 
   if (!release_ee(ee_cert, *sign_cert, *root_cert))
@@ -2185,11 +2196,10 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   }
 
   // Key policy: same as internally generated EE keys.
-  auto pub = req->subject_public_key();
-  const auto *ec = dynamic_cast<const Botan::EC_PublicKey *>(pub.get());
-  if (pub->algo_name() != "ECDSA" || !ec ||
-      ec->domain() != Botan::EC_Group::from_name(ca_cfg->ee_curve)) {
-    log::error("CSR public key must be ECDSA on {}", ca_cfg->ee_curve);
+  const auto pub = req->subject_public_key();
+  const keyalg::Def *csr_alg = keyalg::of_key(*pub);
+  if (!csr_alg || csr_alg->id != ca_cfg->ee.key_algorithm) {
+    log::error("CSR key must be {}", ca_cfg->ee.key_algorithm);
     return false;
   }
 
@@ -2312,7 +2322,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   const std::chrono::seconds validity = valid_override.value_or(
-      std::chrono::seconds(std::chrono::days(ca_cfg->ee_valid_days)));
+      std::chrono::seconds(std::chrono::days(ca_cfg->ee.valid_days)));
   // The trust anchor of the post-sign validation (see release_ee).
   auto root_cert = load_ca_cert(store_dir, active_ca(*dbh, "root").slug);
   if (!root_cert) {
@@ -2384,7 +2394,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
       issuer.signature_op(), rng, issuer.algorithm_identifier(),
       req->raw_public_key(), Botan::X509_Time(tp),
       Botan::X509_Time(tp + validity), sign_cert->subject_dn(),
-      subject_dn(config.pki, cn, ca_cfg->simple_dn),
+      subject_dn(config.pki, cn, ca_cfg->ee.simple_dn),
       ee_extensions(config, *ca_cfg, *prof, *sign_cert, sign.slug,
                     req->raw_public_key(), an));
 

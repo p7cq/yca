@@ -16,8 +16,8 @@ flowchart LR
 
 ## Limitations
 
-- **ECDSA only.** Known curves: `secp256r1`, `secp384r1`, `secp521r1`
-  (verbatim Botan names only). The signature digest follows the signing
+- **ECDSA only.** Key algorithms, for CA and EE keys alike: `ecdsa-p256`,
+  `ecdsa-p384`, `ecdsa-p521`. The signature digest follows the signing
   key: SHA-256, SHA-384 and SHA-512 respectively.
 - **Narrow HSM support.** The `PKCS#11` key backend is tested against
   SoftHSM2 and the Nitrokey HSM 2 via OpenSC only.
@@ -63,26 +63,31 @@ Default configuration file is `./yca.toml` and can be overridden with `--config`
 
 Shared by `[root]` and `[ca.<purpose>]`
 
-| Key           | Description                                                                                |
-| ------------- | ------------------------------------------------------------------------------------------ |
-| `cn`          | CA display name (`CN`)                                                                     |
-| `curve`       | CA key curve                                                                               |
-| `valid_days`  | CA certificate validity                                                                    |
-| `slug_prefix` | file/URL identifier; the slug is `<slug_prefix><generation>` (`<generation>` is 1 at init) |
-| `key_backend` | `internal` (default: software key, passphrase-encrypted in the store) or `pkcs11`          |
-| `token_label` | this CA's token; only with `key_backend = "pkcs11"`, defaults to `[pkcs11] token_label`    |
+| Key             | Description                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `cn`            | CA display name (`CN`)                                                                     |
+| `key_algorithm` | CA key algorithm                                                                           |
+| `valid_days`    | CA certificate validity                                                                    |
+| `slug_prefix`   | file/URL identifier; the slug is `<slug_prefix><generation>` (`<generation>` is 1 at init) |
+| `key_backend`   | `internal` (default: software key, passphrase-encrypted in the store) or `pkcs11`          |
+| `token_label`   | this CA's token; only with `key_backend = "pkcs11"`, defaults to `[pkcs11] token_label`    |
 
 `[ca.<purpose>]` adds
 
 | Key               | Description                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `profiles`        | the EE profiles this CA issues, from `server`, `client`, `email`                                                                                         |
-| `ee_curve`        | EE key curve                                                                                                                                             |
-| `ee_valid_days`   | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email`                                           |
-| `simple_dn`       | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                                                               |
 | `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`; a name outside them is refused at issuance |
 | `permitted_email` | optional `nameConstraints` permitted subtrees, as FQDNs; `example.ca` means every mailbox at that host, `.example.ca` every mailbox in a subdomain of it |
 | `policies`        | optional `{ <profile> = [OIDs] }`: the CertificatePolicies OIDs each profile's certificates carry, verbatim; only for profiles listed in `profiles`      |
+
+`[ca.<purpose>.ee]`, how that CA's end-entity certificates are issued
+
+| Key             | Description                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------- |
+| `key_algorithm` | EE key algorithm                                                                                               |
+| `valid_days`    | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email` |
+| `simple_dn`     | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                     |
 
 Constraints:
 
@@ -92,12 +97,12 @@ Constraints:
   not `root`.
 - `country_code` is two letters; `repository_host` is a DNS host name (no
   underscores), with no scheme or path.
-- Curves come from the set in [Limitations](#limitations).
+- Key algorithms come from the set in [Limitations](#limitations).
 - Slug prefixes are lowercase `[a-z0-9.-]`; slug prefixes and CNs are
   unique across all CAs, and no two prefixes differ only by digits.
-- `valid_days` and `ee_valid_days` are positive; `ee_valid_days` is below
-  the CA's `valid_days` and at most the strictest ceiling of its profiles;
-  every CA's `valid_days` is below the root's.
+- Every `valid_days` is positive; the EE one is below its CA's and at
+  most the strictest ceiling of the CA's profiles; every CA's is below
+  the root's.
 - `profiles` lists at least one known profile, and each profile is
   claimed by exactly one CA.
 - `permitted_dns` / `permitted_email`, when present, list at least one DNS
@@ -134,13 +139,14 @@ runs on:
 
 - `init`, `add signing-ca` and `renew signing-ca` build a CA from the file
   as it stands. Once created, a generation is what its certificate says:
-  `[root]` and an issuing CA's `cn` can only repeat it, while `curve`,
+  `[root]` and an issuing CA's `cn` can only repeat it, while
+  `key_algorithm`,
   `valid_days`, `slug_prefix`, `key_backend`, `token_label`,
   `permitted_dns` and `permitted_email` describe the next `renew`.
 - The store keeps the issuance policy it applies: `[pki]`, the PKCS#11
-  module, and per issuing CA `profiles`, `policies`, `ee_curve`,
-  `ee_valid_days` and `simple_dn`. A later edit of these takes effect
-  with `yca config apply`, never on its own.
+  module, and per issuing CA `profiles`, `policies` and its
+  `[ca.<purpose>.ee]` table. A later edit of these takes effect with
+  `yca config apply`, never on its own.
 
 `yca config diff` shows where the file and the store differ.
 
@@ -154,18 +160,20 @@ repository_host = "pki.example.ca"
 
 [root]
 cn = "ETS Root E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 7164
 slug_prefix = "root-e"
 
 [ca.tls]
 profiles = ["server", "client"]
 cn = "CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 1194
 slug_prefix = "ca-e"
-ee_curve = "secp256r1"
-ee_valid_days = 398
+
+[ca.tls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 398
 simple_dn = true
 ```
 
@@ -269,7 +277,7 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 | `create <server\|client> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`. |
 | `enroll --id <id>` | enroll an identity (e.g. an email) for CSR signing |
 | `get nonce --id <id>` | issue/return the identity's single-use nonce (5 minutes, idempotent while fresh) |
-| `sign <server\|client\|email> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be ECDSA on `ee_curve`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
+| `sign <server\|client\|email> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of the CA's EE `key_algorithm`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
 | `revoke <server\|client\|email\|ca> [--cn <cn> \| --serial <hex>] [--reason <CRLReason>]` | revoke the newest active cert by CN, or the exact one by serial; the entry goes on the CRL of the issuing generation. `revoke ca` revokes a signing CA generation by `--cn` onto the root CRL (refused for the active issuer; `renew signing-ca` first). |
 | `renew signing-ca [--purpose <p>] --new-cn <cn>` | rotate one issuing CA: the successor generation issues from then on, the predecessor keeps publishing its CRL. Other purposes are untouched. `--purpose` is required once several issuing CAs exist. |
 | `refresh crl [root\|signing\|all]` | re-sign the published CRLs: same unexpired entries, a higher crlNumber, fresh dates; expired entries are pruned per RFC 5280 3.3. Covers every live generation of the scope. |
@@ -279,7 +287,7 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 | `config apply` | make the pending issuance policy of `yca.toml` the applied one, all or nothing; each change is printed and recorded in the store. |
 
 `--valid` requests a shorter validity for one issuance in range
-`[5m, ee_valid_days]`; the applied policy is the default and the ceiling.
+`[5m, the EE valid_days]`; the applied policy is the default and the ceiling.
 
 Examples:
 

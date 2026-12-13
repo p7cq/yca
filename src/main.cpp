@@ -102,9 +102,10 @@ int main(int argc, char **argv) {
   create->add_option("--cn", c_cn, "common name");
   create->add_option("--san", c_sans,
                      "SAN as type:name (dns|email|ip|uri), repeatable");
-  create->add_option("--valid", c_valid,
-                     "validity override as <N><s|m|h|d>, in [5m, "
-                     "ee_valid_days] (policy is the ceiling)");
+  create->add_option(
+      "--valid", c_valid,
+      "validity override as <N><s|m|h|d>, in [5m, "
+      "valid_days of [ca.<purpose>.ee]] (policy is the ceiling)");
 
   auto *enroll =
       app.add_subcommand("enroll", "enroll an identity for CSR signing");
@@ -126,7 +127,7 @@ int main(int argc, char **argv) {
       ->required();
   sign->add_option("--valid", s_valid,
                    "validity override as <N><s|m|h|d>, in [5m, "
-                   "ee_valid_days] (policy is the ceiling)");
+                   "valid_days of [ca.<purpose>.ee]] (policy is the ceiling)");
 
   auto *revoke = app.add_subcommand("revoke", "revoke a certificate");
   std::string rev_target, r_cn, r_reason = "unspecified", r_serial;

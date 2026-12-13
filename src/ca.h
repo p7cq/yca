@@ -163,9 +163,9 @@ bool config_apply(const cfg::Config &file,
 // then an overlapping successor is issued. The cert is stored and, together
 // with its (unencrypted) key, written under <store>/ee/.
 //
-// `valid_override` (CLI --valid) replaces the ee_valid_days validity
+// `valid_override` (CLI --valid) replaces the [ca.*.ee] valid_days validity
 // for this one issuance, within [app::min_valid_override_minutes,
-// ee_valid_days], and is not persisted anywhere.
+// that valid_days], and is not persisted anywhere.
 Issuance
 issue_ee(const cfg::Config &config, const std::filesystem::path &store_dir,
          const Secrets &secrets, const std::string &profile,
@@ -191,7 +191,7 @@ bool get_nonce(const std::filesystem::path &store_dir, const std::string &id);
 // Only the public key, the subject CN and the supported SAN entries
 // (dns/email/ipv4/uri) are taken from the CSR - any other requested
 // extension or DN attribute is ignored and the CA dictates the profile (same
-// extensions as issue_ee). The key must be ECDSA on the configured ee_curve.
+// extensions as issue_ee). The key must be of the CA's EE key_algorithm.
 // Subject rules per profile.h, same as issue_ee.
 //
 // On success the nonce is consumed (same transaction as the insert), the cert

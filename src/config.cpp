@@ -14,14 +14,13 @@
 #include <toml++/toml.hpp>
 
 #include "app.h"
+#include "keyalg.h"
 #include "profile.h"
 #include "util.h"
 
 namespace cfg {
 namespace {
 
-constexpr std::array<std::string_view, 3> kCurves = {"secp256r1", "secp384r1",
-                                                     "secp521r1"};
 // The keys each section must hold, in step with the reads in load().
 constexpr std::array<std::string_view, 4> kSections = {"pki", "pkcs11", "root",
                                                        "ca"};
@@ -31,27 +30,20 @@ constexpr std::array<std::string_view, 2> kPkcs11Keys = {"module",
                                                          "token_label"};
 // [root] and [ca.*].
 constexpr std::array<std::string_view, 6> kCaKeys = {
-    "cn", "curve", "valid_days", "slug_prefix", "key_backend", "token_label"};
+    "cn",          "key_algorithm", "valid_days",
+    "slug_prefix", "key_backend",   "token_label"};
 // [ca.*] only.
-constexpr std::array<std::string_view, 7> kSigningCaKeys = {
-    "profiles",      "ee_curve",        "ee_valid_days", "simple_dn",
-    "permitted_dns", "permitted_email", "policies"};
+constexpr std::array<std::string_view, 5> kSigningCaKeys = {
+    "profiles", "ee", "permitted_dns", "permitted_email", "policies"};
+// [ca.*.ee].
+constexpr std::array<std::string_view, 3> kEeKeys = {"key_algorithm",
+                                                     "valid_days", "simple_dn"};
 
 bool one_of(std::span<const std::string_view> set, std::string_view v) {
   for (auto s : set)
     if (s == v)
       return true;
   return false;
-}
-
-std::string joined(std::span<const std::string_view> set) {
-  std::string out;
-  for (auto s : set) {
-    if (!out.empty())
-      out += ", ";
-    out += s;
-  }
-  return out;
 }
 
 bool two_letters(std::string_view s) {
@@ -200,13 +192,20 @@ load(const std::filesystem::path &path) {
     errs.push_back(std::format("[{}] {}: must be a boolean", sec, key));
     return false;
   };
-  // Only Botan's SECG curve names are accepted - no aliases (prime256v1 is
-  // OpenSSL's name for secp256r1 and is rejected).
-  auto check_curve = [&](std::string_view sec, std::string_view key,
-                         const std::string &v) {
-    if (!one_of(kCurves, v))
-      errs.push_back(std::format("[{}] {}: invalid curve '{}' (allowed: {})",
-                                 sec, key, v, joined(kCurves)));
+  // An identifier the vocabulary lacks is a typo; one yca cannot use is
+  // a different mistake.
+  auto check_key_algorithm = [&](std::string_view sec, std::string_view key,
+                                 const std::string &v) {
+    const keyalg::Def *alg = keyalg::find(v);
+    if (alg && alg->supported)
+      return;
+    std::string usable;
+    for (const keyalg::Def &d : keyalg::all())
+      if (d.supported)
+        usable += std::format("{}{}", usable.empty() ? "" : ", ", d.id);
+    errs.push_back(
+        std::format("[{}] {}: {} key algorithm '{}' (supported: {})", sec, key,
+                    alg ? "yca does not support the" : "unknown", v, usable));
   };
   auto check_slug = [&](std::string_view sec, std::string_view key,
                         const std::string &v) {
@@ -239,8 +238,8 @@ load(const std::filesystem::path &path) {
   auto read_ca = [&](const toml::table &t, const std::string &sec,
                      CaFields &ca) {
     get_str(t, sec, "cn", ca.cn); // DN-only: any UTF-8 is fine
-    if (get_str(t, sec, "curve", ca.curve))
-      check_curve(sec, "curve", ca.curve);
+    if (get_str(t, sec, "key_algorithm", ca.key_algorithm))
+      check_key_algorithm(sec, "key_algorithm", ca.key_algorithm);
     if (get_int(t, sec, "valid_days", ca.valid_days) && ca.valid_days <= 0)
       errs.push_back(std::format("[{}] valid_days: must be > 0", sec));
     if (get_str(t, sec, "slug_prefix", ca.slug_prefix))
@@ -345,17 +344,6 @@ load(const std::filesystem::path &path) {
         errs.push_back(
             std::format("[{}] profiles: missing or not an array", sec));
       }
-      // The DN shape is the profile's, the knob is the deployment's, and
-      // the knob may only widen: a profile whose subject must carry the
-      // organizational attributes refuses it.
-      if (t->contains("simple_dn") &&
-          get_bool(*t, sec, "simple_dn", ca.simple_dn) && ca.simple_dn)
-        for (const auto &name : ca.profiles)
-          if (const profile::Def *d = profile::find(name); d && d->full_dn)
-            errs.push_back(std::format(
-                "[{}] simple_dn: the '{}' profile requires an organizational "
-                "subject (C and O beside the CN)",
-                sec, name));
       // nameConstraints subtrees; see x509ext::NameConstraints for the
       // matching rules.
       auto read_subtrees = [&](std::string_view field, bool email,
@@ -444,34 +432,55 @@ load(const std::filesystem::path &path) {
         }
       }
 
-      if (get_str(*t, sec, "ee_curve", ca.ee_curve))
-        check_curve(sec, "ee_curve", ca.ee_curve);
-      if (get_int(*t, sec, "ee_valid_days", ca.ee_valid_days)) {
-        if (ca.ee_valid_days <= 0)
-          errs.push_back(std::format("[{}] ee_valid_days: must be > 0", sec));
-        // One ceiling covers every profile the CA carries, so the binding
-        // one is the strictest: a CA issuing both server (398) and email
-        // (825) may not hand a server certificate 825 days.
-        int cap = 0;
-        std::string capped_by;
-        for (const auto &name : ca.profiles)
-          if (const profile::Def *d = profile::find(name))
-            if (cap == 0 || d->max_valid_days < cap) {
-              cap = d->max_valid_days;
-              capped_by = name;
-            }
-        if (cap > 0 && ca.ee_valid_days > cap)
-          errs.push_back(
-              std::format("[{}] ee_valid_days: cannot exceed {}, the ceiling "
-                          "of the '{}' profile",
-                          sec, cap, capped_by));
-        // These duration comparisons match the certificate lifetimes only
-        // at init (everything is issued at t=0); once the CA ages, the
-        // runtime guard is detail::outlives_issuer at each issuance.
-        if (ca.valid_days > 0 && ca.ee_valid_days >= ca.valid_days)
-          errs.push_back(std::format("[{}] ee_valid_days: must be < "
-                                     "valid_days ({})",
-                                     sec, ca.valid_days));
+      const std::string ee_sec = sec + ".ee";
+      const toml::table *ee = (*t)["ee"].as_table();
+      if (!ee) {
+        errs.push_back(t->contains("ee")
+                           ? std::format("[{}] must be a section", ee_sec)
+                           : std::format("missing section [{}]", ee_sec));
+      } else {
+        check_keys(*ee, ee_sec, kEeKeys);
+        if (get_str(*ee, ee_sec, "key_algorithm", ca.ee.key_algorithm))
+          check_key_algorithm(ee_sec, "key_algorithm", ca.ee.key_algorithm);
+        if (get_int(*ee, ee_sec, "valid_days", ca.ee.valid_days)) {
+          if (ca.ee.valid_days <= 0)
+            errs.push_back(std::format("[{}] valid_days: must be > 0", ee_sec));
+          // One ceiling covers every profile the CA carries, so the binding
+          // one is the strictest: a CA issuing both server (398) and email
+          // (825) may not hand a server certificate 825 days.
+          int cap = 0;
+          std::string capped_by;
+          for (const auto &name : ca.profiles)
+            if (const profile::Def *d = profile::find(name))
+              if (cap == 0 || d->max_valid_days < cap) {
+                cap = d->max_valid_days;
+                capped_by = name;
+              }
+          if (cap > 0 && ca.ee.valid_days > cap)
+            errs.push_back(
+                std::format("[{}] valid_days: cannot exceed {}, the ceiling "
+                            "of the '{}' profile",
+                            ee_sec, cap, capped_by));
+          // These duration comparisons match the certificate lifetimes only
+          // at init (everything is issued at t=0); once the CA ages, the
+          // runtime guard is detail::outlives_issuer at each issuance.
+          if (ca.valid_days > 0 && ca.ee.valid_days >= ca.valid_days)
+            errs.push_back(std::format("[{}] valid_days: must be < [{}] "
+                                       "valid_days ({})",
+                                       ee_sec, sec, ca.valid_days));
+        }
+        // The DN shape is the profile's, the knob is the deployment's, and
+        // the knob may only widen: a profile whose subject must carry the
+        // organizational attributes refuses it.
+        if (ee->contains("simple_dn") &&
+            get_bool(*ee, ee_sec, "simple_dn", ca.ee.simple_dn) &&
+            ca.ee.simple_dn)
+          for (const auto &name : ca.profiles)
+            if (const profile::Def *d = profile::find(name); d && d->full_dn)
+              errs.push_back(
+                  std::format("[{}] simple_dn: the '{}' profile requires an "
+                              "organizational subject (C and O beside the CN)",
+                              ee_sec, name));
       }
       if (c.root.valid_days > 0 && ca.valid_days > 0 &&
           ca.valid_days >= c.root.valid_days)

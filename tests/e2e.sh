@@ -28,19 +28,21 @@ repository_host = "pki.example.ca"
 
 [root]
 cn = "ETS Root E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8192
 slug_prefix = "ets-root-e"
 
 [ca.tls]
 profiles = ["server", "client"]
 cn = "CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "ca-e"
-ee_curve = "secp256r1"
-ee_valid_days = 397
 policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.2"] }
+
+[ca.tls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 397
 EOF
 
 PASS=0
@@ -347,11 +349,11 @@ else
 fi
 
 # --- config validation ---
-sed 's/secp384r1/secp999r1/' "$CFG" >"$WORK/bad.toml"
+sed 's/ecdsa-p384/ecdsa-p999/' "$CFG" >"$WORK/bad.toml"
 "$BIN" --config "$WORK/bad.toml" --store "$WORK/pki2" init >/dev/null 2>&1 &&
   bad "invalid config accepted" || ok "invalid config rejected"
-# only Botan curve names: the OpenSSL alias prime256v1 is rejected
-sed 's/ee_curve = "secp256r1"/ee_curve = "prime256v1"/' "$CFG" >"$WORK/alias.toml"
+# only identifiers of the vocabulary: a curve name is not one
+sed 's/key_algorithm = "ecdsa-p256"/key_algorithm = "prime256v1"/' "$CFG" >"$WORK/alias.toml"
 "$BIN" --config "$WORK/alias.toml" --store "$WORK/pki2" init >/dev/null 2>&1 &&
   bad "prime256v1 alias accepted" || ok "prime256v1 alias rejected"
 # unknown keys: fatal where the file is materialized, a warning elsewhere
@@ -371,11 +373,11 @@ ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" create server \
   --cn bad.ca 2>&1 >/dev/null)" &&
   ok "create runs off the snapshot despite an invalid file" ||
   bad "create blocked by an invalid file"
-printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
+printf '%s' "$ERR" | grep -q 'key_algorithm.*(ignored)' &&
   ok "create warns about an invalid file" || bad "create invalid file silent"
 ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" get ca --cn root-ca 2>&1 >/dev/null)" &&
   ok "get runs despite an invalid file" || bad "get blocked by an invalid file"
-printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
+printf '%s' "$ERR" | grep -q 'key_algorithm.*(ignored)' &&
   ok "get warns about an invalid file" || bad "get invalid file silent: $ERR"
 "$BIN" --config "$WORK/nosuch.toml" --store "$PKI" list --cn root-ca \
   >/dev/null 2>&1 && ok "list runs without a config file" ||
@@ -390,7 +392,7 @@ printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
 # tolerate a bare CN may opt out for the leaves it issues.
 SCFG="$WORK/simple.toml"
 SPKI="$WORK/pki-simple"
-sed 's/^ee_valid_days = 397$/&\nsimple_dn = true/' "$CFG" >"$SCFG"
+sed 's/^valid_days = 397$/&\nsimple_dn = true/' "$CFG" >"$SCFG"
 s() { "$BIN" --config "$SCFG" --store "$SPKI" "$@"; }
 s init >/dev/null 2>&1 && ok "simple_dn accepted on a TLS-only CA" ||
   bad "simple_dn rejected on a TLS-only CA"
@@ -492,9 +494,9 @@ grep -q "differs from the store" "$LOG" &&
 w get server --cn ro.ca 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
   grep -q "pki.example.ca/ca-e1.crt" &&
   ok "readonly drift ignored (DB value used)" || bad "readonly drift applied"
-# ee_valid_days changed in the file: reported, and an issuance does not
+# The EE valid_days changed in the file: reported, and an issuance does not
 # apply it (it stays pending just below)
-sed 's/ee_valid_days = 397/ee_valid_days = 90/' "$CFG" >"$WORK/tune.toml"
+sed 's/^valid_days = 397/valid_days = 90/' "$CFG" >"$WORK/tune.toml"
 "$BIN" --config "$WORK/tune.toml" --store "$PKI" create server --cn tuned.ca \
   >/dev/null 2>&1
 
@@ -505,7 +507,7 @@ OUT="$(w config diff 2>&1)" && [ -z "$OUT" ] &&
 OUT="$("$BIN" --config "$WORK/tune.toml" --store "$PKI" config diff 2>/dev/null)"
 [ $? -eq 5 ] && ok "config diff: 5 with a pending change" ||
   bad "config diff exit status with a pending change"
-printf '%s' "$OUT" | grep -q '^  \[ca.tls\] ee_valid_days: 397 -> 90$' &&
+printf '%s' "$OUT" | grep -q '^  \[ca.tls.ee\] valid_days: 397 -> 90$' &&
   ok "config diff lists the pending change" || bad "config diff listing: '$OUT'"
 sed 's/^valid_days = 8192/valid_days = 9000/' "$CFG" >"$WORK/rootfact.toml"
 OUT="$("$BIN" --config "$WORK/rootfact.toml" --store "$PKI" config diff 2>/dev/null)"
@@ -527,7 +529,7 @@ OUT="$("$BIN" --config "$WORK/nextgen.toml" --store "$PKI" config diff 2>/dev/nu
 
 # --- config apply: the pending policy becomes the applied one ---
 OUT="$("$BIN" --config "$WORK/tune.toml" --store "$PKI" config apply 2>/dev/null)" &&
-  [ "$OUT" = "[ca.tls] ee_valid_days: 397 -> 90" ] &&
+  [ "$OUT" = "[ca.tls.ee] valid_days: 397 -> 90" ] &&
   ok "config apply prints what it applied" || bad "config apply: '$OUT'"
 "$BIN" --config "$WORK/tune.toml" --store "$PKI" config diff >/dev/null 2>&1 &&
   ok "config diff: 0 after config apply" || bad "still pending after apply"
@@ -547,12 +549,12 @@ printf '%s' "$ERR" | grep -q "nothing applied" &&
   ok "a refused apply leaves the store as it was" || bad "refused apply: '$ERR'"
 # Back to the suite's own file, the longer lifetime marked in the history.
 OUT="$(w config apply 2>/dev/null)" &&
-  [ "$OUT" = "[ca.tls] ee_valid_days: 90 -> 397 (widens)" ] &&
+  [ "$OUT" = "[ca.tls.ee] valid_days: 90 -> 397 (widens)" ] &&
   ok "config apply restores the suite's policy" || bad "apply back: '$OUT'"
 if command -v sqlite3 >/dev/null 2>&1; then
   [ "$(sqlite3 "$PKI/ca-store.db" \
     "SELECT section||' '||key||' '||old||' '||new FROM config_history ORDER BY rowid" |
-    tr '\n' ';')" = "ca.tls ee_valid_days 397 90;ca.tls ee_valid_days 90 397 (widens);" ] &&
+    tr '\n' ';')" = "ca.tls.ee valid_days 397 90;ca.tls.ee valid_days 90 397 (widens);" ] &&
     ok "config_history records each applied change" || bad "config_history rows"
 else
   echo "  skip: config_history (sqlite3 CLI not installed)"
@@ -627,7 +629,7 @@ w revoke server --cn l1.ca --reason superseded >/dev/null 2>&1 &&
   ok "revoke works after CRL restore" || bad "revoke after restore"
 
 # --- 1. the locked policy applies to a new cert (the DB value, not the file) ---
-sed 's/ee_valid_days = 397/ee_valid_days = 90/' "$CFG" >"$WORK/ee90.toml"
+sed 's/^valid_days = 397/valid_days = 90/' "$CFG" >"$WORK/ee90.toml"
 "$BIN" --config "$WORK/ee90.toml" --store "$PKI" create server --cn ee90.ca \
   >/dev/null 2>&1
 NB=$(w get server --cn ee90.ca 2>/dev/null |
@@ -640,19 +642,19 @@ DAYS=$((($(epoch "$NA") - $(epoch "$NB")) / 86400))
   bad "ee validity not from DB ($DAYS)"
 
 # --- 2. no command but config apply moves a field into the store ---
-sed 's/^ee_valid_days = .*/ee_valid_days = 120/' "$CFG" >"$WORK/e120.toml"
+sed 's/^valid_days = 397/valid_days = 120/' "$CFG" >"$WORK/e120.toml"
 "$BIN" --config "$WORK/e120.toml" --store "$PKI" create server --cn lock120.ca \
   >/dev/null 2>&1
 "$BIN" --config "$WORK/e120.toml" --store "$PKI" config diff 2>/dev/null |
-  grep -q 'ee_valid_days: 397 -> 120$' &&
+  grep -q '\[ca.tls.ee\] valid_days: 397 -> 120$' &&
   ok "create did not apply the file" || bad "create applied a field"
-sed 's/^ee_valid_days = .*/ee_valid_days = 398/' "$CFG" >"$WORK/e398.toml"
+sed 's/^valid_days = 397/valid_days = 398/' "$CFG" >"$WORK/e398.toml"
 "$BIN" --config "$WORK/e398.toml" --store "$PKI" config diff 2>/dev/null |
-  grep -q 'ee_valid_days: 397 -> 398 (widens)$' &&
+  grep -q '\[ca.tls.ee\] valid_days: 397 -> 398 (widens)$' &&
   ok "a longer lifetime is marked as widening" || bad "widening not marked"
 
-# --- --valid override: [5m, ee_valid_days], the policy is the ceiling ---
-# ee_valid_days is locked at init to $CFG's 397, so the ceiling here is
+# --- --valid override: [5m, the EE valid_days], the policy is the ceiling ---
+# The store applies $CFG's 397, so the ceiling here is
 # 397 days.
 w create server --cn v1h.ca --valid 1h >/dev/null 2>&1 &&
   ok "create --valid 1h" || bad "create --valid 1h"
@@ -671,8 +673,8 @@ DNA=$(w get server --cn v2d.ca 2>/dev/null |
 [ "$(($(epoch "$DNA") - $(epoch "$DNB")))" -eq 172800 ] &&
   ok "--valid 2d applied (172800s)" || bad "--valid 2d span"
 w create server --cn vlong.ca --valid 398d >/dev/null 2>&1 &&
-  bad "--valid above ee_valid_days accepted" ||
-  ok "--valid above ee_valid_days rejected"
+  bad "--valid above the EE valid_days accepted" ||
+  ok "--valid above the EE valid_days rejected"
 w create server --cn vfast.ca --valid 4m >/dev/null 2>&1 &&
   bad "--valid < 5m accepted" || ok "--valid < 5m rejected"
 w create server --cn vbad.ca --valid 90x >/dev/null 2>&1 &&
@@ -770,7 +772,7 @@ w sign server --id user@example.ca --nonce "$NONCE3" --csr - <"$WORK/der.csr" |
   w get server --cn - 2>/dev/null | openssl x509 -noout -subject 2>/dev/null |
   grep -q "der.example.ca" && ok "DER via stdin + piped get --cn -" || bad "stdin/pipe flow"
 
-# --valid on the CSR path: same [5m, ee_valid_days] policy as create
+# --valid on the CSR path: same [5m, the EE valid_days] policy as create
 openssl req -new -key "$WORK/ee.key" -out "$WORK/sv.csr" \
   -subj "/CN=sv.example.ca" 2>/dev/null
 NONCE_SV="$(w get nonce --id user@example.ca 2>/dev/null)"
@@ -786,8 +788,8 @@ SNA=$(w get server --cn sv.example.ca 2>/dev/null |
 NONCE_SV2="$(w get nonce --id user@example.ca 2>/dev/null)"
 w sign server --id user@example.ca --nonce "$NONCE_SV2" \
   --csr "$WORK/sv.csr" --valid 398d >/dev/null 2>&1 &&
-  bad "sign --valid above ee_valid_days accepted" ||
-  ok "sign --valid above ee_valid_days rejected"
+  bad "sign --valid above the EE valid_days accepted" ||
+  ok "sign --valid above the EE valid_days rejected"
 
 # uri SANs on the CSR path: honored, validated and capped at one
 openssl req -new -key "$WORK/ee.key" -out "$WORK/uri.csr" -subj "/CN=wl.example.ca" \
@@ -825,7 +827,7 @@ openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \
   -out "$WORK/rsa.csr" -subj "/CN=rsa.example.ca" 2>/dev/null
 NONCE4="$(w get nonce --id user@example.ca 2>/dev/null)"
 w sign server --id user@example.ca --nonce "$NONCE4" --csr "$WORK/rsa.csr" >/dev/null 2>&1 &&
-  bad "RSA CSR accepted" || ok "RSA CSR rejected (ee_curve policy)"
+  bad "RSA CSR accepted" || ok "RSA CSR rejected (EE key algorithm)"
 openssl req -new -key "$WORK/ee.key" -out "$WORK/nosan.csr" -subj "/CN=No San" 2>/dev/null
 w sign client --id user@example.ca --nonce "$NONCE4" --csr "$WORK/nosan.csr" >/dev/null 2>&1 &&
   bad "client CSR without SAN accepted" || ok "client CSR without SAN rejected"
@@ -1027,14 +1029,16 @@ GCFG="$WORK/gen.toml"
 g() { "$BIN" --config "$GCFG" --store "$GEN" --log "$GLOG" "$@"; }
 cp "$CFG" "$GCFG"
 g init >/dev/null 2>&1 && ok "generation suite: init" || bad "generation suite: init"
-# The issuing CA's curve is the second `curve` line; its lifetime is unique.
-awk '/^curve = /{n++; if (n == 2) {print "curve = \"secp256r1\""; next}} 1' \
+# The issuing CA's key algorithm is the second such line; its lifetime is
+# unique.
+awk '/^key_algorithm = /{n++; if (n == 2) {print "key_algorithm = \"ecdsa-p256\""; next}} 1' \
   "$CFG" | sed 's/^valid_days = 8112/valid_days = 4000/' >"$GCFG"
 g renew signing-ca --new-cn "CA E2" >/dev/null 2>&1 &&
   ok "renew with an edited file" || bad "renew with an edited file"
 openssl x509 -in "$GEN/ca/ca-e1.pem" -noout -text | grep -q "secp384r1" &&
   openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -text | grep -q "prime256v1" &&
-  ok "generation 2 has the curve the file names" || bad "generation 2 curve"
+  ok "generation 2 has the key algorithm the file names" ||
+  bad "generation 2 key algorithm"
 G2_NB="$(epoch "$(openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -startdate | cut -d= -f2)")"
 G2_NA="$(epoch "$(openssl x509 -in "$GEN/ca/ca-e2.pem" -noout -enddate | cut -d= -f2)")"
 [ "$((G2_NA - G2_NB))" -eq "$((4000 * 86400))" ] &&
@@ -1044,7 +1048,7 @@ g create server --cn gen.example.ca >/dev/null 2>&1 &&
 grep -q "differs from the store" "$GLOG" &&
   bad "a next-generation field reported as pending" ||
   ok "next-generation fields are not reported as pending"
-sed 's/secp384r1/secp999r1/' "$GCFG" >"$WORK/gen-bad.toml"
+sed 's/ecdsa-p384/ecdsa-p999/' "$GCFG" >"$WORK/gen-bad.toml"
 ERR="$("$BIN" --config "$WORK/gen-bad.toml" --store "$GEN" --log "$GLOG" \
   renew signing-ca --new-cn "CA E3" 2>&1 >/dev/null)" &&
   bad "renew ran on an invalid file" || ok "renew refuses an invalid file"
@@ -1075,11 +1079,13 @@ cat >>"$MCFG" <<'EOF'
 [ca.mtls]
 profiles = ["client"]
 cn = "mTLS CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "mtls-e"
-ee_curve = "secp256r1"
-ee_valid_days = 200
+
+[ca.mtls.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 200
 EOF
 m create client --cn c.multi.ca --san=email:c@multi.ca >/dev/null 2>&1 &&
   bad "declared-but-uncreated CA issued a certificate" ||
@@ -1124,10 +1130,10 @@ openssl verify -CAfile "$MPKI/ca/ets-root-e1.pem" \
   -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/c.multi.ca.crt" >/dev/null 2>&1 &&
   bad "client leaf verified under the wrong CA" ||
   ok "client leaf does not chain through the tls CA"
-# Each CA's own ee_valid_days applies, not one global policy.
+# Each CA's own EE valid_days applies, not one global policy.
 m create client --cn v.multi.ca --san=email:v@multi.ca --valid 250d >/dev/null 2>&1 &&
   bad "--valid above the mtls CA ceiling accepted" ||
-  ok "--valid capped by the issuing CA's own ee_valid_days"
+  ok "--valid capped by the issuing CA's own EE valid_days"
 
 # The alias is per purpose; the bare one is ambiguous now.
 m get ca --cn mtls-ca 2>/dev/null | openssl x509 -noout -subject 2>/dev/null |
@@ -1165,21 +1171,23 @@ cat >>"$MCFG" <<'EOF'
 [ca.email]
 profiles = ["email"]
 cn = "Email CA E1"
-curve = "secp384r1"
+key_algorithm = "ecdsa-p384"
 valid_days = 8112
 slug_prefix = "email-e"
-ee_curve = "secp256r1"
-ee_valid_days = 825
 permitted_email = ["multi.ca"]
 policies = { email = ["1.3.6.1.4.1.32473.1.3"] }
+
+[ca.email.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 825
 EOF
 m add signing-ca --purpose email >/dev/null 2>&1 &&
   ok "add signing-ca --purpose email" || bad "add email CA"
 # 825 is the S/MIME ceiling; the TLS CAs may not go there.
-sed 's/^ee_valid_days = 397$/ee_valid_days = 825/' "$CFG" >"$WORK/tlslong.toml"
+sed 's/^valid_days = 397$/valid_days = 825/' "$CFG" >"$WORK/tlslong.toml"
 "$BIN" --config "$WORK/tlslong.toml" --store "$WORK/pki-tl" init >/dev/null 2>&1 &&
   bad "825 days accepted for a server CA" ||
-  ok "ee_valid_days capped by the strictest profile of the CA"
+  ok "EE valid_days capped by the strictest profile of the CA"
 
 # CSR-only: the CA must never hold an S/MIME private key.
 m create email --cn p@multi.ca --san=email:p@multi.ca >/dev/null 2>&1 &&
