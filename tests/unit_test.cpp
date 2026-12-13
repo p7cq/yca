@@ -821,9 +821,8 @@ TEST_CASE("ca::detail::active_ca resolves the generation from the store") {
   {
     // init records generation 1 of both CAs.
     auto h = ca::detail::open_store(db);
-    const auto root = ca::detail::active_ca(*h, *eff, "root");
-    const auto sign =
-        ca::detail::active_ca(*h, *eff, eff->cas.at("tls").purpose);
+    const auto root = ca::detail::active_ca(*h, "root");
+    const auto sign = ca::detail::active_ca(*h, eff->cas.at("tls").purpose);
     CHECK(root.gen == 1);
     CHECK(root.slug == eff->root.slug);
     CHECK(root.cn == eff->root.cn);
@@ -837,26 +836,49 @@ TEST_CASE("ca::detail::active_ca resolves the generation from the store") {
            "WHERE kind='signing' AND gen=1")
         ->spin();
     h.stmt("INSERT INTO ca_cert_index "
-           "(kind,purpose,gen,cn,slug,status) "
-           "VALUES ('signing','tls',2,'UT CA E2','ut-ca-e2','active')")
+           "(kind,purpose,gen,cn,slug,status,key_backend,token_label) "
+           "VALUES ('signing','tls',2,'UT CA "
+           "E2','ut-ca-e2','active','internal','')")
         ->spin();
-    const auto sign =
-        ca::detail::active_ca(h, *eff, eff->cas.at("tls").purpose);
+    const auto sign = ca::detail::active_ca(h, eff->cas.at("tls").purpose);
     CHECK(sign.gen == 2);
     CHECK(sign.cn == "UT CA E2");
     CHECK(sign.slug == "ut-ca-e2");
     // The root is untouched by a signing rotation.
-    CHECK(ca::detail::active_ca(h, *eff, "root").gen == 1);
+    CHECK(ca::detail::active_ca(h, "root").gen == 1);
   }
   {
-    // Without the index the ceremony's own generation is the answer.
+    // No fallback to the config: a CA without an active row is a broken
+    // store, not generation 1.
     store::Database h(db.string());
-    h.stmt("DROP TABLE ca_cert_index")->spin();
-    const auto sign =
-        ca::detail::active_ca(h, *eff, eff->cas.at("tls").purpose);
-    CHECK(sign.gen == 1);
-    CHECK(sign.slug == eff->cas.at("tls").slug);
+    h.stmt("DELETE FROM ca_cert_index WHERE kind='signing'")->spin();
+    CHECK_THROWS(ca::detail::active_ca(h, eff->cas.at("tls").purpose));
   }
+}
+
+TEST_CASE("a store of another schema version is refused, not initialized") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  const auto db = (t.dir / "ca-store.db").string();
+  auto set_version = [&](int v) {
+    store::Database(db)
+        .stmt(std::format("PRAGMA user_version = {}", v))
+        ->spin();
+  };
+  CHECK(ca::is_initialized(t.dir));
+
+  // A 0.7.x store: tables, no version.
+  set_version(0);
+  CHECK_THROWS_AS(ca::is_initialized(t.dir), ca::StoreVersionError);
+  CHECK_THROWS_AS(ca::init(t.config, t.dir, kPass), ca::StoreVersionError);
+  CHECK_THROWS_AS(ca::load_config(t.dir), ca::StoreVersionError);
+
+  // Written by a newer yca.
+  set_version(static_cast<int>(app::schema_version) + 1);
+  CHECK_THROWS_AS(ca::is_initialized(t.dir), ca::StoreVersionError);
+
+  set_version(static_cast<int>(app::schema_version));
+  CHECK(ca::is_initialized(t.dir));
 }
 
 TEST_CASE("ca: every indexed row carries the purpose of its CA") {
@@ -896,7 +918,7 @@ TEST_CASE("ca::detail::live_cas selects the generations that publish CRLs") {
 
   auto slugs = [&](const char *kind) {
     std::vector<std::string> v;
-    for (const auto &g : ca::detail::live_cas(h, *eff, kind))
+    for (const auto &g : ca::detail::live_cas(h, kind))
       v.push_back(g.slug);
     return v;
   };
@@ -907,8 +929,9 @@ TEST_CASE("ca::detail::live_cas selects the generations that publish CRLs") {
          "WHERE kind='signing' AND gen=1")
       ->spin();
   h.stmt("INSERT INTO ca_cert_index "
-         "(kind,purpose,gen,cn,slug,status) "
-         "VALUES ('signing','tls',2,'UT CA E2','ut-ca-e2','active')")
+         "(kind,purpose,gen,cn,slug,status,key_backend,token_label) "
+         "VALUES ('signing','tls',2,'UT CA "
+         "E2','ut-ca-e2','active','internal','')")
       ->spin();
   CHECK(slugs("signing") ==
         std::vector<std::string>{eff->cas.at("tls").slug, "ut-ca-e2"});
@@ -947,13 +970,12 @@ TEST_CASE("ca::renew_signing_ca rotates the issuer, keeping the predecessor") {
 
   {
     auto h = ca::detail::open_store(t.dir / "ca-store.db");
-    const auto active =
-        ca::detail::active_ca(*h, *eff, eff->cas.at("tls").purpose);
+    const auto active = ca::detail::active_ca(*h, eff->cas.at("tls").purpose);
     CHECK(active.gen == 2);
     CHECK(active.cn == "UT CA E2");
     CHECK(active.slug == "ut-ca-e2");
     // The predecessor stays an issuer of record: still refreshing a CRL.
-    CHECK(ca::detail::live_cas(*h, *eff, "signing").size() == 2);
+    CHECK(ca::detail::live_cas(*h, "signing").size() == 2);
   }
 
   // The successor is a CA under the same root, with a fresh key.
@@ -989,9 +1011,9 @@ TEST_CASE("ca::renew_signing_ca rotates the issuer, keeping the predecessor") {
   // Generation 3 follows generation 2.
   REQUIRE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", "UT CA E3"));
   auto h = ca::detail::open_store(t.dir / "ca-store.db");
-  CHECK(ca::detail::active_ca(*h, *eff, eff->cas.at("tls").purpose).slug ==
+  CHECK(ca::detail::active_ca(*h, eff->cas.at("tls").purpose).slug ==
         "ut-ca-e3");
-  CHECK(ca::detail::live_cas(*h, *eff, "signing").size() == 3);
+  CHECK(ca::detail::live_cas(*h, "signing").size() == 3);
 }
 
 TEST_CASE("ca::revoke_ca puts a signing generation on the root CRL") {
@@ -1038,7 +1060,7 @@ TEST_CASE("ca::revoke_ca puts a signing generation on the root CRL") {
   // A revoked generation stops publishing a CRL, and the store still
   // answers "initialized" although the config's own anchor is now revoked.
   auto h = ca::detail::open_store(t.dir / "ca-store.db");
-  const auto live = ca::detail::live_cas(*h, *eff, "signing");
+  const auto live = ca::detail::live_cas(*h, "signing");
   REQUIRE(live.size() == 1);
   CHECK(live[0].slug == "ut-ca-e2");
   CHECK(ca::is_initialized(t.dir));
@@ -1203,7 +1225,7 @@ TEST_CASE("ca::revoke_ca touches only the victim's own lineage") {
     REQUIRE(st->step());
     CHECK(st->get_str(0) == "active");
     std::vector<std::string> live;
-    for (const auto &g : ca::detail::live_cas(*h, *eff, "signing"))
+    for (const auto &g : ca::detail::live_cas(*h, "signing"))
       live.push_back(g.slug);
     CHECK(live == std::vector<std::string>{"ut-cli-e2", "ut-ca-e1"});
   }
@@ -1216,7 +1238,7 @@ TEST_CASE("ca::revoke_ca touches only the victim's own lineage") {
   CHECK(Botan::X509_CRL(tls_crl).crl_number() > before);
 }
 
-TEST_CASE("ca::is_initialized: active anchors must match the locked config") {
+TEST_CASE("ca::is_initialized: the ceremony recorded its generations") {
   TempPki t;
   CHECK_FALSE(ca::is_initialized(t.dir)); // absent store
   REQUIRE(ca::init(t.config, t.dir, kPass));
@@ -1224,11 +1246,12 @@ TEST_CASE("ca::is_initialized: active anchors must match the locked config") {
 
   const auto db = t.dir / "ca-store.db";
   {
-    // Locked-config drift: cert_index anchors no longer match ca_config.
+    // A ceremony that never recorded an issuing CA did not finish. The
+    // config tables have no say: the generations are the record.
     store::Database h(db.string());
-    h.stmt("UPDATE ca_config SET value='Other CN' "
-           "WHERE key='root.cn'")
-        ->spin();
+    h.stmt("UPDATE ca_config SET value='Other CN' WHERE key='root.cn'")->spin();
+    CHECK(ca::is_initialized(t.dir));
+    h.stmt("DELETE FROM ca_cert_index WHERE kind='signing'")->spin();
   }
   CHECK_FALSE(ca::is_initialized(t.dir));
 

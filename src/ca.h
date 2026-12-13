@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,10 +61,17 @@ struct San {
   std::string value;
 };
 
-// Checks only if this store is initialized per its yca.toml, a historical
-// fact about the ceremony - what later became of those anchors (revoked,
-// expired, superseded by a newer generation) does not change it. An absent,
-// unreadable, or inconsistent store is not initialized.
+// A store written under another schema version: not readable by this
+// binary, and not a store to initialize over either.
+class StoreVersionError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+// Whether a ceremony completed in this store, a historical fact - what
+// later became of those anchors (revoked, expired, superseded by a newer
+// generation) does not change it. An absent or unreadable store is not
+// initialized; one of another schema version throws StoreVersionError.
 bool is_initialized(const std::filesystem::path &store_dir);
 
 // Initializes the PKI in `store_dir`: creates root + signing CA and records

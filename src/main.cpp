@@ -460,6 +460,9 @@ int main(int argc, char **argv) {
     }
 
     return 0;
+  } catch (const ca::StoreVersionError &e) {
+    log::error("{}", e.what());
+    return 1;
   } catch (const std::exception &e) {
     log::error("unexpected error: {}", e.what());
     return 1;

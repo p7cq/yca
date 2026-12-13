@@ -113,7 +113,21 @@ std::shared_ptr<store::Database> open_store(const fs::path &db) {
   auto dbh = std::make_shared<store::Database>(db.string());
   dbh->stmt(std::format("PRAGMA busy_timeout = {}", app::store_busy_timeout_ms))
       ->spin();
-  return dbh;
+  auto v = dbh->stmt("PRAGMA user_version");
+  v->step();
+  const std::size_t version = v->get_size_t(0);
+  // An empty file is a store init has not created yet.
+  if (version == app::schema_version ||
+      (version == 0 && dbh->row_count("sqlite_master") == 0))
+    return dbh;
+  if (version == 0)
+    throw StoreVersionError(std::format(
+        "{} was created by an older {} (no schema version); re-initialize it",
+        db.string(), app::name));
+  throw StoreVersionError(std::format(
+      "{} has schema version {}, this {} reads version {}; use a "
+      "newer {}",
+      db.string(), version, app::name, app::schema_version, app::name));
 }
 
 Botan::X509_DN subject_dn(const cfg::Pki &pki, const std::string &cn,
@@ -137,79 +151,12 @@ std::optional<Botan::X509_Certificate> load_ca_cert(const fs::path &store_dir,
   return Botan::X509_Certificate(p.string());
 }
 
-// The generation-1 identity, straight from the locked config.
-CaGen config_gen(const cfg::Config &config, const std::string &purpose) {
-  if (purpose == "root")
-    return CaGen{"root", 1, config.root.cn, config.root.slug};
-  if (const cfg::SigningCa *ca = config.ca(purpose))
-    return CaGen{purpose, 1, ca->cn, ca->slug};
-  // A purpose the config does not describe: name it and let the caller
-  // fail on the missing artifacts, rather than quietly using another CA.
-  return CaGen{purpose, 1, "", ""};
-}
-
 std::string kind_of(const std::string &purpose) {
   return purpose == "root" ? "root" : "signing";
 }
 
-bool has_table(store::Database &db, const std::string &name) {
-  auto s =
-      db.stmt("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1");
-  s->bind(1, name);
-  return s->step();
-}
-
-bool has_ca_index(store::Database &db) {
-  return has_table(db, "ca_cert_index");
-}
-
-void ensure_ca_index(store::Database &db, const cfg::Config &config) {
-  db.create_table("CREATE TABLE IF NOT EXISTS ca_cert_index ("
-                  "kind TEXT NOT NULL, purpose TEXT NOT NULL, "
-                  "gen INTEGER NOT NULL, cn TEXT NOT NULL, "
-                  "slug TEXT NOT NULL, status TEXT NOT NULL, "
-                  "PRIMARY KEY (kind, purpose, gen))");
-  db.stmt("CREATE INDEX IF NOT EXISTS cai_kps ON "
-          "ca_cert_index(kind, purpose, status)")
-      ->spin();
-  // Generation 1 of every CA the ceremony created; record it so later
-  // generations have a predecessor to succeed. Backfilled only for CAs
-  // whose certificate the store actually holds: the file may declare a
-  // purpose that no ceremony has created yet (see add_signing_ca), and
-  // that one must not appear here as an active generation.
-  const bool indexed = has_table(db, "cert_index");
-  std::vector<std::string> purposes{"root"};
-  for (const auto &[purpose, ca] : config.cas)
-    purposes.push_back(purpose);
-  for (const std::string &purpose : purposes) {
-    auto q = db.stmt("SELECT 1 FROM ca_cert_index WHERE purpose=?1");
-    q->bind(1, purpose);
-    if (q->step())
-      continue;
-    const CaGen g = config_gen(config, purpose);
-    if (!indexed)
-      continue;
-    auto issued = db.stmt("SELECT 1 FROM cert_index WHERE cn=?1 AND "
-                          "kind IN ('root','signing') LIMIT 1");
-    issued->bind(1, g.cn);
-    if (!issued->step())
-      continue;
-    auto ins = db.stmt("INSERT INTO ca_cert_index "
-                       "(kind,purpose,gen,cn,slug,status) "
-                       "VALUES (?1,?2,?3,?4,?5,'active')");
-    ins->bind(1, kind_of(purpose));
-    ins->bind(2, purpose);
-    ins->bind(3, static_cast<std::size_t>(g.gen));
-    ins->bind(4, g.cn);
-    ins->bind(5, g.slug);
-    ins->spin();
-  }
-}
-
 std::optional<CaGen> gen_by_cn(store::Database &db, const std::string &kind,
                                const std::string &cn) {
-  if (!has_ca_index(db))
-    return std::nullopt;
   auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
                    "WHERE kind=?1 AND cn=?2 LIMIT 1");
   q->bind(1, kind);
@@ -220,70 +167,30 @@ std::optional<CaGen> gen_by_cn(store::Database &db, const std::string &kind,
                q->get_str(3)};
 }
 
-std::vector<CaGen> live_cas(store::Database &db, const cfg::Config &config,
-                            const std::string &kind) {
+std::vector<CaGen> live_cas(store::Database &db, const std::string &kind) {
   std::vector<CaGen> out;
-  if (has_ca_index(db)) {
-    // Ordered by purpose then generation: a scope covering several issuing
-    // CAs walks each one's lineage oldest first.
-    auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
-                     "WHERE kind=?1 AND status IN "
-                     "('active','retiring') ORDER BY purpose, gen");
-    q->bind(1, kind);
-    while (q->step())
-      out.push_back({q->get_str(0), static_cast<int>(q->get_size_t(1)),
-                     q->get_str(2), q->get_str(3)});
-  }
-  if (out.empty()) {
-    if (kind == "root")
-      out.push_back(config_gen(config, "root"));
-    else
-      for (const auto &[purpose, ca] : config.cas)
-        out.push_back(config_gen(config, purpose));
-  }
+  // Ordered by purpose then generation: a scope covering several issuing
+  // CAs walks each one's lineage oldest first.
+  auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
+                   "WHERE kind=?1 AND status IN "
+                   "('active','retiring') ORDER BY purpose, gen");
+  q->bind(1, kind);
+  while (q->step())
+    out.push_back({q->get_str(0), static_cast<int>(q->get_size_t(1)),
+                   q->get_str(2), q->get_str(3)});
   return out;
 }
 
-CaGen active_ca(store::Database &db, const cfg::Config &config,
-                const std::string &purpose) {
-  if (!has_ca_index(db))
-    return config_gen(config, purpose);
+CaGen active_ca(store::Database &db, const std::string &purpose) {
   auto q = db.stmt("SELECT purpose,gen,cn,slug FROM ca_cert_index "
                    "WHERE purpose=?1 AND status='active' "
                    "ORDER BY gen DESC LIMIT 1");
   q->bind(1, purpose);
   if (!q->step())
-    return config_gen(config, purpose);
+    throw std::runtime_error(std::format(
+        "the store records no active generation for CA '{}'", purpose));
   return CaGen{q->get_str(0), static_cast<int>(q->get_size_t(1)), q->get_str(2),
                q->get_str(3)};
-}
-
-void ensure_cert_index(store::Database &db) {
-  db.create_table(
-      "CREATE TABLE IF NOT EXISTS cert_index ("
-      "fingerprint TEXT PRIMARY KEY, cn TEXT NOT NULL, kind TEXT NOT NULL, "
-      "serial TEXT NOT NULL, not_before INTEGER NOT NULL, "
-      "not_after INTEGER NOT NULL, status TEXT NOT NULL, "
-      "revoked_at INTEGER NOT NULL DEFAULT 0, "
-      "reason INTEGER NOT NULL DEFAULT 0, "
-      "purpose TEXT NOT NULL DEFAULT '', "
-      // Subject/authority key identifiers: the issuer link a chain walk
-      // follows. Empty when the certificate carries no such extension.
-      "ski TEXT NOT NULL DEFAULT '', "
-      "aki TEXT NOT NULL DEFAULT '')");
-  for (const char *ix :
-       {"CREATE INDEX IF NOT EXISTS ci_na ON cert_index(not_after)",
-        "CREATE INDEX IF NOT EXISTS ci_nb ON cert_index(not_before)",
-        "CREATE INDEX IF NOT EXISTS ci_st ON cert_index(status, revoked_at)",
-        "CREATE INDEX IF NOT EXISTS ci_cn ON cert_index(cn)",
-        "CREATE INDEX IF NOT EXISTS ci_sn ON cert_index(serial)",
-        // list: expiring/expired ride (status, not_after) instead of sorting
-        // every active row; the CA aliases ride (kind, not_before) instead of
-        // scanning the whole index for a handful of CA generations.
-        "CREATE INDEX IF NOT EXISTS ci_sna ON cert_index(status, not_after)",
-        "CREATE INDEX IF NOT EXISTS ci_knb ON cert_index(kind, not_before)",
-        "CREATE INDEX IF NOT EXISTS ci_ski ON cert_index(ski)"})
-    db.stmt(ix)->spin();
 }
 
 void index_cert(store::Database &db, const Botan::X509_Certificate &c,
@@ -932,23 +839,6 @@ KeyValues locked_purpose(const cfg::SigningCa &ca) {
   };
 }
 
-void ensure_purpose_table(store::Database &db) {
-  db.create_table(std::format("CREATE TABLE IF NOT EXISTS {} ("
-                              "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
-                              "NULL, cn TEXT NOT NULL, curve TEXT NOT NULL, "
-                              "valid_days INTEGER NOT "
-                              "NULL, slug_prefix TEXT NOT NULL, slug TEXT NOT "
-                              "NULL, key_backend TEXT NOT NULL, token_label "
-                              "TEXT NOT NULL, ee_curve TEXT NOT NULL, "
-                              "ee_valid_days INTEGER "
-                              "NOT NULL, simple_dn INTEGER NOT NULL DEFAULT 0, "
-                              "permitted_dns TEXT NOT NULL "
-                              "DEFAULT '', permitted_email TEXT NOT NULL "
-                              "DEFAULT '', policies TEXT NOT NULL "
-                              "DEFAULT '')",
-                              app::purpose_table));
-}
-
 // Locks one issuing CA. Called for each CA the ceremony creates, and later
 // for each one added to an initialized store.
 void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
@@ -999,6 +889,79 @@ CaSpec root_spec(const cfg::Config &c) {
 // issued) and owns the error message when there is none.
 CaSpec spec_of(const cfg::SigningCa &ca) {
   return {ca.purpose, ca.curve, ca.key_backend, ca.token_label, false};
+}
+
+// Records `g` as the active generation of its CA, with where its key lives.
+void record_generation(store::Database &db, const CaGen &g,
+                       const CaSpec &spec) {
+  auto ins = db.stmt("INSERT INTO ca_cert_index "
+                     "(kind,purpose,gen,cn,slug,status,key_backend,"
+                     "token_label) VALUES (?1,?2,?3,?4,?5,'active',?6,?7)");
+  ins->bind(1, kind_of(g.purpose));
+  ins->bind(2, g.purpose);
+  ins->bind(3, static_cast<std::size_t>(g.gen));
+  ins->bind(4, g.cn);
+  ins->bind(5, g.slug);
+  ins->bind(6, spec.key_backend);
+  ins->bind(7, spec.token_label);
+  ins->spin();
+}
+
+// yca's own tables, all of them: nothing else creates or alters one.
+// Botan's certificate, key and revocation tables are its store class's.
+void create_schema(store::Database &db) {
+  db.create_table(std::format("CREATE TABLE {} ("
+                              "key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                              app::config_table));
+  db.create_table(std::format("CREATE TABLE {} ("
+                              "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
+                              "NULL, cn TEXT NOT NULL, curve TEXT NOT NULL, "
+                              "valid_days INTEGER NOT NULL, slug_prefix TEXT "
+                              "NOT NULL, slug TEXT NOT NULL, key_backend TEXT "
+                              "NOT NULL, token_label TEXT NOT NULL, ee_curve "
+                              "TEXT NOT NULL, ee_valid_days INTEGER NOT NULL, "
+                              "simple_dn INTEGER NOT NULL, permitted_dns TEXT "
+                              "NOT NULL, permitted_email TEXT NOT NULL, "
+                              "policies TEXT NOT NULL)",
+                              app::purpose_table));
+  db.create_table(
+      "CREATE TABLE cert_index ("
+      "fingerprint TEXT PRIMARY KEY, cn TEXT NOT NULL, kind TEXT NOT NULL, "
+      "serial TEXT NOT NULL, not_before INTEGER NOT NULL, "
+      "not_after INTEGER NOT NULL, status TEXT NOT NULL, "
+      "revoked_at INTEGER NOT NULL DEFAULT 0, "
+      "reason INTEGER NOT NULL DEFAULT 0, "
+      "purpose TEXT NOT NULL, "
+      // Subject/authority key identifiers: the issuer link a chain walk
+      // follows. Empty when the certificate carries no such extension.
+      "ski TEXT NOT NULL, aki TEXT NOT NULL)");
+  db.create_table("CREATE TABLE ca_cert_index ("
+                  "kind TEXT NOT NULL, purpose TEXT NOT NULL, "
+                  "gen INTEGER NOT NULL, cn TEXT NOT NULL, "
+                  "slug TEXT NOT NULL, status TEXT NOT NULL, "
+                  "key_backend TEXT NOT NULL, token_label TEXT NOT NULL, "
+                  "PRIMARY KEY (kind, purpose, gen))");
+  db.create_table("CREATE TABLE enrollment ("
+                  "id TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'ee', "
+                  "created INTEGER NOT NULL, nonce TEXT, "
+                  "issued INTEGER NOT NULL DEFAULT 0, "
+                  "validity INTEGER NOT NULL DEFAULT 0, "
+                  "consumed INTEGER NOT NULL DEFAULT 1)");
+  for (const char *ix :
+       {"CREATE INDEX cai_kps ON ca_cert_index(kind, purpose, status)",
+        "CREATE INDEX ci_na ON cert_index(not_after)",
+        "CREATE INDEX ci_nb ON cert_index(not_before)",
+        "CREATE INDEX ci_st ON cert_index(status, revoked_at)",
+        "CREATE INDEX ci_cn ON cert_index(cn)",
+        "CREATE INDEX ci_sn ON cert_index(serial)",
+        // list: expiring/expired ride (status, not_after) instead of sorting
+        // every active row; the CA aliases ride (kind, not_before) instead of
+        // scanning the whole index for a handful of CA generations.
+        "CREATE INDEX ci_sna ON cert_index(status, not_after)",
+        "CREATE INDEX ci_knb ON cert_index(kind, not_before)",
+        "CREATE INDEX ci_ski ON cert_index(ski)"})
+    db.stmt(ix)->spin();
+  db.stmt(std::format("PRAGMA user_version = {}", app::schema_version))->spin();
 }
 
 // The CA that issues `profile`, or nullptr with the error already logged.
@@ -1241,9 +1204,7 @@ bool create(const cfg::Config &config, const fs::path &db_path,
       store.insert_key(m.cert, *m.key);
   }
 
-  db->create_table(std::format("CREATE TABLE IF NOT EXISTS {} ("
-                               "key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-                               app::config_table));
+  create_schema(*db);
   for (const auto &[k, v] : locked_global(config)) {
     auto cins = db->stmt(std::format(
         "INSERT INTO {} (key, value) VALUES (?1, ?2)", app::config_table));
@@ -1252,16 +1213,17 @@ bool create(const cfg::Config &config, const fs::path &db_path,
     cins->spin();
   }
   // Every issuing CA the ceremony creates is locked as its own section.
-  ensure_purpose_table(*db);
   for (const auto &[purpose, ca] : config.cas)
     lock_purpose(*db, ca);
 
-  ensure_cert_index(*db);
   index_cert(*db, root_cert, "root", "root");
-  for (const Minted &m : minted)
+  record_generation(*db, {"root", 1, config.root.cn, config.root.slug},
+                    root_ca);
+  for (const Minted &m : minted) {
     index_cert(*db, m.cert, "signing", m.cfg->purpose);
-  // Generation 1 of each CA; generation is signed from the store.
-  ensure_ca_index(*db, config);
+    record_generation(*db, {m.cfg->purpose, 1, m.cfg->cn, m.cfg->slug},
+                      spec_of(*m.cfg));
+  }
 
   const fs::path ca_dir = db_path.parent_path() / "ca";
   fs::create_directories(ca_dir);
@@ -1389,15 +1351,15 @@ mint_ca_generation(const cfg::Config &config, const fs::path &store_dir,
 std::string resolve_ca_cn(store::Database &db, const cfg::Config &config,
                           const std::string &selector) {
   if (selector == "root-ca")
-    return active_ca(db, config, "root").cn;
+    return active_ca(db, "root").cn;
   if (selector.ends_with("-ca")) {
     const std::string purpose = selector.substr(0, selector.size() - 3);
     if (config.ca(purpose))
-      return active_ca(db, config, purpose).cn;
+      return active_ca(db, purpose).cn;
   }
   if (selector == "signing-ca") {
     if (config.cas.size() == 1)
-      return active_ca(db, config, config.cas.begin()->first).cn;
+      return active_ca(db, config.cas.begin()->first).cn;
     std::string aliases;
     for (const auto &[purpose, ca] : config.cas)
       aliases += std::format("{}{}-ca", aliases.empty() ? "" : ", ", purpose);
@@ -1434,36 +1396,15 @@ bool is_initialized(const fs::path &store_dir) {
 
   try {
     auto h = open_store(db);
-    auto locked = [&](const char *key) {
-      auto s = h->stmt(
-          std::format("SELECT value FROM {} WHERE key=?1", app::config_table));
-      s->bind(1, key);
-      return s->step() ? s->get_str(0) : std::string();
-    };
-    const std::string root_cn = locked("root.cn");
-    if (root_cn.empty())
-      return false;
-    // What matters is that the anchors the config names were actually
-    // issued.
-    auto anchor = [&](const std::string &kind, const std::string &cn) {
-      auto s =
-          h->stmt("SELECT 1 FROM cert_index WHERE kind=?1 AND cn=?2 LIMIT 1");
+    // A finished ceremony recorded the root and at least one issuing CA.
+    auto recorded = [&](const char *kind) {
+      auto s = h->stmt("SELECT 1 FROM ca_cert_index WHERE kind=?1 LIMIT 1");
       s->bind(1, kind);
-      s->bind(2, cn);
       return s->step();
     };
-    if (!anchor("root", root_cn))
-      return false;
-    // Every locked issuing CA must have been issued too; a store with no
-    // issuing CA at all never finished a ceremony.
-    auto cas = h->stmt(std::format("SELECT cn FROM {}", app::purpose_table));
-    bool any = false;
-    while (cas->step()) {
-      any = true;
-      if (!anchor("signing", cas->get_str(0)))
-        return false;
-    }
-    return any;
+    return recorded("root") && recorded("signing");
+  } catch (const StoreVersionError &) {
+    throw;
   } catch (const std::exception &) {
     return false; // unreadable store => not initialized
   }
@@ -1559,8 +1500,6 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
-  ensure_ca_index(*dbh, config);
-  ensure_purpose_table(*dbh);
 
   auto held = dbh->stmt(
       std::format("SELECT 1 FROM {} WHERE purpose=?1", app::purpose_table));
@@ -1572,7 +1511,7 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
 
-  const CaGen root = active_ca(*dbh, config, "root");
+  const CaGen root = active_ca(*dbh, "root");
   const CaGen next{purpose, 1, ca_cfg->cn, ca_cfg->slug};
   if (cn_is_taken(*dbh, root, next.cn))
     return false;
@@ -1586,18 +1525,11 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   store.insert_cert(minted->cert);
   if (ca_cfg->key_backend == "internal")
     store.insert_key(minted->cert, *minted->key);
-  ensure_cert_index(*dbh);
   index_cert(*dbh, minted->cert, "signing", purpose);
   // The section is locked as it is created, which is the whole point: the
   // rest of the config stays frozen and this one joins it.
   lock_purpose(*dbh, *ca_cfg);
-  auto ins = dbh->stmt("INSERT INTO ca_cert_index "
-                       "(kind,purpose,gen,cn,slug,status) "
-                       "VALUES ('signing',?1,1,?2,?3,'active')");
-  ins->bind(1, purpose);
-  ins->bind(2, next.cn);
-  ins->bind(3, next.slug);
-  ins->spin();
+  record_generation(*dbh, next, spec_of(*ca_cfg));
   commit_write(*dbh);
 
   log::info("added issuing CA '{}' ({}) as {}, issuing {}", next.cn, purpose,
@@ -1631,10 +1563,9 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
-  ensure_ca_index(*dbh, config);
 
-  const CaGen root = active_ca(*dbh, config, "root");
-  const CaGen incumbent = active_ca(*dbh, config, purpose);
+  const CaGen root = active_ca(*dbh, "root");
+  const CaGen incumbent = active_ca(*dbh, purpose);
   const CaGen next{purpose, incumbent.gen + 1, new_cn,
                    ca_cfg->slug_prefix + std::to_string(incumbent.gen + 1)};
   if (cn_is_taken(*dbh, root, new_cn))
@@ -1655,7 +1586,6 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   store.insert_cert(cert);
   if (ca_cfg->key_backend == "internal")
     store.insert_key(cert, *minted->key);
-  ensure_cert_index(*dbh);
   index_cert(*dbh, cert, "signing", next.purpose);
   // Only this CA's lineage retires: a rotation of one issuing CA leaves
   // every other purpose alone.
@@ -1663,14 +1593,7 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
                           "WHERE purpose=?1 AND status='active'");
   retire->bind(1, next.purpose);
   retire->spin();
-  auto ins = dbh->stmt("INSERT INTO ca_cert_index "
-                       "(kind,purpose,gen,cn,slug,status) "
-                       "VALUES ('signing',?1,?2,?3,?4,'active')");
-  ins->bind(1, next.purpose);
-  ins->bind(2, static_cast<std::size_t>(next.gen));
-  ins->bind(3, next.cn);
-  ins->bind(4, next.slug);
-  ins->spin();
+  record_generation(*dbh, next, spec_of(*ca_cfg));
   commit_write(*dbh);
 
   log::info("renewed the signing CA: generation {} '{}' ({}) is now active; "
@@ -1906,7 +1829,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
-  const CaGen sign = active_ca(*dbh, config, ca_cfg->purpose);
+  const CaGen sign = active_ca(*dbh, ca_cfg->purpose);
   auto sign_cert = load_ca_cert(store_dir, sign.slug);
   if (!sign_cert) {
     log::error("signing CA cert not found under {}",
@@ -1914,8 +1837,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   // The trust anchor of the post-sign validation (see release_ee).
-  auto root_cert =
-      load_ca_cert(store_dir, active_ca(*dbh, config, "root").slug);
+  auto root_cert = load_ca_cert(store_dir, active_ca(*dbh, "root").slug);
   if (!root_cert) {
     log::error("root CA cert not found under {}", (store_dir / "ca").string());
     return false;
@@ -1950,7 +1872,6 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   // Uniqueness via cert_index: the write lock spans check + insert so a
   // concurrent create for the same (cn, profile) cannot slip between them.
   begin_write(*dbh);
-  ensure_cert_index(*dbh); // idempotent: guarantees the full schema
   if (duplicate())
     return Refusal::RenewalWindow;
 
@@ -1992,15 +1913,6 @@ namespace {
 // The enrollment table backs identity validation for CSR signing: one row per
 // identity, holding at most one pending nonce. `consumed` defaults to true so
 // a row is in the "nothing pending" state until a `get nonce`.
-void ensure_enrollment(store::Database &db) {
-  db.create_table("CREATE TABLE IF NOT EXISTS enrollment ("
-                  "id TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'ee', "
-                  "created INTEGER NOT NULL, nonce TEXT, "
-                  "issued INTEGER NOT NULL DEFAULT 0, "
-                  "validity INTEGER NOT NULL DEFAULT 0, "
-                  "consumed INTEGER NOT NULL DEFAULT 1)");
-}
-
 // Resolves the sign --csr argument (see ca::sign_csr). A single-line PEM
 // paste works: Botan's PEM decoder ignores line structure.
 std::optional<std::string> read_csr_bytes(const std::string &src) {
@@ -2048,7 +1960,6 @@ bool enroll(const fs::path &store_dir, const std::string &id) {
   }
   auto dbh = open_store(db);
   begin_write(*dbh);
-  ensure_enrollment(*dbh);
   {
     auto q = dbh->stmt("SELECT 1 FROM enrollment WHERE id=?1");
     q->bind(1, id);
@@ -2076,7 +1987,6 @@ bool get_nonce(const fs::path &store_dir, const std::string &id) {
   }
   auto dbh = open_store(db);
   begin_write(*dbh);
-  ensure_enrollment(*dbh);
 
   auto q = dbh->stmt("SELECT IFNULL(nonce,''), issued, validity, "
                      "consumed FROM enrollment WHERE id=?1");
@@ -2271,7 +2181,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
 
-  const CaGen sign = active_ca(*dbh, config, ca_cfg->purpose);
+  const CaGen sign = active_ca(*dbh, ca_cfg->purpose);
   auto sign_cert = load_ca_cert(store_dir, sign.slug);
   if (!sign_cert) {
     log::error("signing CA cert not found under {}",
@@ -2281,8 +2191,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   const std::chrono::seconds validity = valid_override.value_or(
       std::chrono::seconds(std::chrono::days(ca_cfg->ee_valid_days)));
   // The trust anchor of the post-sign validation (see release_ee).
-  auto root_cert =
-      load_ca_cert(store_dir, active_ca(*dbh, config, "root").slug);
+  auto root_cert = load_ca_cert(store_dir, active_ca(*dbh, "root").slug);
   if (!root_cert) {
     log::error("root CA cert not found under {}", (store_dir / "ca").string());
     return false;
@@ -2293,8 +2202,6 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     return Refusal::Constraints;
 
   // Fail fast (see issue_ee): nonce and uniqueness.
-  ensure_cert_index(*dbh);
-  ensure_enrollment(*dbh);
   auto nonce_rejected = [&] {
     auto q = dbh->stmt("SELECT IFNULL(nonce,''), issued, validity, "
                        "consumed FROM enrollment WHERE id=?1");
@@ -2339,8 +2246,6 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   // Nonce check and consumption share the write lock with the uniqueness
   // check and insert (as in issue_ee): a nonce cannot be double-spent.
   begin_write(*dbh);
-  ensure_cert_index(*dbh);
-  ensure_enrollment(*dbh);
   if (nonce_rejected())
     return false;
   if (duplicate())
@@ -2475,7 +2380,6 @@ bool revoke(const cfg::Config &config, const fs::path &store_dir,
   // Lock before reading the CRL: concurrent revokes serialize on the DB write
   // lock, so read-CRL -> write-CRL -> update-index cannot lose an entry.
   begin_write(*dbh);
-  ensure_cert_index(*dbh);
   Botan::X509_CRL prev(crl_path.string());
 
   auto fp = lookup(*dbh);
@@ -2548,9 +2452,8 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
-  ensure_ca_index(*dbh, config);
 
-  const CaGen root = active_ca(*dbh, config, "root");
+  const CaGen root = active_ca(*dbh, "root");
 
   if (selector == "root-ca" || selector == root.cn) {
     log::error("the root cannot be revoked; remove it from the trust stores "
@@ -2566,7 +2469,7 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   // Only the victim's own lineage matters here.
-  const CaGen active = active_ca(*dbh, config, victim->purpose);
+  const CaGen active = active_ca(*dbh, victim->purpose);
   if (victim->gen == active.gen) {
     log::error("'{}' is the active issuer for '{}'; run '{} renew signing-ca "
                "--purpose {} --new-cn <name>' first, then revoke it",
@@ -2613,7 +2516,6 @@ bool revoke_ca(const cfg::Config &config, const fs::path &store_dir,
   // Same lock discipline as revoke. This is the entry that stops the root
   // CRL being structurally empty.
   begin_write(*dbh);
-  ensure_cert_index(*dbh);
   Botan::X509_CRL prev(root_crl_path.string());
   // `root_ca` is the CaSpec here, so the CRL issuer is named for its role.
   Botan::X509_CA root_issuer(*root_cert, *root_key, signature_digest(*root_key),
@@ -2698,7 +2600,7 @@ bool refresh_crl(const cfg::Config &config, const fs::path &store_dir,
   // A scope is a kind ("root" or every issuing CA), so each generation
   // carries the purpose that says which CA's key signs it.
   auto collect = [&](const std::string &kind, int horizon) {
-    for (const CaGen &g : live_cas(*dbh, config, kind)) {
+    for (const CaGen &g : live_cas(*dbh, kind)) {
       CaSpec spec = root_spec(config);
       if (kind != "root") {
         const cfg::SigningCa *ca_cfg = config_of(config, g);
@@ -2869,7 +2771,7 @@ bool get_cert(const cfg::Config &config, const fs::path &store_dir,
     const std::string cn = resolve_ca_cn(*dbh_crl, config, selector);
     if (cn.empty())
       return false;
-    const CaGen root = active_ca(*dbh_crl, config, "root");
+    const CaGen root = active_ca(*dbh_crl, "root");
     std::string ca_slug;
     if (cn == root.cn)
       ca_slug = root.slug;

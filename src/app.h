@@ -34,6 +34,9 @@ inline constexpr std::string_view skid_hash = "SHA-256";
 inline constexpr std::string_view store_dir = "store";
 inline constexpr std::string_view store_file = "ca-store.db";
 
+// PRAGMA user_version of the stores this binary reads; init writes it.
+inline constexpr std::size_t schema_version = 1;
+
 // Configuration table names: the once-per-store sections and one row per
 // issuing CA.
 inline constexpr std::string_view config_table = "ca_config";

@@ -81,8 +81,8 @@ public:
   // shadow ours in this class's scope.
   std::shared_ptr<store::Statement> stmt(std::string_view sql) const;
 
-  // yca's own convenience overload: raw DDL, used by every ensure_*_table
-  // in ca.cpp. Deliberately not virtual/override - see the Table_Schema
+  // yca's own convenience overload: raw DDL, used by create_schema in
+  // ca.cpp. Deliberately not virtual/override - see the Table_Schema
   // overload below, which is the Botan-facing one.
   void create_table(std::string_view schema);
 

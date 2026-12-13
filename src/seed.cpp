@@ -55,7 +55,7 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, passphrase, rng);
 
-  const CaGen sign = active_ca(*dbh, config, ca_cfg->purpose);
+  const CaGen sign = active_ca(*dbh, ca_cfg->purpose);
   auto sign_cert = load_ca_cert(store_dir, sign.slug);
   if (!sign_cert) {
     log::error("signing CA cert not found under {}",
@@ -72,7 +72,6 @@ bool seed(const cfg::Config &config, const fs::path &store_dir,
   if (!sign_key)
     return false;
 
-  ensure_cert_index(*dbh);
   const std::string md = signature_digest(*sign_key);
   Botan::X509_CA issuer(*sign_cert, *sign_key, md, rng);
   Botan::EC_Group grp = Botan::EC_Group::from_name(ca_cfg->ee_curve);
