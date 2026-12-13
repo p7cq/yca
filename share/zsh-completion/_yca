@@ -18,7 +18,7 @@ _yca() {
     'add:create a declared but not yet existing CA (root key ceremony)'
     'renew:create the next generation of a CA (root key ceremony)'
     'refresh:re-sign the CRLs with a fresh nextUpdate'
-    'get:export a certificate, CRL, nonce or the config to stdout'
+    'get:export a certificate, CRL or nonce to stdout'
     'list:list certificates by filter'
     'config:compare yca.toml with what the store applies'
   )
@@ -91,7 +91,7 @@ _yca() {
       ;;
     get)
       _arguments \
-        '1:target:(server client email ca crl config nonce)' \
+        '1:target:(server client email ca crl nonce)' \
         '--cn[CN (- reads stdin), or CA alias for ca/crl]:cn:(root-ca signing-ca -)' \
         '--id[enrolled identity (nonce only)]:id:' \
         '--encoding[output encoding (default pem)]:encoding:(pem der)' \

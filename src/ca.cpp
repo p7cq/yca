@@ -807,50 +807,29 @@ split_policies(const std::string &s) {
   return out;
 }
 
-// The sections that exist once per store. Keys are dotted section paths so
-// a warning names the section the operator has to look at.
-KeyValues locked_global(const cfg::Config &c) {
+// The applied policy that exists once per store. Keys are dotted section
+// paths.
+KeyValues global_policy(const cfg::Config &c) {
   return {
       {"pki.org_name", c.pki.org_name},
       {"pki.country_code", c.pki.country_code},
       {"pki.repository_host", c.pki.repository_host},
       {"pkcs11.module", c.pkcs11.module},
-      {"pkcs11.token_label", c.pkcs11.token_label},
-      {"root.cn", c.root.cn},
-      {"root.curve", c.root.curve},
-      {"root.valid_days", std::to_string(c.root.valid_days)},
-      {"root.slug_prefix", c.root.slug_prefix},
-      {"root.slug", c.root.slug},
-      {"root.key_backend", c.root.key_backend},
-      {"root.token_label", c.root.token_label},
   };
 }
 
-// Locks one issuing CA. Called for each CA the ceremony creates, and later
-// for each one added to an initialized store.
-void lock_purpose(store::Database &db, const cfg::SigningCa &ca) {
-  auto ins = db.stmt(
-      std::format("INSERT INTO {} (purpose,profiles,cn,curve,valid_days,"
-                  "slug_prefix,slug,key_backend,token_label,ee_curve,"
-                  "ee_valid_days,simple_dn,permitted_dns,permitted_email,"
-                  "policies) "
-                  "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                  app::purpose_table));
+// One issuing CA's applied policy. Called for each CA a ceremony creates.
+void record_policy(store::Database &db, const cfg::SigningCa &ca) {
+  auto ins = db.stmt(std::format(
+      "INSERT INTO {} (purpose,profiles,policies,ee_curve,ee_valid_days,"
+      "simple_dn) VALUES (?1,?2,?3,?4,?5,?6)",
+      app::purpose_table));
   ins->bind(1, ca.purpose);
   ins->bind(2, join_profiles(ca.profiles));
-  ins->bind(3, ca.cn);
-  ins->bind(4, ca.curve);
-  ins->bind(5, static_cast<std::size_t>(ca.valid_days));
-  ins->bind(6, ca.slug_prefix);
-  ins->bind(7, ca.slug);
-  ins->bind(8, ca.key_backend);
-  ins->bind(9, ca.token_label);
-  ins->bind(10, ca.ee_curve);
-  ins->bind(11, static_cast<std::size_t>(ca.ee_valid_days));
-  ins->bind(12, static_cast<std::size_t>(ca.simple_dn ? 1 : 0));
-  ins->bind(13, join_profiles(ca.permitted_dns));
-  ins->bind(14, join_profiles(ca.permitted_email));
-  ins->bind(15, join_policies(ca.policies));
+  ins->bind(3, join_policies(ca.policies));
+  ins->bind(4, ca.ee_curve);
+  ins->bind(5, static_cast<std::size_t>(ca.ee_valid_days));
+  ins->bind(6, static_cast<std::size_t>(ca.simple_dn ? 1 : 0));
   ins->spin();
 }
 
@@ -904,14 +883,9 @@ void create_schema(store::Database &db) {
                               app::config_table));
   db.create_table(std::format("CREATE TABLE {} ("
                               "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
-                              "NULL, cn TEXT NOT NULL, curve TEXT NOT NULL, "
-                              "valid_days INTEGER NOT NULL, slug_prefix TEXT "
-                              "NOT NULL, slug TEXT NOT NULL, key_backend TEXT "
-                              "NOT NULL, token_label TEXT NOT NULL, ee_curve "
-                              "TEXT NOT NULL, ee_valid_days INTEGER NOT NULL, "
-                              "simple_dn INTEGER NOT NULL, permitted_dns TEXT "
-                              "NOT NULL, permitted_email TEXT NOT NULL, "
-                              "policies TEXT NOT NULL)",
+                              "NULL, policies TEXT NOT NULL, ee_curve TEXT "
+                              "NOT NULL, ee_valid_days INTEGER NOT NULL, "
+                              "simple_dn INTEGER NOT NULL)",
                               app::purpose_table));
   db.create_table(
       "CREATE TABLE cert_index ("
@@ -1188,16 +1162,15 @@ bool create(const cfg::Config &config, const fs::path &db_path,
   }
 
   create_schema(*db);
-  for (const auto &[k, v] : locked_global(config)) {
+  for (const auto &[k, v] : global_policy(config)) {
     auto cins = db->stmt(std::format(
         "INSERT INTO {} (key, value) VALUES (?1, ?2)", app::config_table));
     cins->bind(1, k);
     cins->bind(2, v);
     cins->spin();
   }
-  // Every issuing CA the ceremony creates is locked as its own section.
   for (const auto &[purpose, ca] : config.cas)
-    lock_purpose(*db, ca);
+    record_policy(*db, ca);
 
   index_cert(*db, root_cert, "root", "root");
   record_generation(*db, root);
@@ -1524,9 +1497,7 @@ bool add_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   if (ca_cfg->key_backend == "internal")
     store.insert_key(minted->cert, *minted->key);
   index_cert(*dbh, minted->cert, "signing", purpose);
-  // The section is locked as it is created, which is the whole point: the
-  // rest of the config stays frozen and this one joins it.
-  lock_purpose(*dbh, *ca_cfg);
+  record_policy(*dbh, *ca_cfg);
   record_generation(*dbh, next);
   commit_write(*dbh);
 
@@ -1559,9 +1530,7 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
   auto dbh = open_store(db);
   Botan::Certificate_Store_In_SQL store(dbh, secrets.passphrase, rng);
   if (!store_holds(*dbh, purpose)) {
-    log::error("no CA named '{}'; run '{} get config' for the purposes this "
-               "store holds",
-               purpose, app::name);
+    log::error("no CA named '{}'", purpose);
     return false;
   }
 
@@ -1626,46 +1595,24 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
     auto it = m.find(k);
     return it != m.end() ? it->second : std::string();
   };
-  auto I = [&](const char *k) {
-    auto it = m.find(k);
-    return it != m.end() ? std::stoi(it->second) : 0;
-  };
   cfg::Config c;
   c.pki.org_name = S("pki.org_name");
   c.pki.country_code = S("pki.country_code");
   c.pki.repository_host = S("pki.repository_host");
   c.pkcs11.module = S("pkcs11.module");
-  c.pkcs11.token_label = S("pkcs11.token_label");
-  c.root.cn = S("root.cn");
-  c.root.curve = S("root.curve");
-  c.root.valid_days = I("root.valid_days");
-  c.root.slug_prefix = S("root.slug_prefix");
-  c.root.slug = S("root.slug");
-  c.root.key_backend = S("root.key_backend");
-  c.root.token_label = S("root.token_label");
 
   auto cas = dbh->stmt(std::format(
-      "SELECT purpose,profiles,cn,curve,valid_days,slug_prefix,slug,"
-      "key_backend,token_label,ee_curve,ee_valid_days,simple_dn,"
-      "permitted_dns,permitted_email,policies FROM {}",
+      "SELECT purpose,profiles,policies,ee_curve,ee_valid_days,simple_dn "
+      "FROM {}",
       app::purpose_table));
   while (cas->step()) {
     cfg::SigningCa ca;
     ca.purpose = cas->get_str(0);
     ca.profiles = split_profiles(cas->get_str(1));
-    ca.cn = cas->get_str(2);
-    ca.curve = cas->get_str(3);
-    ca.valid_days = static_cast<int>(cas->get_size_t(4));
-    ca.slug_prefix = cas->get_str(5);
-    ca.slug = cas->get_str(6);
-    ca.key_backend = cas->get_str(7);
-    ca.token_label = cas->get_str(8);
-    ca.ee_curve = cas->get_str(9);
-    ca.ee_valid_days = static_cast<int>(cas->get_size_t(10));
-    ca.simple_dn = cas->get_size_t(11) != 0;
-    ca.permitted_dns = split_profiles(cas->get_str(12));
-    ca.permitted_email = split_profiles(cas->get_str(13));
-    ca.policies = split_policies(cas->get_str(14));
+    ca.policies = split_policies(cas->get_str(2));
+    ca.ee_curve = cas->get_str(3);
+    ca.ee_valid_days = static_cast<int>(cas->get_size_t(4));
+    ca.simple_dn = cas->get_size_t(5) != 0;
     c.cas.emplace(ca.purpose, std::move(ca));
   }
   // An initialized store always holds at least one issuing CA; without one
@@ -2804,80 +2751,6 @@ bool get_cert(const cfg::Config &config, const fs::path &store_dir,
   if (!fs::exists(db)) {
     log::error("not initialized; run '{} init'", app::name);
     return false;
-  }
-
-  // `config` is the effective config: the locked snapshot, printed back in
-  // the sections it was declared in, so the output is a valid yca.toml.
-  if (target == "config") {
-    std::print("# showing configuration stored in database\n");
-    std::print("\n[pki]\norg_name = \"{}\"\ncountry_code = \"{}\"\n"
-               "repository_host = \"{}\"\n",
-               config.pki.org_name, config.pki.country_code,
-               config.pki.repository_host);
-
-    const bool root_p11 = config.root.key_backend == "pkcs11";
-    bool any_p11 = root_p11;
-    for (const auto &[purpose, ca] : config.cas)
-      any_p11 = any_p11 || ca.key_backend == "pkcs11";
-    if (any_p11) {
-      std::print("\n[pkcs11]\nmodule = \"{}\"\n", config.pkcs11.module);
-      if (!config.pkcs11.token_label.empty())
-        std::print("token_label = \"{}\"\n", config.pkcs11.token_label);
-    }
-
-    // The resolved token label is printed on every token-held CA, not the
-    // default it may have come from: the snapshot records what was used.
-    auto print_ca = [](const std::string &section, const cfg::CaFields &ca) {
-      std::print("\n[{}]\ncn = \"{}\"\ncurve = \"{}\"\n"
-                 "valid_days = {}\nslug_prefix = \"{}\"  # slug: {}\n"
-                 "key_backend = \"{}\"\n",
-                 section, ca.cn, ca.curve, ca.valid_days, ca.slug_prefix,
-                 ca.slug, ca.key_backend);
-      if (ca.key_backend == "pkcs11")
-        std::print("token_label = \"{}\"\n", ca.token_label);
-    };
-    print_ca("root", config.root);
-    for (const auto &[purpose, ca] : config.cas) {
-      print_ca("ca." + purpose, ca);
-      std::print("profiles = [");
-      for (std::size_t i = 0; i < ca.profiles.size(); ++i)
-        std::print("{}\"{}\"", i ? ", " : "", ca.profiles[i]);
-      std::print("]\nee_curve = \"{}\"\nee_valid_days = {}\n", ca.ee_curve,
-                 ca.ee_valid_days);
-      // Only when set: false is the default, so omitting it re-parses the
-      // same way and keeps the snapshot free of noise.
-      if (ca.simple_dn)
-        std::print("simple_dn = true\n");
-      auto print_subtrees = [](const char *key,
-                               const std::vector<std::string> &v) {
-        if (v.empty())
-          return;
-        std::print("{} = [", key);
-        for (std::size_t i = 0; i < v.size(); ++i)
-          std::print("{}\"{}\"", i ? ", " : "", v[i]);
-        std::print("]\n");
-      };
-      print_subtrees("permitted_dns", ca.permitted_dns);
-      print_subtrees("permitted_email", ca.permitted_email);
-      if (!ca.policies.empty()) {
-        std::print("policies = {{ ");
-        // In profile order, as the operator declared them.
-        bool first = true;
-        for (const auto &prof : ca.profiles) {
-          const auto it = ca.policies.find(prof);
-          if (it == ca.policies.end())
-            continue;
-          const auto &oids = it->second;
-          std::print("{}{} = [", first ? "" : ", ", prof);
-          for (std::size_t i = 0; i < oids.size(); ++i)
-            std::print("{}\"{}\"", i ? ", " : "", oids[i]);
-          std::print("]");
-          first = false;
-        }
-        std::print(" }}\n");
-      }
-    }
-    return true;
   }
 
   // A CRL is a file artifact; the file is named by the CA slug, guaranteed

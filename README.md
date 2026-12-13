@@ -129,14 +129,20 @@ Slug prefixes: the stable part of the CA slugs (file/URL names, PKCS#11
 key labels). The full slug is `<slug_prefix>1` at init; signing CA rotation
 increments its generation.
 
-Each section is snapshotted into the store when it is materialized (at
-`yca init`, or at `add signing-ca` for a `[ca.<purpose>]` declared
-later), and the snapshot becomes the definitive reference: its fields are
-locked, later edits to `yca.toml` are warned and ignored, and changing
-them means re-initializing. The exception is what `renew signing-ca`
-reads from the file for the next generation of an issuing CA: `curve`,
-`valid_days`, `slug_prefix`, `key_backend`, `token_label`,
-`permitted_dns` and `permitted_email`.
+The file is the input of the ceremonies, and the store is what issuance
+runs on:
+
+- `init`, `add signing-ca` and `renew signing-ca` build a CA from the file
+  as it stands. Once created, a generation is what its certificate says:
+  `[root]` and an issuing CA's `cn` can only repeat it, while `curve`,
+  `valid_days`, `slug_prefix`, `key_backend`, `token_label`,
+  `permitted_dns` and `permitted_email` describe the next `renew`.
+- The store keeps the issuance policy it applies: `[pki]`, the PKCS#11
+  module, and per issuing CA `profiles`, `policies`, `ee_curve`,
+  `ee_valid_days` and `simple_dn`. A later edit of these is reported, not
+  applied.
+
+`yca config diff` shows where the file and the store differ.
 
 ### Default configuration
 
@@ -267,7 +273,7 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 | `revoke <server\|client\|email\|ca> [--cn <cn> \| --serial <hex>] [--reason <CRLReason>]` | revoke the newest active cert by CN, or the exact one by serial; the entry goes on the CRL of the issuing generation. `revoke ca` revokes a signing CA generation by `--cn` onto the root CRL (refused for the active issuer; `renew signing-ca` first). |
 | `renew signing-ca [--purpose <p>] --new-cn <cn>` | rotate one issuing CA: the successor generation issues from then on, the predecessor keeps publishing its CRL. Other purposes are untouched. `--purpose` is required once several issuing CAs exist. |
 | `refresh crl [root\|signing\|all]` | re-sign the published CRLs: same unexpired entries, a higher crlNumber, fresh dates; expired entries are pruned per RFC 5280 3.3. Covers every live generation of the scope. |
-| `get <server\|client\|email\|ca\|crl\|config\|nonce> [--cn <cn>] [--id <id>] [--encoding pem\|der] [--chain]` | export to stdout. `ca`/`crl` take `--cn root-ca\|<purpose>-ca` (or a generation CN); `signing-ca` works while exactly one issuing CA exists; `--cn -` reads the CN from stdin. `--chain` appends the issuers, nearest first, stopping below the self-signed root that relying parties already hold; any EE profile or `ca`, and PEM only. |
+| `get <server\|client\|email\|ca\|crl\|nonce> [--cn <cn>] [--id <id>] [--encoding pem\|der] [--chain]` | export to stdout. `ca`/`crl` take `--cn root-ca\|<purpose>-ca` (or a generation CN); `signing-ca` works while exactly one issuing CA exists; `--cn -` reads the CN from stdin. `--chain` appends the issuers, nearest first, stopping below the self-signed root that relying parties already hold; any EE profile or `ca`, and PEM only. |
 | `list <filter> [--tsv] [--limit N]` | one filter of `--expiring [N]`, `--expired [N]`, `--revoked [N]`, `--last [N]` (window in days) or `--cn <cn>`. |
 | `config diff` | list differences between `yca.toml` and the store; exit status 5 when a setting is pending or contradicts the store. |
 

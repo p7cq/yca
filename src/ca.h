@@ -75,7 +75,7 @@ public:
 bool is_initialized(const std::filesystem::path &store_dir);
 
 // Initializes the PKI in `store_dir`: creates root + signing CA and records
-// the PKI identity + locked config snapshot. Each CA key follows its
+// the generations and the issuance policy. Each CA key follows its
 // backend. "internal": generated in software and persisted encrypted into
 // the SQLite store. "pkcs11": lives on its token (an existing keypair
 // labeled with the CA slug is adopted, a missing one is generated
@@ -92,8 +92,8 @@ bool init(const cfg::Config &config, const std::filesystem::path &store_dir,
 
 // Creates an issuing CA that `config` declares but the store does not hold
 // yet: generation 1 of `purpose`, signed by the active root, so this is a
-// root key ceremony like a rotation. The CA's section is locked into the
-// store as it is created, which is what lets a purpose be added to an
+// root key ceremony like a rotation. Its issuance policy enters the store
+// as it is created, which is what lets a purpose be added to an
 // initialized store without re-initializing it. Fails if the store already
 // holds that purpose, or if the file does not declare it.
 bool add_signing_ca(const cfg::Config &config,
@@ -113,8 +113,11 @@ bool renew_signing_ca(const cfg::Config &config,
                       const Secrets &secrets, const std::string &purpose,
                       const std::string &new_cn);
 
-// Loads the effective config from the DB (ca_config snapshot) - the source of
-// truth after init. Returns nullopt if not initialized.
+// The policy the store applies: [pki], the PKCS#11 module, and per issuing
+// CA its profiles, policy OIDs and EE settings. Everything else in the
+// returned Config is unset - what a generation is comes from its
+// certificate and ca_cert_index, never from here. nullopt if not
+// initialized.
 std::optional<cfg::Config> load_config(const std::filesystem::path &store_dir);
 
 // yca.toml against the store, one line per finding.

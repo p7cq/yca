@@ -321,7 +321,6 @@ yca get email --cn user@example.ca                 # S/MIME, same shape
 yca get ca --cn root-ca --encoding der > root.crt  # CA certs by alias or CN
 yca get ca --cn signing-ca
 yca get crl --cn signing-ca > signing.crl          # PEM by default
-yca get config                                     # effective DB config (TOML)
 yca get nonce --id user@example.ca                 # enrollment nonce
 ```
 
@@ -460,11 +459,9 @@ the store holds:
 config: /etc/yca/yca.toml differs from the store; see 'yca config diff'
 ```
 
-To silence the warnings, recreate it from store (or from a backup):
-
-```bash
-yca get config | sudo tee /etc/yca/yca.toml >/dev/null
-```
+A lost file is restored from a backup: the store does not hold enough to
+write one. Then `yca config diff` names every value that differs, with the
+store's side of it, until the file is right again.
 
 If the file was missing:
 
@@ -505,7 +502,7 @@ curl -I http://pki.example.ca/ca-email-e1.crt
 curl -I http://pki.example.ca/ca-email-e1.crl
 ```
 
-The section is locked into the store as the CA is created (see
+The CA's issuance policy enters the store as it is created (see
 [Configuration](../README.md#configuration)). Until step 2 runs, the
 purpose is declared but does not exist, and issuance for its profiles is
 refused rather than silently routed somewhere else.

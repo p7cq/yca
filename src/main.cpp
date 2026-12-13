@@ -172,12 +172,12 @@ int main(int argc, char **argv) {
   refresh->add_option("scope", f_scope, "root|signing|all (default all)")
       ->check(CLI::IsMember({"root", "signing", "all"}));
 
-  auto *get = app.add_subcommand(
-      "get", "export a certificate, CRL, nonce or the config to stdout");
+  auto *get =
+      app.add_subcommand("get", "export a certificate, CRL or nonce to stdout");
   std::string g_target, g_cn, g_id, g_encoding = "pem";
   // Every profile is exportable, plus the CA-level and store-level targets.
   std::vector<std::string> gettable = signable;
-  for (const char *t : {"ca", "crl", "config", "nonce"})
+  for (const char *t : {"ca", "crl", "nonce"})
     gettable.emplace_back(t);
   get->add_option("target", g_target, join(gettable))
       ->required()
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
   get->add_option(
       "--cn", g_cn,
       "CN ('-' reads it from stdin); root-ca|signing-ca for ca/crl; "
-      "unused for config/nonce");
+      "unused for nonce");
   get->add_option("--id", g_id, "enrolled identity (nonce only)");
   get->add_option("--encoding", g_encoding, "pem|der (default pem)")
       ->check(CLI::IsMember({"pem", "der"}));
@@ -392,8 +392,6 @@ int main(int argc, char **argv) {
     }
 
     if (*add) {
-      // `add` reads the FILE: the section it creates is by definition not in
-      // the store's snapshot yet. Everything else runs off `eff`.
       return ca::add_signing_ca(*config, store_dir, secrets, a_purpose) ? 0 : 1;
     }
 
@@ -427,7 +425,7 @@ int main(int argc, char **argv) {
         }
         return ca::get_nonce(store_dir, g_id) ? 0 : 1;
       }
-      if (g_target != "config" && g_cn.empty()) {
+      if (g_cn.empty()) {
         log::error("--cn is required for get {}", g_target);
         return 1;
       }

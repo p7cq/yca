@@ -116,7 +116,7 @@ _yca() {
         ;;
     get)
         opts="--cn --id --encoding --chain"
-        pos1="server client email ca crl config nonce"
+        pos1="server client email ca crl nonce"
         ;;
     list) opts="--expiring --expired --revoked --last --cn --tsv --limit" ;;
     config) pos1="diff" ;;

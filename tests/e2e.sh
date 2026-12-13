@@ -65,7 +65,7 @@ epoch() {
 w >/dev/null 2>&1 && ok "bare yca shows help (exit 0)" || bad "bare yca failed"
 w create server --cn x.ca >/dev/null 2>&1 &&
   bad "command works before init" || ok "command before init rejected"
-ERR="$(w get config 2>&1 >/dev/null)"
+ERR="$(w config diff 2>&1 >/dev/null)"
 printf '%s' "$ERR" | grep -q "not initialized" &&
   ok "before-init error shown on stderr" || bad "before-init error silent"
 w --version | grep -Eq '^yca version [0-9]+\.[0-9]+\.[0-9]+$' &&
@@ -373,7 +373,7 @@ ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" create server \
   bad "create blocked by an invalid file"
 printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
   ok "create warns about an invalid file" || bad "create invalid file silent"
-ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" get config 2>&1 >/dev/null)" &&
+ERR="$("$BIN" --config "$WORK/bad.toml" --store "$PKI" get ca --cn root-ca 2>&1 >/dev/null)" &&
   ok "get runs despite an invalid file" || bad "get blocked by an invalid file"
 printf '%s' "$ERR" | grep -q 'curve.*(ignored)' &&
   ok "get warns about an invalid file" || bad "get invalid file silent: $ERR"
@@ -403,15 +403,9 @@ openssl x509 -in "$SPKI/ee/simple.ca.crt" -noout -subject -nameopt oneline 2>/de
 openssl x509 -in "$SPKI/ca/ca-e1.pem" -noout -subject -nameopt oneline 2>/dev/null |
   grep -q "^subject=C = CA, O = Example, CN = CA E1$" &&
   ok "simple_dn leaves the CA's own DN organizational" || bad "simple_dn reached the CA DN"
-# Locked and printed like every other field, and the snapshot re-parses.
-s get config 2>/dev/null >"$WORK/simple-dump.toml"
-grep -q "^simple_dn = true$" "$WORK/simple-dump.toml" &&
-  ok "simple_dn in the locked snapshot" || bad "simple_dn missing from get config"
-(env -u CA_STORE_PASSPHRASE "$BIN" --config "$WORK/simple-dump.toml" \
-  --store "$WORK/pki-simple-rt" init >/dev/null 2>&1)
-"$BIN" --config "$WORK/simple-dump.toml" --store "$WORK/pki-simple-rt" get config \
-  2>/dev/null | diff -q - "$WORK/simple-dump.toml" >/dev/null &&
-  ok "a snapshot with simple_dn round-trips" || bad "simple_dn round-trip"
+# Applied like every other policy field: the store agrees with the file.
+OUT="$(s config diff 2>&1)" && [ -z "$OUT" ] &&
+  ok "simple_dn applied as the file says" || bad "simple_dn not applied: '$OUT'"
 # The profile sets a floor the knob may not go under: an S/MIME subject is
 # organizational by definition, so the CA carrying it refuses the knob
 # rather than storing one it would not honor.
@@ -470,9 +464,11 @@ openssl verify -policy_check -explicit_policy -policy 1.3.6.1.4.1.32473.1.1 \
   "$PKI/ee/pol.example.ca.crt" >/dev/null 2>&1 &&
   ok "server chain valid under explicit policy .1.1" ||
   bad "server chain fails policy processing"
-w get config 2>/dev/null | grep -q '^policies = { server = \["1.3.6.1.4.1.32473.1.1"\], client = \["1.3.6.1.4.1.32473.1.2"\] }$' &&
-  ok "policies in the locked snapshot" || bad "policies missing from get config"
 sed 's/server = \["1.3.6.1.4.1.32473.1.1"\]/server = ["1.2.3.4"]/' "$CFG" >"$WORK/pol-drift.toml"
+"$BIN" --config "$WORK/pol-drift.toml" --store "$PKI" config diff 2>/dev/null |
+  grep -q 'policies: client=1.3.6.1.4.1.32473.1.2;server=1.3.6.1.4.1.32473.1.1 -> client=1.3.6.1.4.1.32473.1.2;server=1.2.3.4$' &&
+  ok "the store holds the policies it was created with" ||
+  bad "policies not in the applied policy"
 "$BIN" --config "$WORK/pol-drift.toml" --store "$PKI" create server \
   --cn poldrift.example.ca >/dev/null 2>&1
 openssl x509 -in "$PKI/ee/poldrift.example.ca.crt" -noout -ext certificatePolicies 2>/dev/null |
@@ -484,9 +480,7 @@ printf '%s' "$ERR" | grep -q "policies.email: not a profile this CA lists" &&
   ok "policies for a profile the CA does not list rejected" ||
   bad "policies for an unlisted profile accepted"
 
-# --- DB source of truth + reconcile on create ---
-w get config 2>/dev/null | grep -q 'repository_host = "pki.example.ca"' &&
-  ok "get config reads DB" || bad "get config"
+# --- the store is what issuance runs on ---
 # a file ahead of the store -> reported, not applied (cert uses DB repository_host)
 sed 's/pki.example.ca/pki.drift.ca/' "$CFG" >"$WORK/ro.toml"
 ERR="$("$BIN" --config "$WORK/ro.toml" --store "$PKI" create server --cn ro.ca \
@@ -498,13 +492,11 @@ grep -q "differs from the store" "$LOG" &&
 w get server --cn ro.ca 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
   grep -q "pki.example.ca/ca-e1.crt" &&
   ok "readonly drift ignored (DB value used)" || bad "readonly drift applied"
-# ee_valid_days is locked like everything else: changed in the file ->
-# warned, ignored, and never written to the DB
+# ee_valid_days changed in the file: reported, and an issuance does not
+# apply it (it stays pending just below)
 sed 's/ee_valid_days = 397/ee_valid_days = 90/' "$CFG" >"$WORK/tune.toml"
 "$BIN" --config "$WORK/tune.toml" --store "$PKI" create server --cn tuned.ca \
   >/dev/null 2>&1
-w get config 2>/dev/null | grep -q "ee_valid_days = 397" &&
-  ok "ee_valid_days change ignored (locked)" || bad "ee_valid_days synced"
 
 # --- config diff: the file against the store ---
 OUT="$(w config diff 2>&1)" && [ -z "$OUT" ] &&
@@ -587,26 +579,17 @@ DAYS=$((($(epoch "$NA") - $(epoch "$NB")) / 86400))
   ok "locked policy applied to new cert ($DAYS days)" ||
   bad "ee validity not from DB ($DAYS)"
 
-# --- 2. get config round-trips as valid TOML ---
-w get config 2>/dev/null >"$WORK/dump1.toml"
-head -1 "$WORK/dump1.toml" | grep -q "^# showing configuration stored in database" &&
-  ok "get config shows provenance" || bad "provenance header missing"
-grep -q '^slug_prefix = "ca-e"  # slug: ca-e1$' "$WORK/dump1.toml" &&
-  ok "get config shows the current slug as a comment" ||
-  bad "current slug missing from get config"
-(env -u CA_STORE_PASSPHRASE "$BIN" --config "$WORK/dump1.toml" \
-  --store "$WORK/pki_rt" init >/dev/null 2>&1)
-"$BIN" --config "$WORK/dump1.toml" --store "$WORK/pki_rt" get config \
-  2>/dev/null >"$WORK/dump2.toml"
-diff -q "$WORK/dump1.toml" "$WORK/dump2.toml" >/dev/null &&
-  ok "get config round-trips" || bad "get config round-trip mismatch"
-
-# --- 3. no field reconciles into the DB, on any command ---
+# --- 2. no command but config apply moves a field into the store ---
 sed 's/^ee_valid_days = .*/ee_valid_days = 120/' "$CFG" >"$WORK/e120.toml"
 "$BIN" --config "$WORK/e120.toml" --store "$PKI" create server --cn lock120.ca \
   >/dev/null 2>&1
-w get config 2>/dev/null | grep -q "ee_valid_days = 397" &&
-  ok "config fully locked (create did not sync)" || bad "create synced a field"
+"$BIN" --config "$WORK/e120.toml" --store "$PKI" config diff 2>/dev/null |
+  grep -q 'ee_valid_days: 397 -> 120$' &&
+  ok "create did not apply the file" || bad "create applied a field"
+sed 's/^ee_valid_days = .*/ee_valid_days = 398/' "$CFG" >"$WORK/e398.toml"
+"$BIN" --config "$WORK/e398.toml" --store "$PKI" config diff 2>/dev/null |
+  grep -q 'ee_valid_days: 397 -> 398 (widens)$' &&
+  ok "a longer lifetime is marked as widening" || bad "widening not marked"
 
 # --- --valid override: [5m, ee_valid_days], the policy is the ceiling ---
 # ee_valid_days is locked at init to $CFG's 397, so the ceiling here is
@@ -808,7 +791,7 @@ PKID="$WORK/pki_dead"
 d() { "$BIN" --config "$CFG" --store "$PKID" "$@"; }
 d init >/dev/null 2>&1 && ok "dead-store suite: init" || bad "dead-store suite: init"
 : >"$PKID/ca-store.db" # truncate, as an interrupted copy/restore would
-ERR="$(d get config 2>&1 >/dev/null)"
+ERR="$(d config diff 2>&1 >/dev/null)"
 printf '%s' "$ERR" | grep -q "not initialized" &&
   ok "truncated store reads as not initialized" || bad "truncated store error: '$ERR'"
 OUT="$(d init 2>&1)" &&
@@ -820,9 +803,9 @@ grep -q "move it away" "$LOG" &&
   ok "refusal recorded in the log" || bad "refusal log line missing"
 mv "$PKID" "$PKID.dead" # the user's decision, not yca's
 d init >/dev/null 2>&1 && ok "init clean after user moved the leftovers" || bad "init after move"
-d get config >/dev/null 2>&1 && ok "store usable after re-init" || bad "store unusable after re-init"
+d config diff >/dev/null 2>&1 && ok "store usable after re-init" || bad "store unusable after re-init"
 echo garbage >"$PKID/ca-store.db" # not a SQLite file at all
-d get config >/dev/null 2>&1 &&
+d config diff >/dev/null 2>&1 &&
   bad "garbage store accepted" || ok "garbage store reads as not initialized"
 mkdir -p "$WORK/pki_premade" # e.g. a mountpoint: empty pre-existing dir is fine
 "$BIN" --config "$CFG" --store "$WORK/pki_premade" init >/dev/null 2>&1 &&
@@ -853,14 +836,14 @@ else
 fi
 
 # --- --log: file logging is not optional; empty value falls back with a warn ---
-ERR="$(w --log "" get config 2>&1 >/dev/null)"
+ERR="$(w --log "" config diff 2>&1 >/dev/null)"
 printf '%s' "$ERR" | grep -q "empty --log ignored" &&
   ok "empty --log warns on console" || bad "empty --log: '$ERR'"
 grep -q "empty --log ignored" "$LOG" &&
   ok "empty --log fallback recorded in the default log" || bad "empty --log warn not in log"
 w --log "$WORK/custom.log" get server --cn ghost.example.ca >/dev/null 2>&1
 [ -s "$WORK/custom.log" ] && ok "--log redirects the file log" || bad "--log ignored"
-ERR="$(w --log "$WORK/nodir/x.log" get config 2>&1 >/dev/null)" &&
+ERR="$(w --log "$WORK/nodir/x.log" config diff 2>&1 >/dev/null)" &&
   bad "unwritable --log accepted" || ok "unwritable --log is fatal"
 printf '%s' "$ERR" | grep -q "cannot open" &&
   ok "unwritable --log explained on stderr" || bad "unwritable --log: '$ERR'"
@@ -970,7 +953,7 @@ r refresh crl signing >/dev/null 2>&1
   ok "revoked generation dropped from the refresh" || bad "revoked gen refreshed"
 
 # The store is still initialized although the config's own anchor is revoked.
-r get config >/dev/null 2>&1 &&
+r config diff >/dev/null 2>&1 &&
   ok "store still initialized after revoking its config anchor" ||
   bad "revoking the config anchor broke is_initialized"
 r create server --cn post.rot.ca >/dev/null 2>&1 &&

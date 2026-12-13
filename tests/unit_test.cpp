@@ -599,8 +599,8 @@ TEST_CASE("cfg::load: simple_dn is a preference the profile may veto") {
   CHECK(loads(in_ca("simple_dn = false")));
 
   // Refused, not silently dropped, on a CA carrying a profile whose subject
-  // must be organizational: `get config` would otherwise print a knob the
-  // store does not honor.
+  // must be organizational: the store would otherwise hold a knob it does
+  // not honor.
   CHECK(rejected_for(
       in_ca("simple_dn = true", with("profiles = [\"server\", \"client\"]",
                                      "profiles = [\"server\", \"email\"]")),
@@ -824,10 +824,10 @@ TEST_CASE("ca::detail::active_ca resolves the generation from the store") {
     const auto root = ca::detail::active_ca(*h, "root");
     const auto sign = ca::detail::active_ca(*h, eff->cas.at("tls").purpose);
     CHECK(root.gen == 1);
-    CHECK(root.slug == eff->root.slug);
-    CHECK(root.cn == eff->root.cn);
+    CHECK(root.slug == t.config.root.slug);
+    CHECK(root.cn == t.config.root.cn);
     CHECK(sign.gen == 1);
-    CHECK(sign.slug == eff->cas.at("tls").slug);
+    CHECK(sign.slug == t.config.cas.at("tls").slug);
   }
   {
     // A later generation wins over the config: the store is the answer.
@@ -1018,7 +1018,8 @@ TEST_CASE("ca::detail::live_cas selects the generations that publish CRLs") {
       v.push_back(g.slug);
     return v;
   };
-  CHECK(slugs("signing") == std::vector<std::string>{eff->cas.at("tls").slug});
+  CHECK(slugs("signing") ==
+        std::vector<std::string>{t.config.cas.at("tls").slug});
 
   // A retiring predecessor keeps publishing: both generations, oldest first.
   h.stmt("UPDATE ca_cert_index SET status='retiring' "
@@ -1030,7 +1031,7 @@ TEST_CASE("ca::detail::live_cas selects the generations that publish CRLs") {
          "E2','ut-ca-e2','active','internal','')")
       ->spin();
   CHECK(slugs("signing") ==
-        std::vector<std::string>{eff->cas.at("tls").slug, "ut-ca-e2"});
+        std::vector<std::string>{t.config.cas.at("tls").slug, "ut-ca-e2"});
 
   // A revoked generation drops out: its CRL is moot.
   h.stmt("UPDATE ca_cert_index SET status='revoked' "
@@ -1038,7 +1039,7 @@ TEST_CASE("ca::detail::live_cas selects the generations that publish CRLs") {
       ->spin();
   CHECK(slugs("signing") == std::vector<std::string>{"ut-ca-e2"});
   // The root is untouched by any of it.
-  CHECK(slugs("root") == std::vector<std::string>{eff->root.slug});
+  CHECK(slugs("root") == std::vector<std::string>{t.config.root.slug});
 }
 
 namespace {
@@ -1058,7 +1059,7 @@ TEST_CASE("ca::renew_signing_ca rotates the issuer, keeping the predecessor") {
   REQUIRE(eff.has_value());
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "old.ut.ca", {}));
 
-  REQUIRE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", "UT CA E2"));
+  REQUIRE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", "UT CA E2"));
   const auto gen2 = t.dir / "ca" / "ut-ca-e2.pem";
   CHECK(std::filesystem::exists(gen2));
   CHECK(std::filesystem::exists(t.dir / "ca" / "ut-ca-e2.crt"));
@@ -1099,13 +1100,13 @@ TEST_CASE("ca::renew_signing_ca rotates the issuer, keeping the predecessor") {
   CHECK(e2_crl.get_revoked().empty());
 
   // A generation's name is taken, and so is the root's.
-  CHECK_FALSE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", "UT CA E2"));
+  CHECK_FALSE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", "UT CA E2"));
   CHECK_FALSE(
-      ca::renew_signing_ca(*eff, t.dir, kPass, "tls", t.config.root.cn));
-  CHECK_FALSE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", ""));
+      ca::renew_signing_ca(t.config, t.dir, kPass, "tls", t.config.root.cn));
+  CHECK_FALSE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", ""));
 
   // Generation 3 follows generation 2.
-  REQUIRE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", "UT CA E3"));
+  REQUIRE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", "UT CA E3"));
   auto h = ca::detail::open_store(t.dir / "ca-store.db");
   CHECK(ca::detail::active_ca(*h, eff->cas.at("tls").purpose).slug ==
         "ut-ca-e3");
@@ -1123,7 +1124,7 @@ TEST_CASE("ca::revoke_ca puts a signing generation on the root CRL") {
   CHECK_FALSE(ca::revoke_ca(*eff, t.dir, kPass, "signing-ca", "cacompromise"));
   CHECK(Botan::X509_CRL(root_crl).get_revoked().empty());
 
-  REQUIRE(ca::renew_signing_ca(*eff, t.dir, kPass, "tls", "UT CA E2"));
+  REQUIRE(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", "UT CA E2"));
   // The root is not revocable, and neither is a name nobody carries.
   CHECK_FALSE(ca::revoke_ca(*eff, t.dir, kPass, "root-ca", "cacompromise"));
   CHECK_FALSE(
@@ -1311,7 +1312,7 @@ TEST_CASE("ca::revoke_ca touches only the victim's own lineage") {
 
   // Rotate cli, then revoke its generation 1; tls generation 1 stays the
   // active server issuer.
-  REQUIRE(ca::renew_signing_ca(*eff, t.dir, kPass, "cli", "UT CLI E2"));
+  REQUIRE(ca::renew_signing_ca(t.config, t.dir, kPass, "cli", "UT CLI E2"));
   REQUIRE(ca::revoke_ca(*eff, t.dir, kPass, "UT CLI E1", "cacompromise"));
 
   {
@@ -1456,8 +1457,13 @@ TEST_CASE("ca: init + issuance + revocation rules") {
 
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
-  CHECK(eff->cas.at("tls").cn == "UT CA E1"); // DB snapshot round-trips
+  // The store returns the policy it applies, and only that.
   CHECK(eff->cas.at("tls").ee_valid_days == 90);
+  CHECK(eff->cas.at("tls").profiles == t.config.cas.at("tls").profiles);
+  CHECK(eff->cas.at("tls").policies == t.config.cas.at("tls").policies);
+  CHECK(eff->pki.repository_host == "pki.unit.ca");
+  CHECK(eff->cas.at("tls").cn.empty());
+  CHECK(eff->root.cn.empty());
 
   // Server: issue; duplicate active rejected; same CN other profile fine.
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "s.ut.ca", {}));

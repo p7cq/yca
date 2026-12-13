@@ -19,25 +19,23 @@ a distinct label under \fB[root]\fR means split tokens, and a
 \fBpkcs11\fR root over an \fBinternal\fR issuing key is the hybrid
 layout). See the configuration file.
 .PP
-The configuration is organized in sections, which is also the granularity
-at which it is locked: \fB[pki]\fR, an optional \fB[pkcs11]\fR,
-\fB[root]\fR, and one \fB[ca.<purpose>]\fR per issuing CA. Each CA lists
-the EE profiles it issues, and a profile belongs to exactly one CA: that
-is how issuance picks an issuer. At
-.B yca init
-each section is snapshotted into the store database, which becomes the
-source of truth; later edits to locked fields in the file are ignored with a
-warning. The file is read only by the commands that materialize it,
-.B yca init
+The configuration is organized in sections: \fB[pki]\fR, an optional
+\fB[pkcs11]\fR, \fB[root]\fR, and one \fB[ca.<purpose>]\fR per issuing
+CA. Each CA lists the EE profiles it issues, and a profile belongs to
+exactly one CA: that is how issuance picks an issuer. The file is the
+input of the ceremonies,
+.BR "yca init" ,
+.B yca add
 and
-.BR "yca add" ,
-which refuse any problem in it (unknown keys and sections included), and
-by
-.B yca create
-and
-.BR "yca sign" ,
-which only warn about problems and drift and issue from the snapshot.
-Every other command ignores the file.
+.BR "yca renew" ,
+and of
+.BR "yca config" ,
+which refuse any problem in it (unknown keys and sections included). A CA
+generation, once created, is what its certificate says. The store keeps
+the issuance policy it applies (\fB[pki]\fR, the PKCS#11 module, and per
+issuing CA its profiles, policy OIDs and EE settings); every other
+command runs on that, and only warns about a problem in the file or a
+difference from the store (see \fBconfig diff\fR).
 Per\-issuance flexibility is \fB\-\-valid\fR, capped by
 \fBee_valid_days\fR.
 .PP
@@ -156,13 +154,11 @@ case-insensitive CRLReason: \fBunspecified\fR (default),
 \fBadd\fR \fIsigning\-ca\fR \fB\-\-purpose\fR \fIp\fR
 Create the issuing CA that \fB[ca.\fIp\fB]\fR declares but the store does
 not hold: generation 1, signed by the active root, so this is a root key
-ceremony. The section is locked into the store as it is created, which is
+ceremony. Its issuance policy enters the store as it is created, which is
 what lets a CA join an initialized store without re\-initializing it.
 Refused when the file declares no such section, or when the store already
 holds that purpose (rotate it with \fBrenew\fR instead), or when its slug
-already names a generation. Like \fBrenew\fR it reads \fByca.toml\fR
-rather than the store's snapshot, since the section it creates is by
-definition not in the snapshot yet. Prints the new CN on standard output.
+already names a generation. Prints the new CN on standard output.
 .TP
 \fBrenew\fR \fIsigning\-ca\fR [\fB\-\-purpose\fR \fIp\fR] \fB\-\-new\-cn\fR \fIcn\fR
 Create the next generation of one issuing CA: a fresh key and the
@@ -200,11 +196,10 @@ horizon: a relying party may keep serving a cached root CRL until its
 nextUpdate, so after \fBrevoke\fR \fIca\fR publish the fresh one at once
 instead of waiting for the quarterly timer.
 .TP
-\fBget\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIca\fR|\fIcrl\fR|\fIconfig\fR|\fInonce\fR [\fB\-\-cn\fR \fIcn\fR] [\fB\-\-id\fR \fIid\fR] [\fB\-\-encoding\fR \fBpem\fR|\fBder\fR] [\fB\-\-chain\fR]
-Write a certificate, CRL, the effective (database) configuration, or an
-enrollment nonce to standard output (default \fBpem\fR). For
-\fIca\fR/\fIcrl\fR, \fB\-\-cn\fR takes \fBroot-ca\fR, \fB<purpose>-ca\fR, or
-the CA common name; \fIconfig\fR takes no \fB\-\-cn\fR;
+\fBget\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIca\fR|\fIcrl\fR|\fInonce\fR [\fB\-\-cn\fR \fIcn\fR] [\fB\-\-id\fR \fIid\fR] [\fB\-\-encoding\fR \fBpem\fR|\fBder\fR] [\fB\-\-chain\fR]
+Write a certificate, CRL, or an enrollment nonce to standard output
+(default \fBpem\fR). For \fIca\fR/\fIcrl\fR, \fB\-\-cn\fR takes
+\fBroot-ca\fR, \fB<purpose>-ca\fR, or the CA common name;
 \fInonce\fR takes \fB\-\-id\fR instead and returns the pending nonce while
 most of its 5-minute validity remains, rotating it otherwise. \fB\-\-cn\fR
 \fB\-\fR reads the CN from standard input (piping from \fBsign\fR). Needs no
@@ -257,12 +252,11 @@ layout).
 .TP
 .B yca.toml
 Declarative configuration, in sections
-(\fB[pki]\fR, \fB[pkcs11]\fR, \fB[root]\fR, \fB[ca.<purpose>]\fR); each
-section is locked into the store when it is created.
+(\fB[pki]\fR, \fB[pkcs11]\fR, \fB[root]\fR, \fB[ca.<purpose>]\fR).
 .TP
 .B <store>/ca-store.db
 SQLite store: certificates, encrypted CA keys (internal backend),
-revocations, configuration snapshot, query index.
+revocations, applied issuance policy, query index.
 .TP
 .B <store>/ca/<slug>.{pem,crt,crl}
 Published CA certificates (PEM and DER) and signed CRLs, named for the

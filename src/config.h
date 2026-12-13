@@ -13,9 +13,7 @@
 
 namespace cfg {
 
-// The structs mirror the sections of yca.toml one for one, which is also
-// the granularity at which the config is locked into the store: a section
-// is frozen when it is materialized.
+// The structs mirror the sections of yca.toml one for one.
 //
 // `cn` fields are DN Common Names (UTF8String), where any script is legal.
 // `slug` fields are the declared ASCII identifiers used for file names,
@@ -50,8 +48,8 @@ struct CaFields {
   // Configured stable part of the slug; the full slug is
   // <prefix><generation> - generation 1 at init, incremented by rotation.
   std::string slug_prefix;
-  // Derived (prefix + generation), never parsed; an initialized store
-  // reads it back from the locked snapshot.
+  // Derived (prefix + "1"), never parsed: generation 1's. Later
+  // generations have theirs in ca_cert_index.
   std::string slug;
   // "internal" (key encrypted in the store) or "pkcs11" (key on a token).
   std::string key_backend = "internal";
