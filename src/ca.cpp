@@ -835,14 +835,16 @@ KeyValues global_policy(const cfg::Config &c) {
 void record_policy(store::Database &db, const cfg::SigningCa &ca) {
   auto ins = db.stmt(
       std::format("INSERT INTO {} (purpose,profiles,policies,ee_key_algorithm,"
-                  "ee_valid_days,ee_simple_dn) VALUES (?1,?2,?3,?4,?5,?6)",
+                  "ee_csr_key_algorithms,ee_valid_days,ee_simple_dn) "
+                  "VALUES (?1,?2,?3,?4,?5,?6,?7)",
                   app::purpose_table));
   ins->bind(1, ca.purpose);
   ins->bind(2, join_profiles(ca.profiles));
   ins->bind(3, join_policies(ca.policies));
   ins->bind(4, ca.ee.key_algorithm);
-  ins->bind(5, static_cast<std::size_t>(ca.ee.valid_days));
-  ins->bind(6, static_cast<std::size_t>(ca.ee.simple_dn ? 1 : 0));
+  ins->bind(5, join_profiles(ca.ee.csr_key_algorithms));
+  ins->bind(6, static_cast<std::size_t>(ca.ee.valid_days));
+  ins->bind(7, static_cast<std::size_t>(ca.ee.simple_dn ? 1 : 0));
   ins->spin();
 }
 
@@ -884,8 +886,9 @@ void create_schema(store::Database &db) {
   db.create_table(std::format("CREATE TABLE {} ("
                               "purpose TEXT PRIMARY KEY, profiles TEXT NOT "
                               "NULL, policies TEXT NOT NULL, ee_key_algorithm "
-                              "TEXT NOT NULL, ee_valid_days INTEGER NOT "
-                              "NULL, ee_simple_dn INTEGER NOT NULL)",
+                              "TEXT NOT NULL, ee_csr_key_algorithms TEXT NOT "
+                              "NULL, ee_valid_days INTEGER NOT NULL, "
+                              "ee_simple_dn INTEGER NOT NULL)",
                               app::purpose_table));
   db.create_table(
       "CREATE TABLE cert_index ("
@@ -1601,18 +1604,19 @@ std::optional<cfg::Config> load_config(const fs::path &store_dir) {
   c.pki.repository_host = S("pki.repository_host");
   c.pkcs11.module = S("pkcs11.module");
 
-  auto cas = dbh->stmt(std::format(
-      "SELECT purpose,profiles,policies,ee_key_algorithm,ee_valid_days,"
-      "ee_simple_dn FROM {}",
-      app::purpose_table));
+  auto cas = dbh->stmt(
+      std::format("SELECT purpose,profiles,policies,ee_key_algorithm,"
+                  "ee_csr_key_algorithms,ee_valid_days,ee_simple_dn FROM {}",
+                  app::purpose_table));
   while (cas->step()) {
     cfg::SigningCa ca;
     ca.purpose = cas->get_str(0);
     ca.profiles = split_profiles(cas->get_str(1));
     ca.policies = split_policies(cas->get_str(2));
     ca.ee.key_algorithm = cas->get_str(3);
-    ca.ee.valid_days = static_cast<int>(cas->get_size_t(4));
-    ca.ee.simple_dn = cas->get_size_t(5) != 0;
+    ca.ee.csr_key_algorithms = split_profiles(cas->get_str(4));
+    ca.ee.valid_days = static_cast<int>(cas->get_size_t(5));
+    ca.ee.simple_dn = cas->get_size_t(6) != 0;
     c.cas.emplace(ca.purpose, std::move(ca));
   }
   // An initialized store always holds at least one issuing CA; without one
@@ -1725,6 +1729,14 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
          ca.policies.empty() ? "none" : join_policies(ca.policies));
     pend(name + ".ee", "key_algorithm", was.ee.key_algorithm,
          ca.ee.key_algorithm);
+    // A list that gains an algorithm accepts keys it refused before.
+    const bool more = std::ranges::any_of(
+        ca.ee.csr_key_algorithms, [&](const std::string &id) {
+          return std::ranges::find(was.ee.csr_key_algorithms, id) ==
+                 was.ee.csr_key_algorithms.end();
+        });
+    pend(name + ".ee", "csr_key_algorithms", listed(was.ee.csr_key_algorithms),
+         listed(ca.ee.csr_key_algorithms), more ? " (widens)" : "");
     pend(name + ".ee", "valid_days", num(was.ee.valid_days),
          num(ca.ee.valid_days),
          ca.ee.valid_days > was.ee.valid_days ? " (widens)" : "");
@@ -2195,11 +2207,14 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
 
-  // Key policy: same as internally generated EE keys.
+  // Key policy: the algorithms this CA accepts in a CSR.
   const auto pub = req->subject_public_key();
   const keyalg::Def *csr_alg = keyalg::of_key(*pub);
-  if (!csr_alg || csr_alg->id != ca_cfg->ee.key_algorithm) {
-    log::error("CSR key must be {}", ca_cfg->ee.key_algorithm);
+  const auto &accepted = ca_cfg->ee.csr_key_algorithms;
+  if (!csr_alg || std::ranges::find(accepted, csr_alg->id) == accepted.end()) {
+    log::error("CSR key algorithm {} is not accepted (accepted: {})",
+               csr_alg ? std::string(csr_alg->id) : pub->algo_name(),
+               listed(accepted));
     return false;
   }
 

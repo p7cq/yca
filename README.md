@@ -83,11 +83,12 @@ Shared by `[root]` and `[ca.<purpose>]`
 
 `[ca.<purpose>.ee]`, how that CA's end-entity certificates are issued
 
-| Key             | Description                                                                                                    |
-| --------------- | -------------------------------------------------------------------------------------------------------------- |
-| `key_algorithm` | EE key algorithm                                                                                               |
-| `valid_days`    | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email` |
-| `simple_dn`     | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                     |
+| Key                  | Description                                                                                                    |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `key_algorithm`      | algorithm of the keys `create` generates                                                                       |
+| `csr_key_algorithms` | optional list of the key algorithms accepted in a CSR (`sign`, ACME); default: `key_algorithm` alone           |
+| `valid_days`         | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email` |
+| `simple_dn`          | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                     |
 
 Constraints:
 
@@ -97,7 +98,8 @@ Constraints:
   not `root`.
 - `country_code` is two letters; `repository_host` is a DNS host name (no
   underscores), with no scheme or path.
-- Key algorithms come from the set in [Limitations](#limitations).
+- Key algorithms come from the set in [Limitations](#limitations);
+  `csr_key_algorithms`, when present, includes `key_algorithm`.
 - Slug prefixes are lowercase `[a-z0-9.-]`; slug prefixes and CNs are
   unique across all CAs, and no two prefixes differ only by digits.
 - Every `valid_days` is positive; the EE one is below its CA's and at
@@ -277,7 +279,7 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 | `create <server\|client> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`. |
 | `enroll --id <id>` | enroll an identity (e.g. an email) for CSR signing |
 | `get nonce --id <id>` | issue/return the identity's single-use nonce (5 minutes, idempotent while fresh) |
-| `sign <server\|client\|email> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of the CA's EE `key_algorithm`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
+| `sign <server\|client\|email> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of one of the CA's `csr_key_algorithms`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
 | `revoke <server\|client\|email\|ca> [--cn <cn> \| --serial <hex>] [--reason <CRLReason>]` | revoke the newest active cert by CN, or the exact one by serial; the entry goes on the CRL of the issuing generation. `revoke ca` revokes a signing CA generation by `--cn` onto the root CRL (refused for the active issuer; `renew signing-ca` first). |
 | `renew signing-ca [--purpose <p>] --new-cn <cn>` | rotate one issuing CA: the successor generation issues from then on, the predecessor keeps publishing its CRL. Other purposes are untouched. `--purpose` is required once several issuing CAs exist. |
 | `refresh crl [root\|signing\|all]` | re-sign the published CRLs: same unexpired entries, a higher crlNumber, fresh dates; expired entries are pruned per RFC 5280 3.3. Covers every live generation of the scope. |

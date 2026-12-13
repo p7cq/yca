@@ -191,7 +191,8 @@ bool get_nonce(const std::filesystem::path &store_dir, const std::string &id);
 // Only the public key, the subject CN and the supported SAN entries
 // (dns/email/ipv4/uri) are taken from the CSR - any other requested
 // extension or DN attribute is ignored and the CA dictates the profile (same
-// extensions as issue_ee). The key must be of the CA's EE key_algorithm.
+// extensions as issue_ee). The key must be of one of the CA's EE
+// csr_key_algorithms.
 // Subject rules per profile.h, same as issue_ee.
 //
 // On success the nonce is consumed (same transaction as the insert), the cert

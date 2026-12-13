@@ -67,9 +67,16 @@ the public key, the CN and the supported SANs (dns, email, IPv4, URI) are taken
 from the CSR - every other requested extension (basicConstraints, keyUsage,
 EKU, ...) is ignored - the CA dictates the profile.
 
-**Requester side** - generate the key and CSR with openssl (the key must be
-of the issuing CA's EE `key_algorithm`; for `ecdsa-p256` the OpenSSL curve
-name is `prime256v1`):
+**Requester side** - generate the key and CSR with openssl. The key must be
+of one of the algorithms the issuing CA accepts: `csr_key_algorithms` in
+its `[ca.<purpose>.ee]` table, or `key_algorithm` alone when there is no
+list. A refusal names them:
+
+```
+CSR key algorithm ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)
+```
+
+For `ecdsa-p256` the OpenSSL curve name is `prime256v1`:
 
 ```bash
 openssl ecparam -genkey -name prime256v1 -noout -out server.key

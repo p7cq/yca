@@ -62,6 +62,9 @@ struct CaFields {
 struct Ee {
   // The algorithm of the keys `create` generates, a keyalg identifier.
   std::string key_algorithm;
+  // The key algorithms a CSR may bring. Never empty once loaded: left out
+  // of the file, it is key_algorithm alone.
+  std::vector<std::string> csr_key_algorithms;
   // Default and ceiling for EE validity under this CA. Per CA because the
   // ceiling is profile policy, not a property of the deployment.
   int valid_days = 0;

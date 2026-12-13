@@ -32,6 +32,8 @@ slug_prefix = "ca-e"
 # How this CA's end-entity certificates are issued.
 [ca.tls.ee]
 key_algorithm = "ecdsa-p256"
+# Optional: key algorithms accepted in CSRs; key_algorithm alone if absent.
+# csr_key_algorithms = ["ecdsa-p256", "ecdsa-p384"]
 valid_days = 398
 # Optional: reduce ee subject DN to the bare CN.
 simple_dn = true

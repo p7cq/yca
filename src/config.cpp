@@ -36,8 +36,8 @@ constexpr std::array<std::string_view, 6> kCaKeys = {
 constexpr std::array<std::string_view, 5> kSigningCaKeys = {
     "profiles", "ee", "permitted_dns", "permitted_email", "policies"};
 // [ca.*.ee].
-constexpr std::array<std::string_view, 3> kEeKeys = {"key_algorithm",
-                                                     "valid_days", "simple_dn"};
+constexpr std::array<std::string_view, 4> kEeKeys = {
+    "key_algorithm", "csr_key_algorithms", "valid_days", "simple_dn"};
 
 bool one_of(std::span<const std::string_view> set, std::string_view v) {
   for (auto s : set)
@@ -442,6 +442,40 @@ load(const std::filesystem::path &path) {
         check_keys(*ee, ee_sec, kEeKeys);
         if (get_str(*ee, ee_sec, "key_algorithm", ca.ee.key_algorithm))
           check_key_algorithm(ee_sec, "key_algorithm", ca.ee.key_algorithm);
+        auto &accepted = ca.ee.csr_key_algorithms;
+        if (const auto *arr = (*ee)["csr_key_algorithms"].as_array()) {
+          for (const auto &v : *arr) {
+            const auto id = v.value<std::string>();
+            if (!id) {
+              errs.push_back(std::format(
+                  "[{}] csr_key_algorithms: entries must be strings", ee_sec));
+              continue;
+            }
+            check_key_algorithm(ee_sec, "csr_key_algorithms", *id);
+            if (std::ranges::find(accepted, *id) != accepted.end())
+              errs.push_back(std::format(
+                  "[{}] csr_key_algorithms: duplicate '{}'", ee_sec, *id));
+            else
+              accepted.push_back(*id);
+          }
+          if (accepted.empty())
+            errs.push_back(std::format("[{}] csr_key_algorithms: must list at "
+                                       "least one key algorithm when present",
+                                       ee_sec));
+          // `create` and `sign` issue under one policy: a key the CA would
+          // generate is a key it accepts.
+          else if (!ca.ee.key_algorithm.empty() &&
+                   std::ranges::find(accepted, ca.ee.key_algorithm) ==
+                       accepted.end())
+            errs.push_back(std::format(
+                "[{}] csr_key_algorithms: must include key_algorithm ('{}')",
+                ee_sec, ca.ee.key_algorithm));
+        } else if (ee->contains("csr_key_algorithms")) {
+          errs.push_back(
+              std::format("[{}] csr_key_algorithms: must be an array", ee_sec));
+        } else if (!ca.ee.key_algorithm.empty()) {
+          accepted = {ca.ee.key_algorithm};
+        }
         if (get_int(*ee, ee_sec, "valid_days", ca.ee.valid_days)) {
           if (ca.ee.valid_days <= 0)
             errs.push_back(std::format("[{}] valid_days: must be > 0", ee_sec));

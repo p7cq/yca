@@ -501,8 +501,7 @@ TEST_CASE("cfg::load rejects invalid configs") {
   // In the vocabulary, not in this build.
   CHECK(rejected_for(
       with("key_algorithm = \"ecdsa-p384\"", "key_algorithm = \"ml-dsa-65\""),
-      "this build does not support the key algorithm "
-      "'ml-dsa-65'"));
+      "yca does not support the key algorithm 'ml-dsa-65'"));
   CHECK_FALSE(loads(with("country_code = \"CA\"", "country_code = \"CAN\"")));
   CHECK_FALSE(loads(with("valid_days = 397", "valid_days = 500")));
   CHECK_FALSE(loads(with("org_name = \"Example\"", "org_name = \"\"")));
@@ -602,6 +601,40 @@ TEST_CASE("cfg::load: names are free-form UTF-8, slugs are strict ASCII") {
   // cert_index and in a CRL's issuer field.
   CHECK(rejected_for(with("cn = \"CA E1\"", "cn = \"ETS Root E1\""),
                      "share the same cn"));
+}
+
+TEST_CASE("cfg::load: csr_key_algorithms, the key algorithms a CSR may bring") {
+  using V = std::vector<std::string>;
+  // Left out, it is key_algorithm alone: one policy for create and sign.
+  const auto plain = parse(VALID);
+  REQUIRE(plain.has_value());
+  CHECK(plain->cas.at("tls").ee.csr_key_algorithms == V{"ecdsa-p256"});
+
+  const auto both =
+      parse(in_ee("csr_key_algorithms = [\"ecdsa-p256\", \"ecdsa-p384\"]"));
+  REQUIRE(both.has_value());
+  CHECK(both->cas.at("tls").ee.csr_key_algorithms ==
+        V{"ecdsa-p256", "ecdsa-p384"});
+
+  // A key the CA generates is a key it accepts.
+  CHECK(rejected_for(in_ee("csr_key_algorithms = [\"ecdsa-p384\"]"),
+                     "[ca.tls.ee] csr_key_algorithms: must include "
+                     "key_algorithm ('ecdsa-p256')"));
+  CHECK(rejected_for(in_ee("csr_key_algorithms = []"),
+                     "at least one key algorithm"));
+  CHECK(rejected_for(
+      in_ee("csr_key_algorithms = [\"ecdsa-p256\", \"ecdsa-p256\"]"),
+      "csr_key_algorithms: duplicate 'ecdsa-p256'"));
+  CHECK(
+      rejected_for(in_ee("csr_key_algorithms = [\"ecdsa-p256\", \"rsa-2048\"]"),
+                   "csr_key_algorithms: unknown key algorithm 'rsa-2048'"));
+  CHECK(rejected_for(
+      in_ee("csr_key_algorithms = [\"ecdsa-p256\", \"ed25519\"]"),
+      "csr_key_algorithms: yca does not support the key algorithm 'ed25519'"));
+  CHECK(rejected_for(in_ee("csr_key_algorithms = \"ecdsa-p256\""),
+                     "csr_key_algorithms: must be an array"));
+  CHECK(rejected_for(in_ee("csr_key_algorithms = [\"ecdsa-p256\", 384]"),
+                     "csr_key_algorithms: entries must be strings"));
 }
 
 TEST_CASE("cfg::load: simple_dn is a preference the profile may veto") {
@@ -831,6 +864,7 @@ struct TempPki {
     ca.slug_prefix = "ut-ca-e";
     ca.slug = "ut-ca-e1";
     ca.ee.key_algorithm = "ecdsa-p256";
+    ca.ee.csr_key_algorithms = {"ecdsa-p256"};
     ca.ee.valid_days = 90;
     ca.policies = {{"server", {"1.3.6.1.4.1.32473.1.1"}},
                    {"client", {"1.3.6.1.4.1.32473.1.2"}}};
@@ -1643,6 +1677,21 @@ TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
     file.cas.at("tls").ee.valid_days = 120;
     CHECK(ca::config_diff(file, *eff, t.dir).pending ==
           V{"[ca.tls.ee] valid_days: 90 -> 120 (widens)"});
+  }
+  SUBCASE("a CSR key list that grows is marked, one that shrinks is not") {
+    cfg::Config file = t.config;
+    file.cas.at("tls").ee.csr_key_algorithms = {"ecdsa-p256", "ecdsa-p384"};
+    CHECK(ca::config_diff(file, *eff, t.dir).pending ==
+          V{"[ca.tls.ee] csr_key_algorithms: ecdsa-p256 -> "
+            "ecdsa-p256,ecdsa-p384 (widens)"});
+    ca::ConfigDiff d;
+    REQUIRE(ca::config_apply(file, t.dir, d));
+    const auto wide = ca::load_config(t.dir);
+    CHECK(wide->cas.at("tls").ee.csr_key_algorithms ==
+          V{"ecdsa-p256", "ecdsa-p384"});
+    CHECK(ca::config_diff(t.config, *wide, t.dir).pending ==
+          V{"[ca.tls.ee] csr_key_algorithms: ecdsa-p256,ecdsa-p384 -> "
+            "ecdsa-p256"});
   }
   SUBCASE("fields no ceremony reads must repeat the facts") {
     cfg::Config file = t.config;

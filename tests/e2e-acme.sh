@@ -58,6 +58,7 @@ policies = { server = ["1.3.6.1.4.1.32473.1.1"], client = ["1.3.6.1.4.1.32473.1.
 
 [ca.tls.ee]
 key_algorithm = "ecdsa-p256"
+csr_key_algorithms = ["ecdsa-p256", "ecdsa-p384"]
 valid_days = 397
 EOF
 
@@ -170,12 +171,15 @@ a --register-account --eab-kid "$EAB_KID" --eab-hmac-key "$EAB_HMAC" \
   ok "acme.sh --register-account (EAB)" ||
   { bad "register: $(tail -3 "$WORK/register.log")"; }
 
-a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-256 --force \
+# ec-384 is not the CA's own key_algorithm: it passes on csr_key_algorithms.
+a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-384 \
   >"$WORK/issue.log" 2>&1 &&
-  ok "acme.sh --issue localhost (http-01)" ||
+  ok "acme.sh --issue localhost (http-01, ec-384 key)" ||
   bad "issue: $(tail -5 "$WORK/issue.log")"
 
 LEAF="$AH/localhost_ecc/localhost.cer"
+openssl x509 -in "$LEAF" -noout -text 2>/dev/null | grep -q "secp384r1" &&
+  ok "ACME leaf carries the client's ec-384 key" || bad "ACME leaf key"
 FULL="$AH/localhost_ecc/fullchain.cer"
 [ -s "$LEAF" ] && [ -s "$FULL" ] && ok "client received cert + chain" ||
   bad "client cert files missing"

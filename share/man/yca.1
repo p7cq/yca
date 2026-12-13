@@ -118,7 +118,7 @@ Issue an end-entity certificate from an external PKCS#10 CSR, gated by a
 valid (\fIid\fR, \fInonce\fR) pair from \fBget nonce\fR; the nonce is
 consumed on success (single use). \fIcsr\fR is inline PEM, \fB\-\fR for
 standard input, or a file path (PEM/DER auto-detected). Only the public key
-(of the CA's EE \fBkey_algorithm\fR), the subject CN and the supported SANs
+(of one of the CA's \fBcsr_key_algorithms\fR), the subject CN and the supported SANs
 (dns, email, IPv4, URI) are taken from the CSR; every other requested
 extension is ignored and the CA dictates the profile. The subject DN is
 rebuilt from the CA's own configuration, so a requested

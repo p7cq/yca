@@ -1022,6 +1022,55 @@ r create server --cn post.rot.ca >/dev/null 2>&1 &&
   ok "issuance unaffected by the CA revocation" || bad "issuance broken"
 CA_STORE_PASSPHRASE="$CA_STORE_PASSPHRASE_SAVED"
 
+# --- csr_key_algorithms: which key algorithms a CSR may bring ---
+KPKI="$WORK/pki_keys"
+KCFG="$WORK/keys.toml"
+k() { "$BIN" --config "$KCFG" --store "$KPKI" "$@"; }
+# csr <openssl curve> <cn>
+csr() {
+  openssl ecparam -genkey -name "$1" -noout -out "$WORK/$2.key" 2>/dev/null
+  openssl req -new -key "$WORK/$2.key" -out "$WORK/$2.csr" -subj "/CN=$2" 2>/dev/null
+}
+ksign() {
+  k sign server --id k@example.ca \
+    --nonce "$(k get nonce --id k@example.ca 2>/dev/null)" --csr "$WORK/$1.csr"
+}
+cp "$CFG" "$KCFG"
+k init >/dev/null 2>&1 && k enroll --id k@example.ca >/dev/null 2>&1 &&
+  ok "key suite: init and enroll" || bad "key suite: init and enroll"
+csr prime256v1 k256.example.ca
+csr secp384r1 k384.example.ca
+csr secp521r1 k521.example.ca
+ksign k256.example.ca >/dev/null 2>&1 &&
+  ok "without a list, a CSR on key_algorithm is accepted" || bad "P-256 CSR refused"
+ERR="$(ksign k384.example.ca 2>&1 >/dev/null)" &&
+  bad "without a list, another key algorithm accepted" ||
+  ok "without a list, another key algorithm is refused"
+printf '%s' "$ERR" | grep -q "CSR key algorithm ecdsa-p384 is not accepted (accepted: ecdsa-p256)" &&
+  ok "the refusal names what the CSR brought and what is accepted" ||
+  bad "P-384 refusal: '$ERR'"
+sed 's/^key_algorithm = "ecdsa-p256"$/&\ncsr_key_algorithms = ["ecdsa-p256", "ecdsa-p384"]/' \
+  "$CFG" >"$KCFG"
+k config diff 2>/dev/null |
+  grep -q 'csr_key_algorithms: ecdsa-p256 -> ecdsa-p256,ecdsa-p384 (widens)$' &&
+  ok "a longer list is pending and marked as widening" || bad "list change not reported"
+ksign k384.example.ca >/dev/null 2>&1 &&
+  bad "the list took effect without config apply" ||
+  ok "the list does not take effect on its own"
+k config apply >/dev/null 2>&1 && ksign k384.example.ca >/dev/null 2>&1 &&
+  ok "after config apply, a P-384 CSR is accepted" || bad "P-384 CSR after apply"
+k get server --cn k384.example.ca 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
+  grep -q "secp384r1" && ok "the certificate carries the CSR's P-384 key" ||
+  bad "issued key is not the CSR's"
+ERR="$(ksign k521.example.ca 2>&1 >/dev/null)" &&
+  bad "a key algorithm outside the list accepted" ||
+  ok "a key algorithm outside the list is refused"
+printf '%s' "$ERR" | grep -q "ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)" &&
+  ok "the refusal lists the whole accepted set" || bad "P-521 refusal: '$ERR'"
+k create server --cn made.example.ca >/dev/null 2>&1 &&
+  openssl x509 -in "$KPKI/ee/made.example.ca.crt" -noout -text | grep -q "prime256v1" &&
+  ok "create still generates key_algorithm" || bad "create key algorithm"
+
 # --- renew reads the next generation's parameters from the file ---
 GEN="$WORK/pki_gen"
 GLOG="$WORK/gen.log"
