@@ -56,6 +56,8 @@ int exit_status(const ca::Issuance &r) {
     return app::exit_renewal_window;
   case ca::Refusal::Constraints:
     return app::exit_constraints;
+  case ca::Refusal::BadCsr:
+    return app::exit_bad_csr;
   case ca::Refusal::None:
     break;
   }

@@ -30,6 +30,7 @@ import (
 const (
 	ycaExitRenewalWindow = 3
 	ycaExitConstraints   = 4
+	ycaExitBadCSR        = 6
 )
 
 // valid is passed to `yca sign --valid` verbatim when non-empty; the CA
@@ -42,6 +43,34 @@ type ycaRunner struct {
 func newYcaRunner(bin, config, store, id, valid string) *ycaRunner {
 	return &ycaRunner{bin: bin, config: config, store: store, id: id,
 		valid: valid}
+}
+
+// ycaError is a failed yca command: how it exited and what it said on
+// stderr, kept apart so that finalize can quote the CA to the client.
+type ycaError struct {
+	cmd    string
+	err    error
+	stderr string
+}
+
+func (e *ycaError) Error() string {
+	return fmt.Sprintf("yca %s: %v: %s", e.cmd, e.err, e.stderr)
+}
+
+func (e *ycaError) Unwrap() error { return e.err }
+
+// badCSRDetail is what a client learns about a CSR the CA refused: the
+// CA's own sentence when it names the accepted key algorithms, a fixed one
+// otherwise - a parser's complaint is not for the client.
+func badCSRDetail(err error) string {
+	var ye *ycaError
+	if errors.As(err, &ye) {
+		lines := strings.Split(ye.stderr, "\n")
+		if last := lines[len(lines)-1]; strings.HasPrefix(last, "CSR key algorithm ") {
+			return last
+		}
+	}
+	return "the CA could not parse the CSR or verify its signature"
 }
 
 // run execs one yca command; stderr goes to our log on failure.
@@ -63,8 +92,8 @@ func (y *ycaRunner) run(stdin []byte, args ...string) (string, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("yca %s: %w: %s", args[0], err,
-			strings.TrimSpace(errb.String()))
+		return "", &ycaError{cmd: args[0], err: err,
+			stderr: strings.TrimSpace(errb.String())}
 	}
 	return strings.TrimSpace(out.String()), nil
 }
@@ -196,23 +225,27 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	}
 	chain, cn, err := s.yca.issue(der)
 	if err != nil {
-		detail := ""
+		// A refusal the client can act on is its own ACME problem.
+		var refused *problemErr
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			switch ee.ExitCode() {
 			case ycaExitRenewalWindow:
-				detail = "an active certificate already exists for this identifier; " +
-					"a successor may only be issued once it is within the CA's renewal window"
+				refused = problem(http.StatusForbidden, "rejectedIdentifier",
+					"an active certificate already exists for this identifier; "+
+						"a successor may only be issued once it is within the CA's renewal window")
 			case ycaExitConstraints:
-				detail = "the CA may not issue for this identifier (name constraints)"
+				refused = problem(http.StatusForbidden, "rejectedIdentifier",
+					"the CA may not issue for this identifier (name constraints)")
+			case ycaExitBadCSR:
+				refused = problem(http.StatusBadRequest, "badCSR", badCSRDetail(err))
 			}
 		}
-		if detail != "" {
+		if refused != nil {
 			log.Printf("order %s: issuance blocked: %v", order.ID, err)
-			p := problem(http.StatusForbidden, "rejectedIdentifier", detail)
-			perr, _ := json.Marshal(p)
+			perr, _ := json.Marshal(refused)
 			_ = s.db.SetOrderStatus(order.ID, "invalid", "", string(perr))
-			s.writeProblem(w, p)
+			s.writeProblem(w, refused)
 			return
 		}
 		log.Printf("order %s: issuance failed: %v", order.ID, err)

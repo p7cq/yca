@@ -2204,7 +2204,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     req.emplace(src);
   } catch (const std::exception &e) {
     log::error("invalid CSR (parse or signature): {}", e.what());
-    return false;
+    return Refusal::BadCsr;
   }
 
   // Key policy: the algorithms this CA accepts in a CSR.
@@ -2215,7 +2215,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     log::error("CSR key algorithm {} is not accepted (accepted: {})",
                csr_alg ? std::string(csr_alg->id) : pub->algo_name(),
                listed(accepted));
-    return false;
+    return Refusal::BadCsr;
   }
 
   // Modern ACME clients (certbot) send SAN-only CSRs with an empty subject:

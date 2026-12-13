@@ -844,7 +844,9 @@ acme.sh's `dns_acmedns` hook).
 - The certificate key (the CSR's, not the account's) must be of one of
   the algorithms the issuing CA accepts in CSRs: `csr_key_algorithms` in
   its `[ca.<purpose>.ee]` table, or its `key_algorithm` alone. With
-  acme.sh that is `--keylength ec-256` or `ec-384`.
+  acme.sh that is `--keylength ec-256` or `ec-384`. Any other key is
+  refused at finalize with `badCSR`, the detail naming the accepted
+  algorithms.
 - The CSR may carry only dNSName SANs and must match the order's
   identifiers exactly: challenges validate dns names and nothing else,
   and the CA's `sign` path honors email/IP SANs from CSRs (trust the

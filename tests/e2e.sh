@@ -826,8 +826,9 @@ NONCE_NC="$(w get nonce --id user@example.ca 2>/dev/null)"
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \
   -out "$WORK/rsa.csr" -subj "/CN=rsa.example.ca" 2>/dev/null
 NONCE4="$(w get nonce --id user@example.ca 2>/dev/null)"
-w sign server --id user@example.ca --nonce "$NONCE4" --csr "$WORK/rsa.csr" >/dev/null 2>&1 &&
-  bad "RSA CSR accepted" || ok "RSA CSR rejected (EE key algorithm)"
+w sign server --id user@example.ca --nonce "$NONCE4" --csr "$WORK/rsa.csr" >/dev/null 2>&1
+[ $? -eq 6 ] && ok "RSA CSR rejected with the bad-CSR status" ||
+  bad "RSA CSR: wrong exit status"
 openssl req -new -key "$WORK/ee.key" -out "$WORK/nosan.csr" -subj "/CN=No San" 2>/dev/null
 w sign client --id user@example.ca --nonce "$NONCE4" --csr "$WORK/nosan.csr" >/dev/null 2>&1 &&
   bad "client CSR without SAN accepted" || ok "client CSR without SAN rejected"
@@ -1062,9 +1063,9 @@ k config apply >/dev/null 2>&1 && ksign k384.example.ca >/dev/null 2>&1 &&
 k get server --cn k384.example.ca 2>/dev/null | openssl x509 -noout -text 2>/dev/null |
   grep -q "secp384r1" && ok "the certificate carries the CSR's P-384 key" ||
   bad "issued key is not the CSR's"
-ERR="$(ksign k521.example.ca 2>&1 >/dev/null)" &&
-  bad "a key algorithm outside the list accepted" ||
-  ok "a key algorithm outside the list is refused"
+ERR="$(ksign k521.example.ca 2>&1 >/dev/null)"
+[ $? -eq 6 ] && ok "a key algorithm outside the list is refused, status 6" ||
+  bad "P-521 CSR: wrong exit status"
 printf '%s' "$ERR" | grep -q "ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)" &&
   ok "the refusal lists the whole accepted set" || bad "P-521 refusal: '$ERR'"
 k create server --cn made.example.ca >/dev/null 2>&1 &&

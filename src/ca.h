@@ -43,8 +43,9 @@ struct Secrets {
 
 // Why an issuance was refused by policy rather than failed; each refusal
 // has its own exit status (see app.h), which yca-acme maps to an ACME
-// problem.
-enum class Refusal { None, RenewalWindow, Constraints };
+// problem. BadCsr covers a CSR that does not parse or verify, and one
+// whose key algorithm the CA does not accept.
+enum class Refusal { None, RenewalWindow, Constraints, BadCsr };
 
 // The outcome of issue_ee / sign_csr. Tests true only when a certificate
 // was issued; `refusal` stays None for every other kind of failure.

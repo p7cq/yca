@@ -27,6 +27,7 @@ inline constexpr const char *root_pin_env = "CA_HSM_ROOT_PIN";
 inline constexpr int exit_renewal_window = 3;
 inline constexpr int exit_constraints = 4;
 inline constexpr int exit_config_pending = 5;
+inline constexpr int exit_bad_csr = 6;
 
 // One fixed value rather than the signature digest.
 inline constexpr std::string_view skid_hash = "SHA-256";

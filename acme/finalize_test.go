@@ -346,6 +346,59 @@ func TestFinalizeRenewalWindowBlocked(t *testing.T) {
 	}
 }
 
+// badCSRYca is a yca that refuses every CSR with the bad-CSR status and
+// `stderr` as its last words.
+func badCSRYca(t *testing.T, stderr string) string {
+	t.Helper()
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  --version) echo "yca version 0.0.0-stub"; exit 0;;
+  get) [ "$2" = nonce ] && { echo "deadbeef"; exit 0; };;
+esac
+cat >&2 <<'STDERR'
+%s
+STDERR
+exit %d
+`, stderr, ycaExitBadCSR)
+	path := filepath.Join(t.TempDir(), "yca-badcsr")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFinalizeBadCSRFromTheCA(t *testing.T) {
+	for _, c := range []struct{ stderr, detail string }{
+		// The CA names what it accepts: the client gets that sentence,
+		// and not the unrelated warning printed before it.
+		{"config: yca.toml differs from the store; see 'yca config diff'\n" +
+			"CSR key algorithm ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)",
+			"CSR key algorithm ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)"},
+		// A parser's complaint stays in the log.
+		{"invalid CSR (parse or signature): decoding failed at offset 17",
+			"the CA could not parse the CSR or verify its signature"},
+	} {
+		e := newTestEnv(t)
+		e.register()
+		e.s.yca = newYcaRunner(badCSRYca(t, c.stderr), "", "", "acme", "")
+		orderPath := runChallenge(t, e, false)
+		_, order := e.post(orderPath, nil, e.kid, "")
+		fin := e.path(order["finalize"].(string))
+		resp, v := e.post(fin, finalizeBody(t, csrFor(t, "", []string{"localhost"})),
+			e.kid, "")
+		if resp.StatusCode != http.StatusBadRequest || problemType(v) != "badCSR" {
+			t.Fatalf("CSR refused by the CA: %d %v", resp.StatusCode, v)
+		}
+		if d, _ := v["detail"].(string); d != c.detail {
+			t.Fatalf("badCSR detail: got %q, want %q", d, c.detail)
+		}
+		_, o := e.post(orderPath, nil, e.kid, "")
+		if o["status"] != "invalid" {
+			t.Fatalf("order after a refused CSR: %v", o)
+		}
+	}
+}
+
 func TestFinalizeNameConstraintsBlocked(t *testing.T) {
 	e := newTestEnv(t)
 	e.register()

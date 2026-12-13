@@ -223,12 +223,13 @@ given to a CA afterwards needs a generation that carries its EKU.
 `config apply` refuses it until `renew signing-ca` has created one (see
 [Changing the configuration](#changing-the-configuration)).
 
-| Exit status | Meaning                                                                      |
-| ----------- | ---------------------------------------------------------------------------- |
-| 0           | success                                                                      |
-| 1           | any other error                                                              |
-| 3           | refused: an active certificate is not yet in its renewal window              |
-| 4           | refused: name constraints, policy OIDs or EKUs of the signing CA certificate |
+| Exit status | Meaning                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| 0           | success                                                                                  |
+| 1           | any other error                                                                          |
+| 3           | refused: an active certificate is not yet in its renewal window                          |
+| 4           | refused: name constraints, policy OIDs or EKUs of the signing CA certificate             |
+| 6           | refused (`sign`): the CSR does not parse or verify, or its key algorithm is not accepted |
 
 ## S/MIME certificates (the `email` profile)
 

@@ -224,6 +224,22 @@ w list --cn localhost 2>/dev/null | grep -q revoked &&
 w get server --cn localhost >/dev/null 2>&1 &&
   bad "revoked cert still served" || ok "revoked cert no longer active"
 
+# --- a certificate key the CA does not accept in CSRs: badCSR ---
+a --issue -d localhost --webroot "$WORK/webroot" --keylength ec-521 --force \
+  >"$WORK/issue521.log" 2>&1 &&
+  bad "ec-521 key accepted" || ok "ec-521 key refused"
+grep -q badCSR "$WORK/issue521.log" &&
+  grep -q "ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)" \
+    "$WORK/issue521.log" &&
+  ok "the refusal is badCSR and names the accepted key algorithms" ||
+  bad "ec-521 refusal: $(tail -3 "$WORK/issue521.log")"
+a --issue -d localhost --webroot "$WORK/webroot" --keylength 2048 --force \
+  >"$WORK/issue-rsa.log" 2>&1 &&
+  bad "RSA key accepted" || ok "RSA key refused"
+grep -q badCSR "$WORK/issue-rsa.log" &&
+  ok "a CSR the CA cannot parse is badCSR too" ||
+  bad "RSA refusal: $(tail -3 "$WORK/issue-rsa.log")"
+
 # --- bogus EAB rejected ---
 acme.sh --home "$WORK/acmesh2" --config-home "$WORK/acmesh2" \
   --server "$DIR_URL" --ca-bundle "$WORK/root.pem" \
