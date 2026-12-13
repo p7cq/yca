@@ -173,7 +173,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
-      CLANG_FORMAT_VERSION: '22.1.8'
+      CLANG_FORMAT_VERSION: '23.1.5'
       SHELLCHECK_VERSION: 'v0.11.0'
     steps:
       - uses: actions/checkout@v5
