@@ -174,7 +174,7 @@ valid_days = 1194
 slug_prefix = "ca-e"
 
 [ca.tls.ee]
-key_algorithm = "ecdsa-p256"
+key_algorithm = "ecdsa-p384"
 valid_days = 398
 simple_dn = true
 ```
@@ -314,25 +314,25 @@ Certificate:
     Data:
         Version: 3 (0x2)
         Serial Number:
-            6c:59:88:cc:27:d4:ee:6b:22:ff:5f:94:e6:d0:d0:87
-        Signature Algorithm: ecdsa-with-SHA256
+            46:2b:0f:a0:c8:e3:8b:b2:f6:c1:2a:5d:19:a7:03:04
+        Signature Algorithm: ecdsa-with-SHA384
         Issuer: C=CA, O=Example 会社, CN=CA E1
         Validity
-            Not Before: Sep 25 07:18:11 2026 GMT
-            Not After : Oct 28 07:18:11 2027 GMT
+            Not Before: Dec 14 14:49:45 2026 GMT
+            Not After : Jan 16 14:49:45 202 GMT
         Subject: CN=server.example.ca
         Subject Public Key Info:
             Public Key Algorithm: id-ecPublicKey
-                Public-Key: (256 bit)
+                Public-Key: (384 bit field, 192 bit security level)
                 pub:
                     04:...
-                ASN1 OID: prime256v1
-                NIST CURVE: P-256
+                ASN1 OID: secp384r1
+                NIST CURVE: P-384
         X509v3 extensions:
             Authority Information Access:
                 CA Issuers - URI:http://pki.example.ca/ca-e1.crt
             X509v3 Subject Key Identifier:
-                AA:2B:4E:AF:C5:79:F8:39:79:DE:68:85:D2:23:71:28:47:9C:9A:2D:8E:29:B9:A0
+                92:AE:D2:16:CA:EE:C3:DB:62:72:9A:7A:7D:3A:10:1B:AE:71:44:3C:2D:59:05:4B
             X509v3 Key Usage: critical
                 Digital Signature
             X509v3 Subject Alternative Name:
@@ -346,10 +346,10 @@ Certificate:
             X509v3 Certificate Policies:
                 Policy: 1.3.6.1.4.1.32473.1.1
             X509v3 Authority Key Identifier:
-                6B:FB:BC:C4:1A:1A:F7:E9:82:A1:D1:D8:14:51:FC:D3:BF:53:F8:C1:70:0F:CA:AD
+                78:3F:16:4C:BA:07:8B:95:CE:AF:49:9D:72:EF:D4:F8:B7:D0:93:78:89:57:D8:BC
             X509v3 Extended Key Usage:
                 TLS Web Server Authentication
-    Signature Algorithm: ecdsa-with-SHA256
+    Signature Algorithm: ecdsa-with-SHA384
     Signature Value:
         ...
 ```
