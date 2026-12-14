@@ -598,12 +598,15 @@ func (d *DB) SetChallengeStatus(id, status, problem string) error {
 func (d *DB) GC(grace time.Duration) (int64, error) {
 	cutoff := time.Now().Add(-grace).Unix()
 	var total int64
-	for _, q := range []string{
-		"DELETE FROM orders WHERE expires < " + fmt.Sprint(cutoff),
-		"DELETE FROM authzs WHERE expires < " + fmt.Sprint(cutoff),
-		"DELETE FROM challenges WHERE authz_id NOT IN (SELECT id FROM authzs)",
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{"DELETE FROM orders WHERE expires < ?", []any{cutoff}},
+		{"DELETE FROM authzs WHERE expires < ?", []any{cutoff}},
+		{"DELETE FROM challenges WHERE authz_id NOT IN (SELECT id FROM authzs)", nil},
 	} {
-		res, err := d.sql.Exec(q)
+		res, err := d.sql.Exec(q.sql, q.args...)
 		if err != nil {
 			return total, err
 		}

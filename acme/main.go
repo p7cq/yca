@@ -214,14 +214,24 @@ const (
 
 func gcLoop(db *DB) {
 	for {
-		n, err := db.GC(gcGrace)
-		switch {
-		case err != nil:
-			log.Printf("gc: %v", err)
-		case n > 0:
-			log.Printf("gc: removed %d expired protocol objects", n)
-		}
+		gcOnce(db)
 		time.Sleep(gcInterval)
+	}
+}
+
+// A panic here must not take the daemon down with it.
+func gcOnce(db *DB) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("gc: panic: %v", r)
+		}
+	}()
+	n, err := db.GC(gcGrace)
+	switch {
+	case err != nil:
+		log.Printf("gc: %v", err)
+	case n > 0:
+		log.Printf("gc: removed %d expired protocol objects", n)
 	}
 }
 
