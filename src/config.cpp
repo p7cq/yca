@@ -9,6 +9,7 @@
 #include <format>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <botan/botan_all.h>
 #include <toml++/toml.hpp>
@@ -177,6 +178,10 @@ load(const std::filesystem::path &path) {
   auto get_int = [&](const toml::table &t, std::string_view sec,
                      std::string_view key, int &out) {
     if (auto v = t[key].value<int64_t>()) {
+      if (!std::in_range<int>(*v)) {
+        errs.push_back(std::format("[{}] {}: out of range", sec, key));
+        return false;
+      }
       out = static_cast<int>(*v);
       return true;
     }
@@ -240,8 +245,10 @@ load(const std::filesystem::path &path) {
     get_str(t, sec, "cn", ca.cn); // DN-only: any UTF-8 is fine
     if (get_str(t, sec, "key_algorithm", ca.key_algorithm))
       check_key_algorithm(sec, "key_algorithm", ca.key_algorithm);
-    if (get_int(t, sec, "valid_days", ca.valid_days) && ca.valid_days <= 0)
-      errs.push_back(std::format("[{}] valid_days: must be > 0", sec));
+    if (get_int(t, sec, "valid_days", ca.valid_days) &&
+        (ca.valid_days <= 0 || ca.valid_days > app::max_ca_valid_days))
+      errs.push_back(std::format("[{}] valid_days: must be in [1, {}]", sec,
+                                 app::max_ca_valid_days));
     if (get_str(t, sec, "slug_prefix", ca.slug_prefix))
       check_slug(sec, "slug_prefix", ca.slug_prefix);
     ca.slug = ca.slug_prefix + "1";

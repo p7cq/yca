@@ -512,6 +512,11 @@ TEST_CASE("cfg::load rejects invalid configs") {
       with("key_algorithm = \"ecdsa-p384\"", "key_algorithm = \"ml-dsa-65\""),
       "yca does not support the key algorithm 'ml-dsa-65'"));
   CHECK_FALSE(loads(with("country_code = \"CA\"", "country_code = \"CAN\"")));
+  // An integer is never truncated into range: 2^32 + 8192 is not 8192.
+  CHECK(rejected_for(with("valid_days = 8192", "valid_days = 4294975488"),
+                     "[root] valid_days: out of range"));
+  CHECK(rejected_for(with("valid_days = 8192", "valid_days = 9133"),
+                     "[root] valid_days: must be in [1, 9132]"));
   CHECK_FALSE(loads(with("valid_days = 397", "valid_days = 500")));
   CHECK_FALSE(loads(with("org_name = \"Example\"", "org_name = \"\"")));
   CHECK_FALSE(loads(with("cn = \"CA E1\"\n", "")));
