@@ -220,6 +220,15 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The credential may have been deleted since the order was placed.
+	for _, name := range order.Identifiers {
+		if !s.allowed(req.account, name) {
+			s.writeProblem(w, problem(http.StatusForbidden, "unauthorized",
+				name+" is outside this account's allowed identifiers"))
+			return
+		}
+	}
+
 	// ready -> processing in one statement: of concurrent finalizes
 	// exactly one issues, and an order past its expiry issues nothing.
 	claimed, err := s.db.ClaimOrder(order.ID, time.Now())

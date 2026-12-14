@@ -605,6 +605,29 @@ func TestFinalizeRevokesMismatchedCertificate(t *testing.T) {
 	}
 }
 
+// Deleting the credential is the containment step: an order already ready
+// must not issue after it.
+func TestFinalizeAfterEABDelete(t *testing.T) {
+	e := newTestEnv(t)
+	e.register()
+	st := newStub(t, "localhost")
+	e.s.yca = newYcaRunner(st.bin, "", "", "acme", "")
+	orderPath := runChallenge(t, e, false)
+	_, order := e.post(orderPath, nil, e.kid, "")
+	if ok, err := e.s.db.DeleteEAB(e.eabKid); !ok || err != nil {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+
+	resp, v := e.post(e.path(order["finalize"].(string)),
+		finalizeBody(t, csrFor(t, "", []string{"localhost"})), e.kid, "")
+	if resp.StatusCode != http.StatusForbidden || problemType(v) != "unauthorized" {
+		t.Fatalf("finalize after eab delete: %d %v", resp.StatusCode, v)
+	}
+	if args, _ := os.ReadFile(st.args); strings.Contains(string(args), "sign ") {
+		t.Fatalf("the CA was asked to sign:\n%s", args)
+	}
+}
+
 // What yca says on stderr can quote a client's CSR: a newline in it must
 // not start a forged line in the daemon log.
 func TestYcaStderrCannotForgeLogLines(t *testing.T) {

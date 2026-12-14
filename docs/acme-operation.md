@@ -489,8 +489,8 @@ yca-acme eab new --allow 'pki.example.ca'
 - The kid is recorded on the account and appears in the daemon log at
   registration.
 - Revoking a credential: `eab delete <kid>`. Accounts registered with it
-  keep existing (and keep authenticating) but can no longer order
-  anything - their identifier policy is gone. The command names the
+  keep existing (and keep authenticating) but can no longer order or
+  finalize anything - their identifier policy is gone. The command names the
   affected accounts.
 - Changing an account's policy: there is no rebind. Provision a new
   credential, then have the client register a **fresh account key** with
@@ -823,7 +823,7 @@ acme.sh's `dns_acmedns` hook).
   refused) and roll its key over (`keyChange`, RFC 8555 7.3.5 - exercised
   by the protocol tests; the common clients do not drive it).
 - **Account compromise**: containment = `yca-acme eab delete <kid>`
-  (the bound accounts can no longer order anything), then revoke whatever it issued (`yca revoke server
+  (the bound accounts can no longer order or finalize anything), then revoke whatever it issued (`yca revoke server
   --serial ...`, serials in `yca list` and the
   daemon log). If the account key itself leaked but the operator still
   controls it, `keyChange` rotates it without touching the EAB binding.
