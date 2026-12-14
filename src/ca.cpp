@@ -122,14 +122,10 @@ std::shared_ptr<store::Database> open_store(const fs::path &db) {
   if (version == app::schema_version ||
       (version == 0 && dbh->row_count("sqlite_master") == 0))
     return dbh;
-  if (version == 0)
-    throw StoreVersionError(std::format(
-        "{} was created by an older {} (no schema version); re-initialize it",
-        db.string(), app::name));
   throw StoreVersionError(std::format(
-      "{} has schema version {}, this {} reads version {}; use a "
-      "newer {}",
-      db.string(), version, app::name, app::schema_version, app::name));
+      "{} is incompatible with this version of {} (schema version {}, "
+      "expected {})",
+      db.string(), app::name, version, app::schema_version));
 }
 
 Botan::X509_DN subject_dn(const cfg::Pki &pki, const std::string &cn,

@@ -902,18 +902,18 @@ if command -v sqlite3 >/dev/null 2>&1; then
   sqlite3 "$PKIV/ca-store.db" 'PRAGMA user_version = 0' # as 0.7.x left it
   ERR="$(v create server --cn old.example.ca 2>&1 >/dev/null)" &&
     bad "older store accepted" || ok "older store refused"
-  printf '%s' "$ERR" | grep -q "older yca.*re-initialize" &&
-    ok "older store refusal names the remedy" || bad "older store error: '$ERR'"
+  printf '%s' "$ERR" | grep -q "ca-store.db is incompatible with this version of yca (schema version 0, expected 1)" &&
+    ok "older store refusal names the versions" || bad "older store error: '$ERR'"
   ERR="$(v init 2>&1 >/dev/null)" &&
     bad "init over an older store accepted" || ok "init over an older store refused"
-  printf '%s' "$ERR" | grep -q "older yca" &&
+  printf '%s' "$ERR" | grep -q "incompatible with this version of yca" &&
     ok "init does not call an older store uninitialized" ||
     bad "init over an older store: '$ERR'"
   sqlite3 "$PKIV/ca-store.db" 'PRAGMA user_version = 99'
   ERR="$(v list --last 1 2>&1 >/dev/null)" &&
     bad "newer store accepted" || ok "newer store refused"
-  printf '%s' "$ERR" | grep -q "schema version 99.*newer yca" &&
-    ok "newer store refusal names the remedy" || bad "newer store error: '$ERR'"
+  printf '%s' "$ERR" | grep -q "incompatible with this version of yca (schema version 99, expected 1)" &&
+    ok "newer store refusal names the versions" || bad "newer store error: '$ERR'"
 else
   echo "  skip: schema version (sqlite3 CLI not installed)"
 fi

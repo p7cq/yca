@@ -376,10 +376,11 @@ See `man yca` (including its OPERATOR WRAPPER section) and
 - Re-initialization (new identity, changed locked fields) means a new
   store - and, with `pkcs11`, re-issues certificates over the same token
   keys.
-- A store is tied to its schema version. One created by yca 0.7.x is
-  refused by every command ("created by an older yca"): there is no
-  conversion, move it away and re-initialize. One written by a newer yca
-  is refused the same way and needs that newer version.
+- A store is tied to its schema version; any other is refused by every
+  command ("is incompatible with this version of yca"). Schema version 0
+  is a store created by yca 0.7.x: there is no conversion, move it away
+  and re-initialize. A higher one was written by a newer yca and needs
+  that version. A store changed outside yca is restored from backup.
 
 `umask` in your own shell does not matter for the store: the CLI always
 runs with umask 077 as `yca`. Keep the admin's umask at 022 (or 027):
