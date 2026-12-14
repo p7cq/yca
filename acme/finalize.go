@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,8 @@ import (
 )
 
 // Exit statuses of `yca sign` for policy refusals (see app.h in the CA).
+var oidCommonName = asn1.ObjectIdentifier{2, 5, 4, 3}
+
 const (
 	ycaExitRenewalWindow = 3
 	ycaExitConstraints   = 4
@@ -190,12 +193,18 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 			"CSR carries non-dns SANs"))
 		return
 	}
+	// A CN in a string type encoding/asn1 leaves undecoded reads as absent
+	// here, while the CA reads it and issues for it.
+	for _, atv := range csr.Subject.Names {
+		if _, ok := atv.Value.(string); !ok && atv.Type.Equal(oidCommonName) {
+			s.writeProblem(w, problem(http.StatusBadRequest, "badCSR",
+				"CSR CN has an unsupported string type"))
+			return
+		}
+	}
 	// The CSR must request exactly the order's identifiers (RFC 8555 7.4);
 	// the CN, when present, must be one of them.
-	names := map[string]bool{}
-	for _, d := range csr.DNSNames {
-		names[strings.ToLower(d)] = true
-	}
+	names := lowerSet(csr.DNSNames)
 	if cn := strings.ToLower(csr.Subject.CommonName); cn != "" {
 		if !slices.Contains(order.Identifiers, cn) {
 			s.writeProblem(w, problem(http.StatusBadRequest, "badCSR",
@@ -270,6 +279,21 @@ func (s *server) handleFinalize(w http.ResponseWriter, r *http.Request) {
 			"serverInternal", "issued chain unparsable"))
 		return
 	}
+	// The safety net behind the CSR checks: what the CA read out of the CSR
+	// is what counts, and it must be the order.
+	if leaf, _ := leafOf(chain); !sameSet(lowerSet(leaf.DNSNames), order.Identifiers) {
+		log.Printf("order %s: issued certificate %s names %q, not the order; revoking",
+			order.ID, cert.Serial, leaf.DNSNames)
+		if err := s.yca.revoke(cert.Serial, "unspecified"); err != nil {
+			log.Printf("order %s: revoking %s: %v", order.ID, cert.Serial, err)
+		}
+		perr, _ := json.Marshal(problem(http.StatusInternalServerError,
+			"serverInternal", "issuance failed"))
+		_ = s.db.SetOrderStatus(order.ID, "invalid", "", string(perr))
+		s.writeProblem(w, problem(http.StatusInternalServerError,
+			"serverInternal", "issuance failed"))
+		return
+	}
 	if err := s.db.InsertCert(cert); err != nil {
 		s.writeProblem(w, problem(http.StatusInternalServerError,
 			"serverInternal", "certificate store"))
@@ -308,6 +332,14 @@ func (s *server) handleCert(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Replay-Nonce", nonce)
 	w.Header().Set("Content-Type", "application/pem-certificate-chain")
 	_, _ = w.Write([]byte(cert.ChainPEM))
+}
+
+func lowerSet(names []string) map[string]bool {
+	set := map[string]bool{}
+	for _, n := range names {
+		set[strings.ToLower(n)] = true
+	}
+	return set
 }
 
 func sameSet(got map[string]bool, want []string) bool {

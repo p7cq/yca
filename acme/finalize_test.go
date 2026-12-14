@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -509,5 +510,97 @@ func TestFinalizeConcurrent(t *testing.T) {
 	if signs := strings.Count(string(args), "sign server"); ok != 1 || signs != 1 {
 		t.Fatalf("%d finalizes succeeded, %d issuances (codes %v)", ok, signs,
 			codes)
+	}
+}
+
+// csrWithRawCN is a CSR whose subject CN is encoded under the given ASN.1
+// string tag, which x509.CreateCertificateRequest would never choose.
+func csrWithRawCN(t *testing.T, tag int, cn []byte, dns []string) []byte {
+	t.Helper()
+	key, err := generateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type atv struct {
+		Type  asn1.ObjectIdentifier
+		Value asn1.RawValue
+	}
+	set, err := asn1.Marshal(atv{Type: oidCommonName,
+		Value: asn1.RawValue{Tag: tag, Bytes: cn}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := asn1.Marshal([]asn1.RawValue{
+		{Tag: asn1.TagSet, IsCompound: true, Bytes: set}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader,
+		&x509.CertificateRequest{RawSubject: subject, DNSNames: dns}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+// encoding/asn1 leaves a VisibleString or UniversalString CN undecoded, so
+// the CSR reads as having no CN; the CA decodes both and would issue for
+// a name no challenge validated.
+func TestFinalizeRejectsUndecodedCN(t *testing.T) {
+	ucs4 := []byte{}
+	for _, c := range "other.test.ca" {
+		ucs4 = append(ucs4, 0, 0, 0, byte(c))
+	}
+	for _, c := range []struct {
+		tag int
+		cn  []byte
+	}{{26, []byte("other.test.ca")}, {28, ucs4}} {
+		e := newTestEnv(t)
+		e.register()
+		st := newStub(t, "localhost")
+		e.s.yca = newYcaRunner(st.bin, "", "", "acme", "")
+		orderPath := runChallenge(t, e, false)
+		_, order := e.post(orderPath, nil, e.kid, "")
+
+		der := csrWithRawCN(t, c.tag, c.cn, []string{"localhost"})
+		if csr, err := x509.ParseCertificateRequest(der); err != nil ||
+			csr.Subject.CommonName != "" {
+			t.Fatalf("tag %d: the CN is expected to read as absent: %v", c.tag, err)
+		}
+		resp, v := e.post(e.path(order["finalize"].(string)),
+			finalizeBody(t, der), e.kid, "")
+		if resp.StatusCode != http.StatusBadRequest || problemType(v) != "badCSR" {
+			t.Fatalf("tag %d: finalize: %d %v", c.tag, resp.StatusCode, v)
+		}
+		if args, _ := os.ReadFile(st.args); strings.Contains(string(args), "sign ") {
+			t.Fatalf("tag %d: the CA was asked to sign:\n%s", c.tag, args)
+		}
+	}
+}
+
+// Whatever the CSR checks let through, a certificate naming anything but
+// the order is revoked and never served.
+func TestFinalizeRevokesMismatchedCertificate(t *testing.T) {
+	e := newTestEnv(t)
+	e.register()
+	st := newStub(t, "other.test.ca") // the CA answers with another name
+	e.s.yca = newYcaRunner(st.bin, "", "", "acme", "")
+	orderPath := runChallenge(t, e, false)
+	_, order := e.post(orderPath, nil, e.kid, "")
+
+	resp, v := e.post(e.path(order["finalize"].(string)),
+		finalizeBody(t, csrFor(t, "", []string{"localhost"})), e.kid, "")
+	if resp.StatusCode != http.StatusInternalServerError ||
+		problemType(v) != "serverInternal" {
+		t.Fatalf("finalize: %d %v", resp.StatusCode, v)
+	}
+	serial := strings.ToUpper(st.leaf.SerialNumber.Text(16))
+	if args, _ := os.ReadFile(st.args); !strings.Contains(string(args),
+		"revoke server --serial "+serial) {
+		t.Fatalf("the mismatched certificate was not revoked:\n%s", args)
+	}
+	_, o := e.post(orderPath, nil, e.kid, "")
+	if o["status"] != "invalid" || o["certificate"] != nil {
+		t.Fatalf("order after a mismatched issuance: %v", o)
 	}
 }
