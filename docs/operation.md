@@ -486,7 +486,7 @@ not created, run 'yca add signing-ca':
 |---|---|---|
 | pending | issuance policy the store has not applied | 5 |
 | blocked | a pending profile or policy OID that the active CA certificate does not carry: `renew signing-ca` first, then apply | 5 |
-| fixed in the store | a `[root]` field, an issuing CA's `cn`, or a removed `[ca.<purpose>]` whose certificates are not expired: the file can only repeat the store | 5 |
+| fixed in the store | a `[root]` field, an issuing CA's `cn`, or a removed `[ca.<purpose>]` whose certificates are not expired or which is the last issuing CA in the store: the file can only repeat the store | 5 |
 | next generation | what the next `renew signing-ca` would change against the active generation | 0 |
 | not created | a declared `[ca.<purpose>]` waiting for `add signing-ca` | 0 |
 

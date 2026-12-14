@@ -223,7 +223,8 @@ truncated listing says so on standard error.
 Compare \fByca.toml\fR with the store and list what differs, in four
 sections: issuance policy the store has not applied; settings fixed in the
 store that the file contradicts (\fB[root]\fR, an issuing CA's \fBcn\fR, a
-removed \fB[ca.\fIp\fB]\fR whose certificates are not expired); what the
+removed \fB[ca.\fIp\fB]\fR whose certificates are not expired or which is
+the last issuing CA in the store); what the
 next \fBrenew signing-ca\fR would change against the active generation;
 and declared sections that \fBadd signing-ca\fR has not created yet. The
 first two set exit status 5, the last two are information. Prints nothing

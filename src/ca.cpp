@@ -1781,6 +1781,10 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
 
   // A section gone from the file: the CA still answers for what is live.
   const std::size_t now = now_epoch();
+  const bool any_kept =
+      std::ranges::any_of(applied.cas, [&](const auto &entry) {
+        return file.cas.contains(entry.first);
+      });
   for (const auto &[purpose, was] : applied.cas) {
     if (file.cas.contains(purpose))
       continue;
@@ -1791,7 +1795,13 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
           static_cast<std::size_t>(cert->not_after().time_since_epoch()) > now)
         live += (live.empty() ? "" : ", ") + g.slug;
     }
-    if (live.empty()) {
+    // Without an applied CA the store reads as not initialized.
+    if (live.empty() && !any_kept) {
+      d.mismatched.push_back(std::format(
+          "[ca.{}]: not in {}.toml, but no other issuing CA exists; run '{} "
+          "add signing-ca' for its successor first",
+          purpose, app::name, app::name));
+    } else if (live.empty()) {
       d.pending.push_back(std::format("[ca.{}]: removed", purpose));
       d.changes.push_back({"ca." + purpose, "", "present", "removed"});
     } else

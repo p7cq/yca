@@ -1847,6 +1847,19 @@ TEST_CASE("ca::config_apply applies everything or nothing") {
     CHECK(ca::config_apply(file, t.dir, d));
     CHECK(ca::load_config(t.dir)->cas.at("tls").ee.valid_days == 45);
   }
+  SUBCASE("the last issuing CA never leaves the store") {
+    // Nothing of either is live, and the file names only a CA not created.
+    store::Database(db)
+        .stmt("UPDATE ca_cert_index SET status='revoked' WHERE kind='signing'")
+        ->spin();
+    cfg::SigningCa next = file.cas.at("cli");
+    next.purpose = "next";
+    file.cas.clear();
+    file.cas.emplace(next.purpose, std::move(next));
+    CHECK_FALSE(ca::config_apply(file, t.dir, d));
+    CHECK(d.mismatched.size() == 2);
+    CHECK(untouched());
+  }
   SUBCASE("a section leaves the store only once nothing of it is live") {
     file.cas.erase("cli");
     CHECK_FALSE(ca::config_apply(file, t.dir, d));
