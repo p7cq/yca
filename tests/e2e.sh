@@ -143,6 +143,17 @@ w create client --cn "No SAN" >/dev/null 2>&1 &&
 w create client --cn "Client" --san=email:p@example.ca >/dev/null 2>&1 &&
   ok "create client with SAN" || bad "create client failed"
 
+# --- the CN names files and log lines: no '/', no control characters ---
+CA_CRT_SUM="$(cksum <"$PKI/ca/ca-e1.crt")"
+w create client --cn '../ca/ca-e1' --san=dns:t.example.ca >/dev/null 2>&1 &&
+  bad "CN with a path separator accepted" || ok "CN with a path separator rejected"
+[ "$(cksum <"$PKI/ca/ca-e1.crt")" = "$CA_CRT_SUM" ] && [ ! -e "$PKI/ca/ca-e1.key" ] &&
+  ok "CA artifacts untouched by a traversing CN" || bad "CA artifacts overwritten"
+w create client --cn "$(printf 'bob\nFORGED by cn')" --san=dns:t.example.ca >/dev/null 2>&1 &&
+  bad "CN with a newline accepted" || ok "CN with a newline rejected"
+grep -q '^FORGED by cn' "$LOG" &&
+  bad "log line forged through the CN" || ok "a newline in the CN starts no log line"
+
 # --- uri SAN (SPIFFE): both profiles, one per certificate ---
 w create client --cn workload --san=uri:spiffe://example.ca/ns/prod/sa/web \
   >/dev/null 2>&1 && ok "create client with uri SAN only" || bad "client uri SAN"
@@ -839,6 +850,15 @@ openssl req -new -key "$WORK/ee.key" -out "$WORK/ok.csr" \
   -subj "/CN=late.example.ca" 2>/dev/null
 w sign server --id ghost@example.ca --nonce "$NONCE4" --csr "$WORK/ok.csr" >/dev/null 2>&1 &&
   bad "unenrolled id signed" || ok "sign rejects unenrolled id"
+w sign server --id "$(printf 'ghost\nFORGED by id')" --nonce "$NONCE4" \
+  --csr "$WORK/ok.csr" >/dev/null 2>&1
+grep -q '^FORGED by id' "$LOG" &&
+  bad "log line forged through --id" || ok "a newline in --id starts no log line"
+openssl req -new -key "$WORK/ee.key" -out "$WORK/ctl.csr" \
+  -subj "/CN=$(printf 'tab\there')" -addext "subjectAltName=DNS:ctl.example.ca" 2>/dev/null
+w sign client --id user@example.ca --nonce "$NONCE4" --csr "$WORK/ctl.csr" >/dev/null 2>&1 &&
+  bad "CSR CN with a control character accepted" ||
+  ok "CSR CN with a control character rejected"
 grep -q "requested by 'user@example.ca'" "$LOG" &&
   ok "issuance logged with requesting id" || bad "requested-by audit line missing"
 

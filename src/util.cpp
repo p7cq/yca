@@ -116,6 +116,15 @@ bool dns_safe(const std::string &s) {
   return last.find_first_not_of("0123456789") != std::string_view::npos;
 }
 
+bool has_control(std::string_view s) {
+  for (char c : s) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u == 0x7F)
+      return true;
+  }
+  return false;
+}
+
 bool ascii_graphic(const std::string &s) {
   if (s.empty())
     return false;

@@ -1874,6 +1874,11 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
     log::error("the '{}' profile is issued from a CSR only", profile);
     return false;
   }
+  // The CN names the files under ee/, so a '/' would write outside it.
+  if (has_control(cn) || cn.contains('/')) {
+    log::error("--cn must not contain control characters or '/': '{}'", cn);
+    return false;
+  }
   // The profile picks the issuer, and with it the EE policy: curve and
   // validity ceiling belong to the CA that will sign.
   const cfg::SigningCa *ca_cfg = issuer_for(config, profile);
@@ -2234,6 +2239,10 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     log::info("CSR has no subject CN; using dns SAN '{}' as the CN", cn);
   } else {
     log::error("CSR has neither a subject CN nor a dns SAN");
+    return false;
+  }
+  if (has_control(cn)) {
+    log::error("CSR CN must not contain control characters: '{}'", cn);
     return false;
   }
   if (req->subject_dn().count() > 1)

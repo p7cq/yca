@@ -49,6 +49,15 @@ TEST_CASE("parse_ipv4 rejects malformed addresses") {
   CHECK_FALSE(util::parse_ipv4("192.168.001.1")); // leading zeros
 }
 
+TEST_CASE("has_control") {
+  CHECK_FALSE(util::has_control(""));
+  CHECK_FALSE(util::has_control("Иван Петров")); // UTF-8 is not control
+  CHECK(util::has_control("a\nb"));
+  CHECK(util::has_control("a\tb"));
+  CHECK(util::has_control(std::string_view("a\0b", 3)));
+  CHECK(util::has_control("a\x7f"));
+}
+
 TEST_CASE("dns_safe / ascii_graphic") {
   CHECK(util::dns_safe("server.ca"));
   CHECK(util::dns_safe("*.wild.ca"));
@@ -1609,6 +1618,17 @@ TEST_CASE("ca: init + issuance + revocation rules") {
                            {{ca::San::Type::Email, "иван@ut.ca"}}));
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "client", "Иван Петров",
                      {{ca::San::Type::Email, "ivan@ut.ca"}}));
+
+  // The CN names the artifacts under ee/ and is logged: no '/', no control
+  // characters. The CA's published certificate is what the first would hit.
+  const auto ca_crt = t.dir / "ca" / "ut-ca-e1.crt";
+  const auto ca_crt_size = std::filesystem::file_size(ca_crt);
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "../ca/ut-ca-e1",
+                           {{ca::San::Type::Dns, "p.ut.ca"}}));
+  CHECK(std::filesystem::file_size(ca_crt) == ca_crt_size);
+  CHECK_FALSE(std::filesystem::exists(t.dir / "ca" / "ut-ca-e1.key"));
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "bob\nforged",
+                           {{ca::San::Type::Dns, "p.ut.ca"}}));
 
   // uri SANs: both profiles, and a lone uri satisfies the client rule.
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "client", "workload",

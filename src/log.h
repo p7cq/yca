@@ -121,6 +121,11 @@ inline void log(Level L, std::string_view fmt, Args &&...args) {
     return;
 
   auto msg = std::vformat(fmt, std::make_format_args(args...));
+  // One record is one line: arguments can carry text from a CSR or the
+  // command line.
+  for (char &c : msg)
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f)
+      c = '?';
   // Errors are also printed to stderr.
   if (L <= Level::ERROR)
     to_stderr("{}", msg);

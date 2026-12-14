@@ -34,6 +34,9 @@ bool valid_hostname(std::string_view s);
 // dNSName SANs are IA5String (ASCII); IDN hosts must be given in punycode.
 bool dns_safe(const std::string &s);
 
+// True if `s` holds an ASCII control character (below 0x20, or 0x7F).
+bool has_control(std::string_view s);
+
 // True if `s` is non-empty, all printable ASCII (0x21..0x7E) - IA5-safe.
 bool ascii_graphic(const std::string &s);
 

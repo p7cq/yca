@@ -604,3 +604,13 @@ func TestFinalizeRevokesMismatchedCertificate(t *testing.T) {
 		t.Fatalf("order after a mismatched issuance: %v", o)
 	}
 }
+
+// What yca says on stderr can quote a client's CSR: a newline in it must
+// not start a forged line in the daemon log.
+func TestYcaStderrCannotForgeLogLines(t *testing.T) {
+	err := &ycaError{cmd: "sign", err: fmt.Errorf("exit status 1"),
+		stderr: "server CN must be a DNS host name: 'x\norder XYZ: issued'"}
+	if strings.Contains(err.Error(), "\n") {
+		t.Fatalf("raw newline in %q", err.Error())
+	}
+}

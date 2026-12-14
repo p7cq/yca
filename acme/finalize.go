@@ -56,8 +56,9 @@ type ycaError struct {
 	stderr string
 }
 
+// stderr is quoted: it can carry text taken from a client's CSR.
 func (e *ycaError) Error() string {
-	return fmt.Sprintf("yca %s: %v: %s", e.cmd, e.err, e.stderr)
+	return fmt.Sprintf("yca %s: %v: %q", e.cmd, e.err, e.stderr)
 }
 
 func (e *ycaError) Unwrap() error { return e.err }
