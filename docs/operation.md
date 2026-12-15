@@ -193,10 +193,10 @@ yca get server --cn server.example.ca | openssl x509 -noout -subject \
 
 ## Issuance under a constrained CA
 
-A CA declared with `permitted_dns` or `permitted_email` issues only names
-its own certificate covers. `create` and `sign` check that before the
-signing key is touched, and validate the signed certificate against its
-chain before storing it:
+A CA declared with `permitted_dns`, `permitted_email` or `permitted_uri`
+issues only names its own certificate covers. `create` and `sign` check
+that before the signing key is touched, and validate the signed
+certificate against its chain before storing it:
 
 ```mermaid
 flowchart LR
@@ -214,8 +214,21 @@ yca create server --cn two.example.ca --san dns:x.other.ca --san ip:10.81.12.2
 # ip:10.81.12.2 (permitted: dns:example.ca; excluded: ip:0.0.0.0/0, ip:::/0)
 ```
 
-One error lists every offending name. IP and URI SANs are never issued
-under a constrained CA, and neither is a name type it does not constrain.
+One error lists every offending name. IP SANs are never issued under a
+constrained CA, and neither is a name type it does not constrain.
+
+`permitted_uri` bounds a URI SAN by the host of the URI, which in a SPIFFE
+ID is the trust domain. The scheme and the path are not constrained. An
+entry is one host or, with a leading full stop, the hosts below it:
+
+| Entry         | `spiffe://example.ca/wl` | `spiffe://sub.example.ca/wl` |
+| ------------- | ------------------------ | ---------------------------- |
+| `example.ca`  | issued                   | refused                      |
+| `.example.ca` | refused                  | issued                       |
+
+yca, OpenSSL and Botan read a bare entry as that host alone. Go's
+`crypto/x509` also accepts the hosts below it, so for a Go verifier a
+stolen CA key is bounded by the host and everything under it.
 
 The same check covers the profile itself: a CA certificate carries the
 extended key usages of the profiles it was created with, so a profile
@@ -449,7 +462,7 @@ flowchart LR
 | Setting | Takes effect with |
 |---|---|
 | `[pki]`, `[pkcs11] module`, and per issuing CA `profiles`, `policies` and its `[ca.<purpose>.ee]` table | `yca config apply` |
-| an issuing CA's `key_algorithm`, `valid_days`, `slug_prefix`, `key_backend`, `token_label`, `permitted_dns`, `permitted_email` | the next `yca renew signing-ca` |
+| an issuing CA's `key_algorithm`, `valid_days`, `slug_prefix`, `key_backend`, `token_label`, `permitted_dns`, `permitted_email`, `permitted_uri` | the next `yca renew signing-ca` |
 | a new `[ca.<purpose>]` | `yca add signing-ca` |
 | `[root]`, an issuing CA's `cn` | never: the file can only repeat the store |
 
@@ -615,9 +628,10 @@ Do not wait for that: at that point issuance is about to start refusing.
   certificate from the file's `[pki]` and `[ca.<purpose>]`, not from what
   generation 1 was created with. `key_algorithm`, `valid_days`,
   `slug_prefix`,
-  `key_backend`, `token_label`, `permitted_dns` and `permitted_email` may
-  all differ from the previous generation, which keeps its own key, token
-  and CRL. A slug that an existing generation already carries is refused.
+  `key_backend`, `token_label`, `permitted_dns`, `permitted_email` and
+  `permitted_uri` may all differ from the previous generation, which keeps
+  its own key, token and CRL. A slug that an existing generation already
+  carries is refused.
 
 ### Planned rotation, step by step
 

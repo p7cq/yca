@@ -1059,11 +1059,12 @@ Botan::Extensions signing_ca_extensions(const cfg::Config &config,
   // verifier that cannot understand the limit must refuse the chain rather
   // than ignore it. A constrained CA also excludes every iPAddress, a name
   // type it would otherwise leave open.
-  if (!ca.permitted_dns.empty() || !ca.permitted_email.empty())
+  if (!ca.permitted_dns.empty() || !ca.permitted_email.empty() ||
+      !ca.permitted_uri.empty())
     ext.add_new(
-        std::make_unique<x509ext::Name_Constraints>(
-            x509ext::NameConstraints{ca.permitted_dns, ca.permitted_email,
-                                     /*exclude_all_ip=*/true}),
+        std::make_unique<x509ext::Name_Constraints>(x509ext::NameConstraints{
+            ca.permitted_dns, ca.permitted_email, ca.permitted_uri,
+            /*exclude_all_ip=*/true}),
         true);
   add_signing_pointer_extensions(ext, config, ca, root_slug);
   return ext;
@@ -1773,6 +1774,8 @@ ConfigDiff config_diff(const cfg::Config &file, const cfg::Config &applied,
     differs(d.next_gen, sec + "permitted_email",
             listed(permitted_names(*cert, T::RFC822)),
             listed(ca.permitted_email));
+    differs(d.next_gen, sec + "permitted_uri",
+            listed(permitted_names(*cert, T::URI)), listed(ca.permitted_uri));
   }
 
   // A section gone from the file: the CA still answers for what is live.

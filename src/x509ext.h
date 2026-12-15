@@ -15,9 +15,10 @@
 
 namespace x509ext {
 
-// The permitted subtrees of a nameConstraints extension. Only the two
+// The permitted subtrees of a nameConstraints extension. Only the three
 // GeneralName forms this PKI constrains are supported: a CA issuing TLS
-// certificates is bounded by dNSName, one issuing S/MIME by rfc822Name.
+// certificates is bounded by dNSName, one issuing S/MIME by rfc822Name,
+// one issuing URI names by uniformResourceIdentifier.
 //
 // The only excluded subtrees are the two that cover every iPAddress (see
 // exclude_all_ip). There is no directoryName: this encoder does not emit
@@ -35,12 +36,17 @@ struct NameConstraints {
   // overlap, so a constraint for mailboxes at the domain itself must be
   // written without the leading stop.
   std::vector<std::string> permitted_email;
+  // Bare FQDNs, or a FQDN preceded by a full stop, matched against the
+  // host of a URI: "example.ca" is that host alone, ".example.ca" every
+  // host below it. Go's crypto/x509 also accepts hosts below a bare one.
+  std::vector<std::string> permitted_uri;
   // Excludes iPAddress 0.0.0.0/0 and ::/0, so no IP SAN verifies under
   // the CA (TLS BR 7.1.2.5). Ignored when there are no permitted subtrees.
   bool exclude_all_ip = false;
 
   bool empty() const {
-    return permitted_dns.empty() && permitted_email.empty();
+    return permitted_dns.empty() && permitted_email.empty() &&
+           permitted_uri.empty();
   }
 };
 
@@ -56,6 +62,7 @@ struct NameConstraints {
 //   GeneralSubtree  ::= SEQUENCE { base GeneralName, ... }
 //   GeneralName     ::= CHOICE { rfc822Name [1] IA5String,
 //                                dNSName    [2] IA5String,
+//                                uniformResourceIdentifier [6] IA5String,
 //                                iPAddress  [7] OCTET STRING, ... }
 //
 // The context tags are implicit, and `minimum`/`maximum` are omitted: PKIX

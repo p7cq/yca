@@ -29,13 +29,14 @@ flowchart LR
   what fits within Botan offer: the Code Signing BR leave no extendedKeyUsage
   that a code signing CA can carry and Botan will still sign with, so
   code signing and document signing are not issued.
-- **Name constraints are `dNSName` and `rfc822Name` only.** An issuing CA
-  can be bounded by `permitted_dns` and `permitted_email`, but not by
-  `directoryName`, which the S/MIME BR also require of a technically
-  constrained CA. A constrained CA also excludes every IP address and
-  issues only the name types it constrains: no IP or URI SANs (X509-SVIDs
-  included), no email SANs unless `permitted_email` is set, no DNS SANs
-  unless `permitted_dns` is set. Other excluded subtrees are not supported.
+- **Name constraints are `dNSName`, `rfc822Name` and URI only.** An
+  issuing CA can be bounded by `permitted_dns`, `permitted_email` and
+  `permitted_uri`, but not by `directoryName`, which the S/MIME BR also
+  require of a technically constrained CA. A constrained CA also excludes
+  every IP address and issues only the name types it constrains: no IP
+  SANs, and no DNS, email or URI SANs unless the matching `permitted_*`
+  is set. A URI constraint bounds the host of the URI, not its scheme or
+  path. Other excluded subtrees are not supported.
 - **CRL-only revocation.** No OCSP responder; status is served by the
   published issuing and root CRLs, re-signed on timers.
 - **No root rotation or cross-signing.** Issuing CAs rotates, the root
@@ -79,6 +80,7 @@ Shared by `[root]` and `[ca.<purpose>]`
 | `profiles`        | the EE profiles this CA issues, from `server`, `client`, `email`                                                                                         |
 | `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`; a name outside them is refused at issuance |
 | `permitted_email` | optional `nameConstraints` permitted subtrees, as FQDNs; `example.ca` means every mailbox at that host, `.example.ca` every mailbox in a subdomain of it |
+| `permitted_uri`   | optional `nameConstraints` permitted subtrees, as FQDNs matched on the host of a URI SAN; `example.ca` is that host, `.example.ca` every host below it   |
 | `policies`        | optional `{ <profile> = [OIDs] }`: the CertificatePolicies OIDs each profile's certificates carry, verbatim; only for profiles listed in `profiles`      |
 
 `[ca.<purpose>.ee]`, how that CA's end-entity certificates are issued
@@ -109,6 +111,8 @@ Constraints:
   claimed by exactly one CA.
 - `permitted_dns` / `permitted_email`, when present, list at least one DNS
   host name; a `permitted_email` entry is a domain, never a mailbox.
+- `permitted_uri`, when present, lists at least one lowercase DNS host
+  name of two labels or more, optionally preceded by a full stop.
 - `policies` keys are profiles the CA lists; each OID is valid, not
   `anyPolicy`, and not repeated.
 - `simple_dn = true` is refused on a CA listing `email`.
@@ -144,7 +148,8 @@ runs on:
   `[root]` and an issuing CA's `cn` can only repeat it, while
   `key_algorithm`,
   `valid_days`, `slug_prefix`, `key_backend`, `token_label`,
-  `permitted_dns` and `permitted_email` describe the next `renew`.
+  `permitted_dns`, `permitted_email` and `permitted_uri` describe the next
+  `renew`.
 - The store keeps the issuance policy it applies: `[pki]`, the PKCS#11
   module, and per issuing CA `profiles`, `policies` and its
   `[ca.<purpose>.ee]` table. A later edit of these takes effect with

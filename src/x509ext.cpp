@@ -11,6 +11,7 @@ namespace {
 // GeneralName CHOICE tags used here (RFC 5280 4.2.1.6).
 constexpr uint32_t kRfc822Name = 1;
 constexpr uint32_t kDnsName = 2;
+constexpr uint32_t kUri = 6;
 constexpr uint32_t kIpAddress = 7;
 
 // One GeneralSubtree holding an IA5String GeneralName under `tag`. The
@@ -39,12 +40,14 @@ std::vector<uint8_t> Name_Constraints::encode_inner() const {
   der.start_cons(static_cast<Botan::ASN1_Type>(0),
                  Botan::ASN1_Class::ContextSpecific |
                      Botan::ASN1_Class::Constructed);
-  // dNSName before rfc822Name, so the encoding of a given set of
-  // constraints is deterministic and comparable byte for byte.
+  // dNSName, rfc822Name, then URI: a fixed order, so the encoding of a
+  // given set of constraints is deterministic and comparable byte for byte.
   for (const auto &d : m_nc.permitted_dns)
     encode_subtree(der, kDnsName, d);
   for (const auto &e : m_nc.permitted_email)
     encode_subtree(der, kRfc822Name, e);
+  for (const auto &u : m_nc.permitted_uri)
+    encode_subtree(der, kUri, u);
   der.end_cons();
   if (m_nc.exclude_all_ip) {
     // excludedSubtrees [1] IMPLICIT. An iPAddress constraint is the address

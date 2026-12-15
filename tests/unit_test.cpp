@@ -278,7 +278,7 @@ TEST_CASE("x509ext: nameConstraints encode and read back through Botan") {
   o.CA_key(0);
   o.extensions.add_new(
       std::make_unique<x509ext::Name_Constraints>(x509ext::NameConstraints{
-          {"example.ca", "b.test"}, {"mail.example.ca"}}),
+          {"example.ca", "b.test"}, {"mail.example.ca"}, {}}),
       true);
   const auto cert =
       Botan::X509::create_self_signed_cert(o, key, "SHA-256", rng);
@@ -311,9 +311,10 @@ TEST_CASE("x509ext: exclude_all_ip excludes every IPv4 and IPv6 address") {
   Botan::X509_Cert_Options o("", 86400);
   o.common_name = "NC IP CA";
   o.CA_key(0);
-  o.extensions.add_new(std::make_unique<x509ext::Name_Constraints>(
-                           x509ext::NameConstraints{{"example.ca"}, {}, true}),
-                       true);
+  o.extensions.add_new(
+      std::make_unique<x509ext::Name_Constraints>(
+          x509ext::NameConstraints{{"example.ca"}, {}, {}, true}),
+      true);
   const auto cert =
       Botan::X509::create_self_signed_cert(o, key, "SHA-256", rng);
 
@@ -327,6 +328,38 @@ TEST_CASE("x509ext: exclude_all_ip excludes every IPv4 and IPv6 address") {
   CHECK(excluded[0].base().matches_ipv4(0));
   CHECK(excluded[1].base().matches_ipv6(
       *Botan::IPv6Address::from_string("2001:db8::1")));
+}
+
+TEST_CASE("x509ext: URI subtrees encode and read back through Botan") {
+  Botan::AutoSeeded_RNG rng;
+  Botan::ECDSA_PrivateKey key(rng, Botan::EC_Group::from_name("secp256r1"));
+  Botan::X509_Cert_Options o("", 86400);
+  o.common_name = "NC URI CA";
+  o.CA_key(0);
+  o.extensions.add_new(
+      std::make_unique<x509ext::Name_Constraints>(
+          x509ext::NameConstraints{{}, {}, {"example.ca", ".b.test"}, true}),
+      true);
+  const auto cert =
+      Botan::X509::create_self_signed_cert(o, key, "SHA-256", rng);
+
+  const auto &nc = cert.name_constraints();
+  const auto &permitted = nc.permitted();
+  REQUIRE(permitted.size() == 2);
+  CHECK(permitted[0].base().type_code() == Botan::GeneralName::NameType::URI);
+  CHECK(permitted[1].base().type_code() == Botan::GeneralName::NameType::URI);
+  auto uri = [](std::string_view s) { return *Botan::URI::from_string(s); };
+  // RFC 5280 URI matching is on the host: a bare one is that host alone,
+  // a leading full stop the hosts below it and not the host itself.
+  CHECK(permitted[0].base().matches_uri(uri("spiffe://example.ca/wl")));
+  CHECK_FALSE(permitted[0].base().matches_uri(uri("spiffe://a.example.ca/wl")));
+  CHECK_FALSE(permitted[0].base().matches_uri(uri("spiffe://example.com/wl")));
+  CHECK(permitted[1].base().matches_uri(uri("spiffe://a.b.test/wl")));
+  CHECK_FALSE(permitted[1].base().matches_uri(uri("spiffe://b.test/wl")));
+  // The IP exclusions come with any permitted subtree.
+  CHECK(nc.excluded().size() == 2);
+  const auto nc_oid = Botan::OID::from_string("X509v3.NameConstraints");
+  CHECK(cert.v3_extensions().critical_extension_set(nc_oid));
 }
 
 TEST_CASE("x509ext: an empty nameConstraints emits nothing") {
@@ -765,6 +798,29 @@ TEST_CASE("cfg::load: pkcs11 layouts") {
                    "PKCS#11"));
 }
 
+TEST_CASE("cfg::load: permitted_uri entries are URI name constraints") {
+  auto uri = [](const std::string &entries) {
+    return in_ca("permitted_uri = [" + entries + "]");
+  };
+  const auto c = parse(uri("\"example.ca\", \".example.ca\""));
+  REQUIRE(c.has_value());
+  CHECK(c->cas.at("tls").permitted_uri ==
+        std::vector<std::string>{"example.ca", ".example.ca"});
+
+  // Anything Botan would not decode back as written is refused at load: a
+  // CA certificate carrying it could not be read again.
+  for (const char *bad :
+       {"Example.ca", "ca", ".ca", "ex_1.ca", "example.ca.", "*.example.ca",
+        "spiffe://example.ca", "10.81.12.2", ""}) {
+    CAPTURE(bad);
+    CHECK(rejected_for(uri(std::format("\"{}\"", bad)),
+                       "is not a lowercase DNS host name"));
+  }
+  CHECK(rejected_for(uri(""), "must list at least one subtree"));
+  CHECK(rejected_for(in_ca("permitted_uri = \"example.ca\""),
+                     "must be an array"));
+}
+
 TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
   auto unknown = [](const std::string &toml) {
     const auto c = parse(toml);
@@ -779,6 +835,7 @@ TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
       unknown(in_ee("simple_dn = true",
                     in_ca("permitted_dns = [\"example.ca\"]\n"
                           "permitted_email = [\"example.ca\"]\n"
+                          "permitted_uri = [\"example.ca\"]\n"
                           "policies = { server = [\"1.2.3\"] }\n" +
                               ON_TOKEN,
                           in_root(ON_TOKEN + "\ntoken_label = \"ets-root\""))) +
@@ -1344,9 +1401,49 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
   CHECK(q->get_size_t(0) == 1);
 }
 
+TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {
+  TempPki t;
+  std::optional<cfg::Config> eff;
+  auto start = [&](const std::string &subtree) {
+    t.config.cas.at("tls").permitted_uri = {subtree};
+    REQUIRE(ca::init(t.config, t.dir, kPass));
+    eff = ca::load_config(t.dir);
+    REQUIRE(eff.has_value());
+  };
+  auto issue = [&](const std::string &profile, const std::string &cn,
+                   ca::San san) {
+    return ca::issue_ee(*eff, t.dir, kPass, profile, cn, {std::move(san)});
+  };
+  using T = ca::San::Type;
+
+  SUBCASE("a bare entry is that host alone") {
+    start("unit.ca");
+    CHECK(issue("client", "wl", {T::Uri, "spiffe://unit.ca/wl"}));
+    for (const char *outside :
+         {"spiffe://other.ca/wl", "spiffe://sub.unit.ca/wl",
+          "spiffe://badunit.ca/wl", "spiffe://unit/wl"}) {
+      CAPTURE(outside);
+      CHECK(issue("client", "out", {T::Uri, outside}).refusal ==
+            ca::Refusal::Constraints);
+    }
+    // Name types the CA does not constrain, and the excluded IPs.
+    CHECK_FALSE(issue("client", "dn", {T::Dns, "a.unit.ca"}));
+    CHECK_FALSE(issue("client", "em", {T::Email, "user@unit.ca"}));
+    CHECK_FALSE(issue("client", "ip", {T::Ip, "10.0.0.5"}));
+    CHECK_FALSE(issue("server", "a.unit.ca", {T::Uri, "spiffe://unit.ca/a"}));
+  }
+  SUBCASE("a leading full stop is the hosts below it") {
+    start(".unit.ca");
+    CHECK(issue("client", "wl", {T::Uri, "spiffe://sub.unit.ca/wl"}));
+    CHECK(issue("client", "out", {T::Uri, "spiffe://unit.ca/wl"}).refusal ==
+          ca::Refusal::Constraints);
+  }
+}
+
 TEST_CASE("ca::detail::release_ee refuses what its chain does not validate") {
   TempPki t;
   t.config.cas.at("tls").permitted_dns = {"unit.ca"};
+  t.config.cas.at("tls").permitted_uri = {"unit.ca"};
   REQUIRE(ca::init(t.config, t.dir, kPass));
   auto eff = ca::load_config(t.dir);
   REQUIRE(eff.has_value());
@@ -1398,6 +1495,15 @@ TEST_CASE("ca::detail::release_ee refuses what its chain does not validate") {
   Botan::AlternativeName outside;
   outside.add_dns("leaf.other.ca");
   CHECK_FALSE(ca::detail::release_ee(leaf(*sign_key, outside), *sign, *root));
+
+  // URI names: the host has to be inside a URI subtree.
+  Botan::AlternativeName uri_inside;
+  uri_inside.add_uri("spiffe://unit.ca/wl");
+  CHECK(ca::detail::release_ee(leaf(*sign_key, uri_inside), *sign, *root));
+  Botan::AlternativeName uri_outside;
+  uri_outside.add_uri("spiffe://other.ca/wl");
+  CHECK_FALSE(
+      ca::detail::release_ee(leaf(*sign_key, uri_outside), *sign, *root));
 
   // A signature from a key outside the chain.
   const Botan::ECDSA_PrivateKey stranger(
@@ -1742,11 +1848,13 @@ TEST_CASE("ca::config_diff sorts a changed file into its four classes") {
     tls.valid_days = 1000;
     tls.slug_prefix = "ut-next-e";
     tls.permitted_dns = {"ut.ca"};
+    tls.permitted_uri = {"ut.ca", ".ut.ca"};
     const auto d = ca::config_diff(file, *eff, t.dir);
     CHECK(d.next_gen == V{"[ca.tls] key_algorithm: ecdsa-p256 -> ecdsa-p384",
                           "[ca.tls] valid_days: 3000 -> 1000",
                           "[ca.tls] slug_prefix: ut-ca-e -> ut-next-e",
-                          "[ca.tls] permitted_dns: none -> ut.ca"});
+                          "[ca.tls] permitted_dns: none -> ut.ca",
+                          "[ca.tls] permitted_uri: none -> .ut.ca,ut.ca"});
     CHECK_FALSE(d.differs());
     // Once that generation exists, the file describes it.
     REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));

@@ -94,6 +94,7 @@ struct SigningCa : CaFields {
   // for but not who it may be issued to.
   std::vector<std::string> permitted_dns;
   std::vector<std::string> permitted_email;
+  std::vector<std::string> permitted_uri;
   // policies = { <profile> = [...] }: the CertificatePolicies OIDs,
   // verbatim.
   std::map<std::string, std::vector<std::string>> policies;

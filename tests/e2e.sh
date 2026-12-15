@@ -1409,6 +1409,36 @@ printf '%s' "$NCERR" | grep "dns:x.other.ca" | grep "ip:10.81.12.2" |
   ok "one refusal lists every offending name and the subtrees" ||
   bad "refusal text: $NCERR"
 
+# A CA constrained on URI names: the constraint is on the host of the URI,
+# and a bare entry is that host alone.
+sed 's/^slug_prefix = "ca-e"$/&\npermitted_uri = ["example.ca"]/' "$CFG" >"$WORK/uri.toml"
+u() { "$BIN" --config "$WORK/uri.toml" --store "$WORK/pki-uri" "$@"; }
+u init >/dev/null 2>&1 && ok "init with permitted_uri" || bad "init with permitted_uri"
+NCU="$(openssl x509 -in "$WORK/pki-uri/ca/ca-e1.pem" -noout -ext nameConstraints 2>/dev/null)"
+printf '%s' "$NCU" | grep -q "URI:example.ca" &&
+  ok "nameConstraints permits URI:example.ca" || bad "URI nameConstraints content"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout "$WORK/ncu.key" -out "$WORK/ncu.pem" -subj "/CN=NC URI Ref" -days 5 \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+  -addext "nameConstraints=critical,permitted;URI:example.ca,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/0:0:0:0:0:0:0:0" >/dev/null 2>&1
+[ "$NCU" = "$(openssl x509 -in "$WORK/ncu.pem" -noout -ext nameConstraints 2>/dev/null)" ] &&
+  ok "URI nameConstraints matches OpenSSL's own encoding" ||
+  bad "URI nameConstraints encoding differs from OpenSSL"
+u create client --cn wl --san=uri:spiffe://example.ca/wl >/dev/null 2>&1 &&
+  ok "a URI inside the subtree is issued" || bad "in-subtree URI refused"
+openssl verify -CAfile "$WORK/pki-uri/ca/ets-root-e1.pem" \
+  -untrusted "$WORK/pki-uri/ca/ca-e1.pem" "$WORK/pki-uri/ee/wl.crt" \
+  >/dev/null 2>&1 && ok "the in-subtree URI leaf verifies" || bad "in-subtree URI verify"
+u create client --cn far --san=uri:spiffe://example.com/wl >/dev/null 2>&1
+[ $? -eq 4 ] && ok "a URI outside the subtree is refused (exit 4)" ||
+  bad "URI outside the subtree: wrong exit status"
+u create client --cn sub --san=uri:spiffe://sub.example.ca/wl >/dev/null 2>&1
+[ $? -eq 4 ] && ok "a host below a bare entry is refused (exit 4)" ||
+  bad "host below a bare entry: wrong exit status"
+u create client --cn dn --san=dns:a.example.ca >/dev/null 2>&1 &&
+  bad "DNS SAN under a URI-only CA issued" ||
+  ok "DNS SAN under a URI-only CA refused"
+
 # A mailbox outside the permitted subtree is refused before signing.
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout "$WORK/o.key" -out "$WORK/o.csr" -subj "/CN=o@elsewhere.ca" \

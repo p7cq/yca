@@ -34,8 +34,9 @@ constexpr std::array<std::string_view, 6> kCaKeys = {
     "cn",          "key_algorithm", "valid_days",
     "slug_prefix", "key_backend",   "token_label"};
 // [ca.*] only.
-constexpr std::array<std::string_view, 5> kSigningCaKeys = {
-    "profiles", "ee", "permitted_dns", "permitted_email", "policies"};
+constexpr std::array<std::string_view, 6> kSigningCaKeys = {
+    "profiles",      "ee",      "permitted_dns", "permitted_email",
+    "permitted_uri", "policies"};
 // [ca.*.ee].
 constexpr std::array<std::string_view, 4> kEeKeys = {
     "key_algorithm", "csr_key_algorithms", "valid_days", "simple_dn"};
@@ -96,6 +97,19 @@ bool digits_apart(const std::string &a, const std::string &b) {
     if (b[i] < '0' || b[i] > '9')
       return false;
   return true;
+}
+
+// True if Botan decodes `s` back as written: a CA certificate carrying a
+// URI constraint it rejects could not be loaded again.
+bool uri_subtree(const std::string &s) {
+  if (std::ranges::any_of(s, [](char c) { return c >= 'A' && c <= 'Z'; }))
+    return false;
+  try {
+    static_cast<void>(Botan::GeneralName::uri(s));
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
 }
 
 } // namespace
@@ -353,8 +367,10 @@ load(const std::filesystem::path &path) {
       }
       // nameConstraints subtrees; see x509ext::NameConstraints for the
       // matching rules.
-      auto read_subtrees = [&](std::string_view field, bool email,
+      enum class Subtree { Dns, Email, Uri };
+      auto read_subtrees = [&](std::string_view field, Subtree form,
                                std::vector<std::string> &out) {
+        const bool email = form == Subtree::Email;
         const auto *arr = (*t)[field].as_array();
         if (!arr) {
           if (t->contains(field))
@@ -372,12 +388,17 @@ load(const std::filesystem::path &path) {
           std::string_view host = *name;
           if (email && host.starts_with('.'))
             host.remove_prefix(1);
-          if (email && name->find('@') != std::string::npos)
+          if (form == Subtree::Uri && !uri_subtree(*name))
+            errs.push_back(std::format(
+                "[{}] {}: '{}' is not a lowercase DNS host name of at least "
+                "two labels, optionally preceded by a full stop",
+                sec, field, *name));
+          else if (email && name->find('@') != std::string::npos)
             errs.push_back(std::format(
                 "[{}] {}: '{}' is a mailbox; a constraint is a domain, "
                 "optionally preceded by a full stop",
                 sec, field, *name));
-          else if (!util::valid_hostname(host))
+          else if (form != Subtree::Uri && !util::valid_hostname(host))
             errs.push_back(std::format("[{}] {}: '{}' is not a DNS host name",
                                        sec, field, *name));
           else
@@ -388,8 +409,9 @@ load(const std::filesystem::path &path) {
               "[{}] {}: must list at least one subtree when present", sec,
               field));
       };
-      read_subtrees("permitted_dns", false, ca.permitted_dns);
-      read_subtrees("permitted_email", true, ca.permitted_email);
+      read_subtrees("permitted_dns", Subtree::Dns, ca.permitted_dns);
+      read_subtrees("permitted_email", Subtree::Email, ca.permitted_email);
+      read_subtrees("permitted_uri", Subtree::Uri, ca.permitted_uri);
 
       // policies = { <profile> = [...] }: complete OIDs per profile, taken
       // verbatim, with no structure imposed on them.
