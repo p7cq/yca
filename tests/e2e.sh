@@ -1468,6 +1468,94 @@ m sign email --id q@multi.ca --nonce "$QN" --csr "$WORK/q.csr" >/dev/null 2>&1 &
   bad "email CSR with a mismatched SAN accepted" ||
   ok "email requires an rfc822Name equal to the CN"
 
+# =========================================================================
+# The svid profile: X509-SVIDs under a CA bound to its trust domains.
+# =========================================================================
+cat >>"$MCFG" <<'EOF'
+
+[ca.spiffe]
+profiles = ["svid"]
+cn = "SVID CA E1"
+key_algorithm = "ecdsa-p384"
+valid_days = 8112
+slug_prefix = "svid-e"
+policies = { svid = ["1.3.6.1.4.1.32473.1.4"] }
+
+[ca.spiffe.ee]
+key_algorithm = "ecdsa-p256"
+valid_days = 30
+EOF
+# The trust domains are part of the CA certificate, so the ceremony does
+# not run without them.
+SERR="$(m add signing-ca --purpose spiffe 2>&1 >/dev/null)"
+[ $? -ne 0 ] && printf '%s' "$SERR" |
+  grep -q "permitted_uri: required by the 'svid' profile" &&
+  ok "an svid CA without permitted_uri is refused at add" ||
+  bad "svid CA without permitted_uri: $SERR"
+sed 's/^slug_prefix = "svid-e"$/&\npermitted_uri = ["multi.ca"]/' "$MCFG" \
+  >"$WORK/multi-svid.toml" && cp "$WORK/multi-svid.toml" "$MCFG"
+m add signing-ca --purpose spiffe >/dev/null 2>&1 &&
+  ok "add signing-ca --purpose spiffe" || bad "add svid CA"
+openssl x509 -in "$MPKI/ca/svid-e1.pem" -noout -ext nameConstraints 2>/dev/null |
+  grep -q "URI:multi.ca" &&
+  ok "the svid CA certificate names its trust domain" || bad "svid CA nameConstraints"
+
+m create svid --cn web --san=uri:spiffe://multi.ca/ns/prod/sa/web >/dev/null 2>&1 &&
+  ok "create svid" || bad "create svid"
+SVID="$MPKI/ee/web.crt"
+openssl x509 -in "$SVID" -noout -ext extendedKeyUsage 2>/dev/null |
+  grep "Web Server" | grep -q "Web Client" &&
+  ok "svid EKU is serverAuth and clientAuth (X509-SVID 4.4)" || bad "svid EKU"
+KU="$(openssl x509 -in "$SVID" -noout -ext keyUsage 2>/dev/null)"
+printf '%s' "$KU" | grep -q "critical" &&
+  [ "$(printf '%s' "$KU" | tail -1 | tr -d ' ')" = "DigitalSignature" ] &&
+  ok "svid KU is critical, digitalSignature alone (X509-SVID 4.3)" || bad "svid KU: $KU"
+[ "$(openssl x509 -in "$SVID" -noout -ext subjectAltName 2>/dev/null | tail -1 | tr -d ' ')" = \
+  "URI:spiffe://multi.ca/ns/prod/sa/web" ] &&
+  ok "the SPIFFE ID is the only SAN" || bad "svid SAN"
+openssl x509 -in "$SVID" -noout -ext certificatePolicies 2>/dev/null |
+  grep -q "1.3.6.1.4.1.32473.1.4" && ok "svid policy OID .1.4" || bad "svid policy OID"
+for p in sslserver sslclient; do
+  openssl verify -purpose "$p" -CAfile "$MPKI/ca/ets-root-e1.pem" \
+    -untrusted "$MPKI/ca/svid-e1.pem" "$SVID" >/dev/null 2>&1 &&
+    ok "svid leaf verifies for $p" || bad "svid $p verify"
+done
+
+m create svid --cn far --san=uri:spiffe://other.ca/wl >/dev/null 2>&1
+[ $? -eq 4 ] && ok "an SVID for a foreign trust domain is refused (exit 4)" ||
+  bad "foreign trust domain: wrong exit status"
+m create svid --cn td --san=uri:spiffe://multi.ca >/dev/null 2>&1 &&
+  bad "leaf SVID without a path issued" ||
+  ok "a leaf SVID needs a path (X509-SVID 3.1)"
+m create svid --cn plain --san=dns:a.multi.ca >/dev/null 2>&1 &&
+  bad "svid issued without a SPIFFE ID" || ok "svid requires a SPIFFE ID"
+m create svid --cn web2 --san=uri:https://multi.ca/app >/dev/null 2>&1 &&
+  bad "svid issued for an https URI" || ok "svid refuses another scheme"
+UERR="$(m create svid --cn us --san=uri:spiffe://mul_ti.ca/wl 2>&1 >/dev/null)"
+printf '%s' "$UERR" | grep -q "DNS host name" &&
+  ok "a trust domain that is not a DNS name is refused with its reason" ||
+  bad "underscore trust domain: $UERR"
+
+# The CSR path: same rules, and the subject CN is the handle.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout "$WORK/job.key" -out "$WORK/job.csr" -subj "/CN=job" \
+  -addext "subjectAltName=URI:spiffe://multi.ca/job" >/dev/null 2>&1
+JN="$(m get nonce --id p@multi.ca 2>/dev/null)"
+m sign svid --id p@multi.ca --nonce "$JN" --csr "$WORK/job.csr" >/dev/null 2>&1 &&
+  ok "sign svid from a CSR" || bad "sign svid"
+m get svid --cn job 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null |
+  grep -q "URI:spiffe://multi.ca/job" && ok "get svid" || bad "get svid"
+openssl req -new -key "$WORK/job.key" -out "$WORK/nouri.csr" -subj "/CN=nouri" \
+  >/dev/null 2>&1
+JN2="$(m get nonce --id p@multi.ca 2>/dev/null)"
+m sign svid --id p@multi.ca --nonce "$JN2" --csr "$WORK/nouri.csr" >/dev/null 2>&1 &&
+  bad "svid CSR without a SPIFFE ID signed" ||
+  ok "an svid CSR needs a SPIFFE ID"
+m list --last --tsv 2>/dev/null | grep "^web" | grep -q "svid" &&
+  ok "list shows the svid kind" || bad "list svid"
+m revoke svid --cn web --reason superseded >/dev/null 2>&1 &&
+  ok "revoke svid" || bad "revoke svid"
+
 echo
 echo "e2e: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

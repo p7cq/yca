@@ -327,20 +327,36 @@ namespace {
 // A uri SAN must be an absolute, IA5-safe URI; when it uses the spiffe
 // scheme the SPIFFE-ID rules apply on top (they are strictly narrower,
 // and a malformed SPIFFE ID is a silent authorization failure in a mesh
-// rather than a visible error). Says why on the error channel.
-bool valid_uri_san(const std::string &v) {
+// rather than a visible error). Under a SpiffeId profile it has to be the
+// SPIFFE ID of a workload. Says why on the error channel.
+bool valid_uri_san(const std::string &v, const profile::Def &prof) {
   if (!uri_safe(v)) {
     log::error("uri SAN must be an absolute, printable-ASCII URI "
                "(scheme:value, percent-encode the rest): {}",
                v);
     return false;
   }
-  if (v.starts_with("spiffe:") && !spiffe_id_safe(v)) {
+  const bool svid = prof.subject == profile::Subject::SpiffeId;
+  if ((svid || v.starts_with("spiffe:")) && !spiffe_id_safe(v)) {
     log::error("invalid SPIFFE ID: {} (spiffe://<trust-domain>[/<path>], "
                "lowercase trust domain of [a-z0-9.-_] with no port, path "
                "segments of [a-zA-Z0-9.-_], no trailing slash, no query or "
                "fragment)",
                v);
+    return false;
+  }
+  if (!svid)
+    return true;
+  // X509-SVID 3.1: a leaf names a workload, a bare trust domain does not.
+  if (v.find('/', std::string_view("spiffe://").size()) == std::string::npos) {
+    log::error("the '{}' profile requires a SPIFFE ID with a path: {}",
+               prof.name, v);
+    return false;
+  }
+  // The trust domain is encoded, and constrained, as the host of a URI:
+  // '_' is valid in SPIFFE but not in a DNS name.
+  if (!Botan::URI::from_string(v)) {
+    log::error("the SPIFFE trust domain must be a DNS host name: {}", v);
     return false;
   }
   return true;
@@ -563,6 +579,17 @@ std::vector<std::string> not_covered(const Botan::X509_Certificate &sign_cert,
                                 "profile ({})",
                                 prof.name, missing));
   }
+  // An SVID CA is bound to its trust domains: with no URI subtree the
+  // certificate would back a SPIFFE ID in any of them.
+  if (prof.subject == profile::Subject::SpiffeId &&
+      std::ranges::none_of(sign_cert.name_constraints().permitted(),
+                           [](const Botan::GeneralSubtree &s) {
+                             return s.base().type_code() ==
+                                    Botan::GeneralName::NameType::URI;
+                           }))
+    out.push_back(std::format("carries no URI name constraint for the {} "
+                              "profile",
+                              prof.name));
   return out;
 }
 
@@ -1943,6 +1970,15 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
       return false;
     }
     break;
+  case profile::Subject::SpiffeId:
+    // The SPIFFE ID is the identity: valid_uri_san holds it to the profile,
+    // and the one-URI rule below makes it the only one.
+    if (std::none_of(extra_sans.begin(), extra_sans.end(),
+                     [](const San &s) { return s.type == San::Type::Uri; })) {
+      log::error("the '{}' profile requires --san uri:<SPIFFE ID>", profile);
+      return false;
+    }
+    break;
   }
   sans.insert(sans.end(), extra_sans.begin(), extra_sans.end());
 
@@ -1957,7 +1993,7 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
                  s.value);
       return false;
     }
-    if (s.type == San::Type::Uri && !valid_uri_san(s.value))
+    if (s.type == San::Type::Uri && !valid_uri_san(s.value, *prof))
       return false;
   }
   // At most one URI SAN: an X509-SVID "MUST contain exactly one URI SAN,
@@ -2306,7 +2342,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     return false;
   }
   for (const auto &u : csr_san.uri_names())
-    if (!valid_uri_san(u.original_input()))
+    if (!valid_uri_san(u.original_input(), *prof))
       return false;
 
   Botan::AlternativeName an;
@@ -2340,6 +2376,14 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     }
     break;
   }
+  case profile::Subject::SpiffeId:
+    if (csr_san.uri_names().empty()) {
+      log::error("the '{}' profile requires the CSR to carry the SPIFFE ID "
+                 "as a URI SAN",
+                 profile);
+      return false;
+    }
+    break;
   }
   for (const auto &d : csr_san.dns_names())
     an.add_dns(d);

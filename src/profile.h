@@ -19,6 +19,9 @@ enum class Subject {
   RequireSan,
   // At least one rfc822Name, one of which must equal the CN.
   EmailMatchingCn,
+  // Exactly one URI SAN, a SPIFFE ID with a path; the CN stays free-form.
+  // The issuing CA certificate must carry a URI name constraint.
+  SpiffeId,
 };
 
 // One end-entity certificate shape. This table is the only place that says
@@ -73,6 +76,8 @@ struct Def {
 inline constexpr std::string_view kServerAuth[] = {"1.3.6.1.5.5.7.3.1"};
 inline constexpr std::string_view kClientAuth[] = {"1.3.6.1.5.5.7.3.2"};
 inline constexpr std::string_view kEmailProtection[] = {"1.3.6.1.5.5.7.3.4"};
+inline constexpr std::string_view kServerAndClientAuth[] = {
+    "1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"};
 
 inline constexpr Def kDefs[] = {
     // The TLS profiles are the only ones with no use for an organizational
@@ -88,6 +93,11 @@ inline constexpr Def kDefs[] = {
     // 7.1.5), and a bare CN cannot sit inside any non-empty such subtree.
     {"email", kEmailProtection, true, Subject::EmailMatchingCn, true, 825, true,
      "1.3.6.1.5.5.7.3.2"}, // + clientAuth on the CA, see ca_companion_eku
+    // X509-SVID: a workload is both ends of a connection, so the leaf
+    // carries both purposes (4.4). 30 days is a ceiling for rotation by
+    // automation, not a recommended lifetime.
+    {"svid", kServerAndClientAuth, false, Subject::SpiffeId, false, 30, false,
+     ""},
 };
 
 inline std::span<const Def> all() { return kDefs; }

@@ -25,10 +25,10 @@ flowchart LR
   that order (from `country_code`, `org_name` and the certificate's own
   common name); no other attributes (OU, L, ST, serialNumber) can be
   added.
-- **TLS and S/MIME profiles.** `server`, `client` and `email`, which is
-  what fits within Botan offer: the Code Signing BR leave no extendedKeyUsage
-  that a code signing CA can carry and Botan will still sign with, so
-  code signing and document signing are not issued.
+- **TLS, S/MIME and X509-SVID profiles.** `server`, `client`, `email` and
+  `svid`, which is what fits within Botan offer: the Code Signing BR leave
+  no extendedKeyUsage that a code signing CA can carry and Botan will still
+  sign with, so code signing and document signing are not issued.
 - **Name constraints are `dNSName`, `rfc822Name` and URI only.** An
   issuing CA can be bounded by `permitted_dns`, `permitted_email` and
   `permitted_uri`, but not by `directoryName`, which the S/MIME BR also
@@ -77,7 +77,7 @@ Shared by `[root]` and `[ca.<purpose>]`
 
 | Key               | Description                                                                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `profiles`        | the EE profiles this CA issues, from `server`, `client`, `email`                                                                                         |
+| `profiles`        | the EE profiles this CA issues, from `server`, `client`, `email`, `svid`                                                                                 |
 | `permitted_dns`   | optional `nameConstraints` permitted subtrees, as bare FQDNs; `example.ca` also covers `www.example.ca`; a name outside them is refused at issuance |
 | `permitted_email` | optional `nameConstraints` permitted subtrees, as FQDNs; `example.ca` means every mailbox at that host, `.example.ca` every mailbox in a subdomain of it |
 | `permitted_uri`   | optional `nameConstraints` permitted subtrees, as FQDNs matched on the host of a URI SAN; `example.ca` is that host, `.example.ca` every host below it   |
@@ -89,7 +89,7 @@ Shared by `[root]` and `[ca.<purpose>]`
 | -------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `key_algorithm`      | algorithm of the keys `create` generates                                                                       |
 | `csr_key_algorithms` | optional list of the key algorithms accepted in a CSR (`sign`, ACME); default: `key_algorithm` alone           |
-| `valid_days`         | default and ceiling for EE validity under this CA; capped to 398 for `server`/`client`, and to 825 for `email` |
+| `valid_days`         | default and ceiling for EE validity under this CA; at most 398 (`server`/`client`), 825 (`email`), 30 (`svid`) |
 | `simple_dn`          | optional, default `false`; `true` reduces the subject DN to the bare `CN`.                                     |
 
 Constraints:
@@ -112,7 +112,8 @@ Constraints:
 - `permitted_dns` / `permitted_email`, when present, list at least one DNS
   host name; a `permitted_email` entry is a domain, never a mailbox.
 - `permitted_uri`, when present, lists at least one lowercase DNS host
-  name of two labels or more, optionally preceded by a full stop.
+  name of two labels or more, optionally preceded by a full stop. A CA
+  listing `svid` must declare it.
 - `policies` keys are profiles the CA lists; each OID is valid, not
   `anyPolicy`, and not repeated.
 - `simple_dn = true` is refused on a CA listing `email`.
@@ -122,6 +123,8 @@ Constraints:
 Issuance picks the issuer by profile: `create server` routes to whichever
 CA lists `server`. `email` is CSR-only, see
 [S/MIME certificates](docs/operation.md#smime-certificates-the-email-profile).
+`svid` issues X509-SVIDs, see
+[Workload identity](docs/operation.md#workload-identity-the-svid-profile).
 
 A CA carries the EKUs of the profiles it lists. A CA listing `email` also
 carries `clientAuth`, which the S/MIME Baseline Requirements permit on a
@@ -281,14 +284,14 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 |---------|---------|
 | `init` | initialize the PKI: the root plus every declared `[ca.<purpose>]`. A passphrase is generated and shown once if `CA_STORE_PASSPHRASE` is unset. Fails if already initialized. |
 | `add signing-ca --purpose <p>` | create an issuing CA the config declares but the store does not hold. |
-| `create <server\|client> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`. |
+| `create <server\|client\|svid> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`; `svid` requires `--san uri:<SPIFFE ID>`. |
 | `enroll --id <id>` | enroll an identity (e.g. an email) for CSR signing |
 | `get nonce --id <id>` | issue/return the identity's single-use nonce (5 minutes, idempotent while fresh) |
-| `sign <server\|client\|email> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of one of the CA's `csr_key_algorithms`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
-| `revoke <server\|client\|email\|ca> [--cn <cn> \| --serial <hex>] [--reason <CRLReason>]` | revoke the newest active cert by CN, or the exact one by serial; the entry goes on the CRL of the issuing generation. `revoke ca` revokes a signing CA generation by `--cn` onto the root CRL (refused for the active issuer; `renew signing-ca` first). |
+| `sign <server\|client\|email\|svid> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of one of the CA's `csr_key_algorithms`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |
+| `revoke <server\|client\|email\|svid\|ca> [--cn <cn> \| --serial <hex>] [--reason <CRLReason>]` | revoke the newest active cert by CN, or the exact one by serial; the entry goes on the CRL of the issuing generation. `revoke ca` revokes a signing CA generation by `--cn` onto the root CRL (refused for the active issuer; `renew signing-ca` first). |
 | `renew signing-ca [--purpose <p>] --new-cn <cn>` | rotate one issuing CA: the successor generation issues from then on, the predecessor keeps publishing its CRL. Other purposes are untouched. `--purpose` is required once several issuing CAs exist. |
 | `refresh crl [root\|signing\|all]` | re-sign the published CRLs: same unexpired entries, a higher crlNumber, fresh dates; expired entries are pruned per RFC 5280 3.3. Covers every live generation of the scope. |
-| `get <server\|client\|email\|ca\|crl\|nonce> [--cn <cn>] [--id <id>] [--encoding pem\|der] [--chain]` | export to stdout. `ca`/`crl` take `--cn root-ca\|<purpose>-ca` (or a generation CN); `signing-ca` works while exactly one issuing CA exists; `--cn -` reads the CN from stdin. `--chain` appends the issuers, nearest first, stopping below the self-signed root that relying parties already hold; any EE profile or `ca`, and PEM only. |
+| `get <server\|client\|email\|svid\|ca\|crl\|nonce> [--cn <cn>] [--id <id>] [--encoding pem\|der] [--chain]` | export to stdout. `ca`/`crl` take `--cn root-ca\|<purpose>-ca` (or a generation CN); `signing-ca` works while exactly one issuing CA exists; `--cn -` reads the CN from stdin. `--chain` appends the issuers, nearest first, stopping below the self-signed root that relying parties already hold; any EE profile or `ca`, and PEM only. |
 | `list <filter> [--tsv] [--limit N]` | one filter of `--expiring [N]`, `--expired [N]`, `--revoked [N]`, `--last [N]` (window in days) or `--cn <cn>`. |
 | `config diff` | list differences between `yca.toml` and the store; exit status 5 when a setting is pending or contradicts the store. |
 | `config apply` | make the pending issuance policy of `yca.toml` the applied one, all or nothing; each change is printed and recorded in the store. |

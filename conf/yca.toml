@@ -57,6 +57,25 @@ simple_dn = true
 # # The email profile requires C and O.
 # # simple_dn = false
 
+# [ca.spiffe]
+# profiles = ["svid"]
+# cn = "SVID CA E1"
+# key_algorithm = "ecdsa-p384"
+# valid_days = 1194
+# slug_prefix = "ca-svid-e"
+# # key_backend = "internal"
+# # Optional: for split token layout.
+# # token_label = "ets-ca"
+# # Required by svid: the SPIFFE trust domains this CA issues for.
+# permitted_uri = ["example.ca"]
+# # Optional: CertificatePolicies OIDs per profile, verbatim.
+# # policies = { svid = ["1.3.6.1.4.1.32473.1.4"] }
+#
+# [ca.spiffe.ee]
+# key_algorithm = "ecdsa-p384"
+# # At most 30 for svid.
+# valid_days = 7
+
 # Optional: HSM-held keys.
 # [pkcs11]
 # module = "/usr/lib/opensc-pkcs11.so"

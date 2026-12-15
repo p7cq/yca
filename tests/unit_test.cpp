@@ -624,6 +624,19 @@ valid_days = 397
   CHECK_FALSE(split->ca_for_profile("email"));
 }
 
+TEST_CASE("cfg::load: a CA listing svid declares its trust domains") {
+  const std::string svid = with(
+      "valid_days = 397", "valid_days = 30",
+      with("profiles = [\"server\", \"client\"]", "profiles = [\"svid\"]"));
+  const std::string bound = in_ca("permitted_uri = [\"example.ca\"]", svid);
+  CHECK(loads(bound));
+  CHECK(rejected_for(svid,
+                     "[ca.tls] permitted_uri: required by the 'svid' profile"));
+  // An SVID is short-lived: the profile's ceiling binds the EE valid_days.
+  CHECK(rejected_for(with("valid_days = 30", "valid_days = 31", bound),
+                     "cannot exceed 30, the ceiling of the 'svid' profile"));
+}
+
 TEST_CASE("cfg::load: names are free-form UTF-8, slugs are strict ASCII") {
   // cn fields are DN-only (UTF8String): any script is legal.
   CHECK(loads(with("org_name = \"Example\"", "org_name = \"Компания 株\"")));
@@ -1451,6 +1464,99 @@ TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {
     CHECK(issue("client", "out", {T::Uri, "spiffe://unit.ca/wl"}).refusal ==
           ca::Refusal::Constraints);
   }
+}
+
+TEST_CASE("ca: the svid profile issues X509-SVIDs for the CA's trust domain") {
+  TempPki t;
+  cfg::SigningCa spiffe = t.config.cas.at("tls");
+  spiffe.purpose = "spiffe";
+  spiffe.profiles = {"svid"};
+  spiffe.cn = "UT SVID E1";
+  spiffe.slug_prefix = "ut-svid-e";
+  spiffe.slug = "ut-svid-e1";
+  spiffe.policies.clear();
+  spiffe.permitted_uri = {"unit.ca"};
+  spiffe.ee.valid_days = 30;
+  t.config.cas.emplace(spiffe.purpose, std::move(spiffe));
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  using T = ca::San::Type;
+  auto svid = [&](const std::string &cn, const std::vector<ca::San> &sans) {
+    return ca::issue_ee(*eff, t.dir, kPass, "svid", cn, sans);
+  };
+
+  REQUIRE(svid("web", {{T::Uri, "spiffe://unit.ca/ns/prod/sa/web"}}));
+  const Botan::X509_Certificate leaf((t.dir / "ee" / "web.crt").string());
+  // X509-SVID 4.4: both purposes when the extension is present.
+  CHECK(leaf.extended_key_usage() ==
+        std::vector<Botan::OID>{Botan::OID("1.3.6.1.5.5.7.3.1"),
+                                Botan::OID("1.3.6.1.5.5.7.3.2")});
+  // 4.3: keyUsage critical, digitalSignature and nothing a CA would hold.
+  CHECK(leaf.constraints() ==
+        Botan::Key_Constraints(Botan::Key_Constraints::DigitalSignature));
+  CHECK(leaf.is_critical("X509v3.KeyUsage"));
+  CHECK_FALSE(leaf.is_CA_cert());
+  // 2: the SPIFFE ID is the only name.
+  const auto &san = leaf.subject_alt_name();
+  CHECK(san.count() == 1);
+  REQUIRE(san.uri_names().size() == 1);
+  CHECK(san.uri_names().begin()->original_input() ==
+        "spiffe://unit.ca/ns/prod/sa/web");
+
+  // Not an SVID: no SPIFFE ID, two of them, another scheme, a trust domain
+  // ID (X509-SVID 3.1), a trust domain that is not a DNS name.
+  CHECK_FALSE(svid("none", {}));
+  CHECK_FALSE(svid("dns", {{T::Dns, "a.unit.ca"}}));
+  CHECK_FALSE(svid(
+      "two", {{T::Uri, "spiffe://unit.ca/a"}, {T::Uri, "spiffe://unit.ca/b"}}));
+  CHECK_FALSE(svid("https", {{T::Uri, "https://unit.ca/x"}}));
+  CHECK_FALSE(svid("td", {{T::Uri, "spiffe://unit.ca"}}));
+  CHECK_FALSE(svid("us", {{T::Uri, "spiffe://un_it.ca/wl"}}));
+  CHECK(svid("td", {{T::Uri, "spiffe://unit.ca"}}).refusal ==
+        ca::Refusal::None);
+
+  // Outside what the CA certificate allows.
+  CHECK(svid("far", {{T::Uri, "spiffe://other.ca/wl"}}).refusal ==
+        ca::Refusal::Constraints);
+  CHECK(svid("mix", {{T::Uri, "spiffe://unit.ca/mix"}, {T::Dns, "m.unit.ca"}})
+            .refusal == ca::Refusal::Constraints);
+}
+
+TEST_CASE("svid needs a URI subtree in the CA certificate") {
+  TempPki t; // tls issues server and client: its certificate has both EKUs
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  const Botan::X509_Certificate tls_cert(
+      (t.dir / "ca" / "ut-ca-e1.pem").string());
+  cfg::Config file = t.config;
+  auto &tls = file.cas.at("tls");
+  tls.profiles.push_back("svid");
+  tls.permitted_uri = {"unit.ca"};
+  using V = std::vector<std::string>;
+
+  // All that stands between this CA and SVIDs for any trust domain.
+  CHECK(ca::detail::not_covered(tls_cert, tls, *profile::find("svid")) ==
+        V{"carries no URI name constraint for the svid profile"});
+  ca::ConfigDiff d;
+  CHECK_FALSE(ca::config_apply(file, t.dir, d));
+  CHECK(d.blocked == V{"[ca.tls] the active CA certificate carries no URI "
+                       "name constraint for the svid profile"});
+
+  // Issuance reads the certificate, whatever the applied policy says.
+  store::Database((t.dir / "ca-store.db").string())
+      .stmt("UPDATE ca_purpose SET profiles='server,client,svid' "
+            "WHERE purpose='tls'")
+      ->spin();
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  const std::vector<ca::San> id{{ca::San::Type::Uri, "spiffe://unit.ca/wl"}};
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "svid", "wl", id).refusal ==
+        ca::Refusal::Constraints);
+
+  // The next generation carries the subtree.
+  REQUIRE(ca::renew_signing_ca(file, t.dir, kPass, "tls", "UT CA E2"));
+  CHECK(ca::config_diff(file, *eff, t.dir).blocked.empty());
+  CHECK(ca::issue_ee(*eff, t.dir, kPass, "svid", "wl", id));
 }
 
 TEST_CASE("ca::detail::release_ee refuses what its chain does not validate") {

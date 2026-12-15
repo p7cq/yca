@@ -11,9 +11,9 @@ _yca() {
 
   local -a commands=(
     'init:initialize the PKI (root + every declared issuing CA)'
-    'create:issue a certificate (server|client)'
+    'create:issue a certificate (server|client|svid)'
     'enroll:enroll an identity for CSR signing'
-    'sign:issue a certificate from a PKCS#10 CSR (server|client|email)'
+    'sign:issue a certificate from a PKCS#10 CSR (server|client|email|svid)'
     'revoke:revoke a certificate'
     'add:create a declared but not yet existing CA (root key ceremony)'
     'renew:create the next generation of a CA (root key ceremony)'
@@ -45,7 +45,7 @@ _yca() {
     case $words[1] in
     create)
       _arguments \
-        '1:target:(server client)' \
+        '1:target:(server client svid)' \
         '--cn[common name]:common name:' \
         '*--san[SAN as type\:name (dns|email|ip|uri), repeatable]:san:' \
         '--valid[validity override, 5m..ee_valid_days]:duration (e.g. 1h, 30d):'
@@ -56,7 +56,7 @@ _yca() {
       ;;
     sign)
       _arguments \
-        '1:target:(server client email)' \
+        '1:target:(server client email svid)' \
         '--id[enrolled identity]:id:' \
         '--nonce[nonce from get nonce --id]:nonce:' \
         '--csr[CSR\: inline PEM, - for stdin, or a file (PEM/DER)]:csr:_files' \
@@ -64,7 +64,7 @@ _yca() {
       ;;
     revoke)
       _arguments \
-        '1:target:(server client email ca)' \
+        '1:target:(server client email svid ca)' \
         '(--serial)--cn[common name; for ca a generation CN or <purpose>-ca]:common name:' \
         '(--cn)--serial[serial (hex) - selects the exact certificate]:serial:' \
         "--reason[CRLReason name (default unspecified)]:reason:(${reasons[*]})"
@@ -91,7 +91,7 @@ _yca() {
       ;;
     get)
       _arguments \
-        '1:target:(server client email ca crl nonce)' \
+        '1:target:(server client email svid ca crl nonce)' \
         '--cn[CN (- reads stdin), or CA alias for ca/crl]:cn:(root-ca signing-ca -)' \
         '--id[enrolled identity (nonce only)]:id:' \
         '--encoding[output encoding (default pem)]:encoding:(pem der)' \

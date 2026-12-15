@@ -31,8 +31,8 @@ sudo ls /var/lib/yca/store/ee/
 
 yca create client --cn "Client Name" --san email:client@example.ca
 
-# workload identity (SPIFFE): the uri SAN carries the SPIFFE ID
-yca create client --cn web --san uri:spiffe://example.ca/ns/prod/sa/web
+# workload identity: an X509-SVID, the uri SAN is the SPIFFE ID
+yca create svid --cn web --san uri:spiffe://example.ca/ns/prod/sa/web
 ```
 
 A `dns` SAN, and the CN of a server certificate, must be a DNS host name,
@@ -337,6 +337,50 @@ Note that revoking an S/MIME certificate stops future signature
 verification, but does nothing about messages already encrypted to that
 key.
 
+## Workload identity (the `svid` profile)
+
+An `svid` certificate is an X509-SVID: its one URI SAN is the SPIFFE ID of
+a workload. What follows assumes a `[ca.spiffe]` issuing CA exists - see
+[Add an issuing CA](#add-an-issuing-ca) if it does not.
+
+```mermaid
+flowchart LR
+  R[root] --> C["SVID CA<br>nameConstraints URI:example.ca"]
+  C --> L["X509-SVID<br>URI:spiffe://example.ca/ns/prod/sa/web"]
+```
+
+**The CA is bound to its trust domains.** A CA listing `svid` must declare
+`permitted_uri`, and issues SVIDs only while its own certificate carries
+it: the trust domain of every SPIFFE ID has to be inside (see
+[Issuance under a constrained CA](#issuance-under-a-constrained-ca)).
+
+**The SPIFFE ID is the identity.** Exactly one `uri` SAN, of the form
+`spiffe://<trust-domain>/<path>`: a leaf needs the path, and the trust
+domain is a lowercase DNS name, so no `_`. The CN is a free-form handle
+for `get`, `revoke` and the one-active-certificate rule, and a CSR must
+carry one. Any other SAN is issued only if the CA constrains its type too
+(`permitted_dns` for DNS names).
+
+```bash
+yca create svid --cn web --san uri:spiffe://example.ca/ns/prod/sa/web
+
+yca get svid --cn web | openssl x509 -noout \
+    -ext keyUsage,extendedKeyUsage,subjectAltName
+# critical: Digital Signature
+# TLS Web Server Authentication, TLS Web Client Authentication
+# URI:spiffe://example.ca/ns/prod/sa/web
+
+yca create svid --cn far --san uri:spiffe://example.com/wl
+# refused by the name constraints of the signing CA:
+# uri:spiffe://example.com/wl (permitted: uri:example.ca; excluded:
+# ip:0.0.0.0/0, ip:::/0)
+```
+
+The lifetime is at most 30 days; set a shorter `valid_days` in
+`[ca.spiffe.ee]`, or `--valid` per request. yca signs the certificate and
+nothing more: it does not attest workloads, so who gets which SPIFFE ID
+is decided by whoever runs `create` and `sign`.
+
 ## Retrieve artifacts
 
 ```bash
@@ -546,10 +590,11 @@ sudo chown root:yca /etc/yca/yca.toml && sudo chmod 0640 /etc/yca/yca.toml
 
 ## Add an issuing CA
 
-An issuing CA exists per purpose - `[ca.tls]`, `[ca.email]` - and each
-carries the EE profiles it is allowed to issue. `init` creates every
-purpose the config declares at that moment; one declared later is created
-with its own ceremony, without re-initializing the store.
+An issuing CA exists per purpose - `[ca.tls]`, `[ca.email]`,
+`[ca.spiffe]` - and each carries the EE profiles it is allowed to issue.
+`init` creates every purpose the config declares at that moment; one
+declared later is created with its own ceremony, without re-initializing
+the store.
 
 This is a **root key ceremony**, exactly as for a rotation.
 
@@ -583,6 +628,10 @@ The CA's issuance policy enters the store as it is created (see
 [Configuration](../README.md#configuration)). Until step 2 runs, the
 purpose is declared but does not exist, and issuance for its profiles is
 refused rather than silently routed somewhere else.
+
+A CA listing `svid` is declared the same way, with the trust domains it
+issues for in `permitted_uri`; the ceremony refuses the section without
+it.
 
 Which CA signs a certificate follows from the profile (see
 [Configuration](../README.md#configuration)).

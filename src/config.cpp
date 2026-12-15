@@ -412,6 +412,14 @@ load(const std::filesystem::path &path) {
       read_subtrees("permitted_dns", Subtree::Dns, ca.permitted_dns);
       read_subtrees("permitted_email", Subtree::Email, ca.permitted_email);
       read_subtrees("permitted_uri", Subtree::Uri, ca.permitted_uri);
+      // An SVID CA is bound to its trust domains in its own certificate
+      // (see ca::detail::not_covered).
+      if (!t->contains("permitted_uri"))
+        for (const auto &name : ca.profiles)
+          if (const profile::Def *d = profile::find(name);
+              d && d->subject == profile::Subject::SpiffeId)
+            errs.push_back(std::format(
+                "[{}] permitted_uri: required by the '{}' profile", sec, name));
 
       // policies = { <profile> = [...] }: complete OIDs per profile, taken
       // verbatim, with no structure imposed on them.

@@ -91,16 +91,16 @@ _yca() {
     init) ;;
     create)
         opts="--cn --san --valid"
-        pos1="server client"
+        pos1="server client svid"
         ;;
     enroll) opts="--id" ;;
     sign)
         opts="--id --nonce --csr --valid"
-        pos1="server client email"
+        pos1="server client email svid"
         ;;
     revoke)
         opts="--cn --serial --reason"
-        pos1="server client email ca"
+        pos1="server client email svid ca"
         ;;
     add)
         opts="--purpose"
@@ -116,7 +116,7 @@ _yca() {
         ;;
     get)
         opts="--cn --id --encoding --chain"
-        pos1="server client email ca crl nonce"
+        pos1="server client email svid ca crl nonce"
         ;;
     list) opts="--expiring --expired --revoked --last --cn --tsv --limit" ;;
     config) pos1="diff apply" ;;

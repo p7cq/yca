@@ -54,8 +54,9 @@ extension, together with excluded subtrees covering every IP address. Such
 a CA issues a name only when a permitted subtree of the same type covers
 it; IP SANs are always refused under it. A \fBpermitted_uri\fR entry is
 matched against the host of a URI SAN: \fBexample.ca\fR is that host
-alone, \fB.example.ca\fR every host below it. The check reads the active
-CA certificate, not the file, and every issued certificate is validated
+alone, \fB.example.ca\fR every host below it. A CA listing the \fBsvid\fR
+profile must declare \fBpermitted_uri\fR. The check reads the active CA
+certificate, not the file, and every issued certificate is validated
 against its own chain before it is stored.
 .SH OPTIONS
 .TP
@@ -87,7 +88,7 @@ adopted (curve-checked); a missing one is generated on that key's token
 under exactly that label. Init needs every configured token present.
 Fails if the store is already initialized.
 .TP
-\fBcreate\fR \fIserver\fR|\fIclient\fR \fB\-\-cn\fR \fIcn\fR [\fB\-\-san\fR \fItype:name\fR ...] [\fB\-\-valid\fR \fIN\fR{s|m|h|d}]
+\fBcreate\fR \fIserver\fR|\fIclient\fR|\fIsvid\fR \fB\-\-cn\fR \fIcn\fR [\fB\-\-san\fR \fItype:name\fR ...] [\fB\-\-valid\fR \fIN\fR{s|m|h|d}]
 Issue an end-entity certificate. \fB\-\-san\fR is repeatable with
 \fItype\fR one of \fBdns\fR, \fBemail\fR, \fBip\fR, \fBuri\fR; servers
 always get DNS:\fIcn\fR added, clients require at least one SAN. A
@@ -97,7 +98,10 @@ optionally under one leading \fB*.\fR, IDN as punycode, and not an IPv4
 address (use \fBip\fR). A
 \fBuri\fR SAN must be an absolute, printable-ASCII URI, and one using
 the \fBspiffe\fR scheme must be a valid SPIFFE ID; at most one
-\fBuri\fR per certificate (an X509\-SVID carries exactly one).
+\fBuri\fR per certificate (an X509\-SVID carries exactly one). An
+\fIsvid\fR is an X509\-SVID: it requires that one \fBuri\fR SAN to be a
+SPIFFE ID with a path, whose trust domain is a DNS name inside the
+\fBpermitted_uri\fR of its CA; its validity is at most 30 days.
 \fB\-\-valid\fR
 requests a shorter validity for this one issuance, range [5m, the CA's EE
 \fBvalid_days\fR]: the applied policy is both the default and the
@@ -115,7 +119,7 @@ unencrypted under \fBee/\fR.
 Enroll an identity (e.g. an email address) so it can request nonces and CSR
 signatures. Fails if already enrolled.
 .TP
-\fBsign\fR \fIserver\fR|\fIclient\fR|\fIemail\fR \fB\-\-id\fR \fIid\fR \fB\-\-nonce\fR \fInonce\fR \fB\-\-csr\fR \fIcsr\fR [\fB\-\-valid\fR \fIN\fR{s|m|h|d}]
+\fBsign\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIsvid\fR \fB\-\-id\fR \fIid\fR \fB\-\-nonce\fR \fInonce\fR \fB\-\-csr\fR \fIcsr\fR [\fB\-\-valid\fR \fIN\fR{s|m|h|d}]
 Issue an end-entity certificate from an external PKCS#10 CSR, gated by a
 valid (\fIid\fR, \fInonce\fR) pair from \fBget nonce\fR; the nonce is
 consumed on success (single use). \fIcsr\fR is inline PEM, \fB\-\fR for
@@ -131,7 +135,7 @@ one URI SAN is refused.
 standard output for piping into \fBget\fR \fB\-\-cn \-\fR; writes nothing
 under \fBee/\fR (the private key stays with the requester).
 .TP
-\fBrevoke\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIca\fR [\fB\-\-cn\fR \fIcn\fR | \fB\-\-serial\fR \fIhex\fR] [\fB\-\-reason\fR \fIname\fR]
+\fBrevoke\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIsvid\fR|\fIca\fR [\fB\-\-cn\fR \fIcn\fR | \fB\-\-serial\fR \fIhex\fR] [\fB\-\-reason\fR \fIname\fR]
 Revoke a certificate and rewrite the signed CRL. For a leaf profile the
 entry goes on the CRL of the generation that issued the certificate, not
 of whichever signs today. \fIca\fR revokes a signing CA
@@ -199,7 +203,7 @@ horizon: a relying party may keep serving a cached root CRL until its
 nextUpdate, so after \fBrevoke\fR \fIca\fR publish the fresh one at once
 instead of waiting for the quarterly timer.
 .TP
-\fBget\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIca\fR|\fIcrl\fR|\fInonce\fR [\fB\-\-cn\fR \fIcn\fR] [\fB\-\-id\fR \fIid\fR] [\fB\-\-encoding\fR \fBpem\fR|\fBder\fR] [\fB\-\-chain\fR]
+\fBget\fR \fIserver\fR|\fIclient\fR|\fIemail\fR|\fIsvid\fR|\fIca\fR|\fIcrl\fR|\fInonce\fR [\fB\-\-cn\fR \fIcn\fR] [\fB\-\-id\fR \fIid\fR] [\fB\-\-encoding\fR \fBpem\fR|\fBder\fR] [\fB\-\-chain\fR]
 Write a certificate, CRL, or an enrollment nonce to standard output
 (default \fBpem\fR). For \fIca\fR/\fIcrl\fR, \fB\-\-cn\fR takes
 \fBroot-ca\fR, \fB<purpose>-ca\fR, or the CA common name;

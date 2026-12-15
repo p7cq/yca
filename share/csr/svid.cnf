@@ -1,0 +1,22 @@
+# openssl req config for a yca svid CSR
+#
+# Only the fields yca honors are requested, anything else in a CSR is ignored
+# - the CA dictates the certificate profile, and rebuilds the subject DN from
+# its own configuration.
+#
+# Usage:
+#   openssl ecparam -genkey -name secp384r1 -noout -out svid.key
+#   openssl req -new -key svid.key -config svid.cnf -out svid.csr
+
+[req]
+prompt             = no
+utf8               = yes   # the CN is a free-form handle, not the identity
+distinguished_name = dn
+req_extensions     = ext
+
+[dn]
+CN = web
+
+[ext]
+# The SPIFFE ID: the only URI, with a path, in a trust domain of the CA.
+subjectAltName = URI:spiffe://example.ca/ns/prod/sa/web
