@@ -110,7 +110,8 @@ Constraints:
 - `profiles` lists at least one known profile, and each profile is
   claimed by exactly one CA.
 - `permitted_dns` / `permitted_email`, when present, list at least one DNS
-  host name; a `permitted_email` entry is a domain, never a mailbox.
+  host name, lowercase and not all digits; a `permitted_email` entry is a
+  domain, never a mailbox.
 - `permitted_uri`, when present, lists at least one lowercase DNS host
   name of two labels or more, optionally preceded by a full stop. A CA
   listing `svid` must declare it.

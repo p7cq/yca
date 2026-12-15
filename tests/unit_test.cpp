@@ -834,6 +834,28 @@ TEST_CASE("cfg::load: permitted_uri entries are URI name constraints") {
                      "must be an array"));
 }
 
+TEST_CASE("cfg::load: a subtree has to decode back as written") {
+  // Botan lowercases what it decodes, so an uppercase entry never matches
+  // the file again in `config diff`; an all-numeric one it does not decode
+  // at all, and the CA certificate carrying it validates nothing.
+  for (const std::string field : {"permitted_dns", "permitted_email"})
+    for (const std::string bad : {"Example.ca", "1.2", "10.81.12.2"}) {
+      CAPTURE(field);
+      CAPTURE(bad);
+      CHECK(rejected_for(in_ca(std::format("{} = [\"{}\"]", field, bad)),
+                         "is not a lowercase DNS host name"));
+    }
+  CHECK(rejected_for(in_ca("permitted_email = [\".Example.ca\"]"),
+                     "is not a lowercase DNS host name"));
+  CHECK(loads(in_ca("permitted_dns = [\"example.ca\"]\n"
+                    "permitted_email = [\"example.ca\", \".example.ca\"]")));
+  // The forms each field takes are unchanged.
+  CHECK(rejected_for(in_ca("permitted_dns = [\".example.ca\"]"),
+                     "is not a lowercase DNS host name"));
+  CHECK(rejected_for(in_ca("permitted_email = [\"user@example.ca\"]"),
+                     "is a mailbox"));
+}
+
 TEST_CASE("cfg::load: unknown keys are collected, not load errors") {
   auto unknown = [](const std::string &toml) {
     const auto c = parse(toml);

@@ -99,13 +99,27 @@ bool digits_apart(const std::string &a, const std::string &b) {
   return true;
 }
 
-// True if Botan decodes `s` back as written: a CA certificate carrying a
-// URI constraint it rejects could not be loaded again.
-bool uri_subtree(const std::string &s) {
+// The nameConstraints forms a [ca.*] section declares.
+enum class Subtree { Dns, Email, Uri };
+
+// True if Botan decodes the subtree `s` back as written. One it rejects
+// leaves a CA certificate that validates nothing; one it rewrites, to
+// lowercase, never matches the file again.
+bool decodes_as_written(Subtree form, const std::string &s) {
   if (std::ranges::any_of(s, [](char c) { return c >= 'A' && c <= 'Z'; }))
     return false;
   try {
-    static_cast<void>(Botan::GeneralName::uri(s));
+    switch (form) {
+    case Subtree::Dns:
+      static_cast<void>(Botan::GeneralName::dns(s));
+      break;
+    case Subtree::Email:
+      static_cast<void>(Botan::GeneralName::email(s));
+      break;
+    case Subtree::Uri:
+      static_cast<void>(Botan::GeneralName::uri(s));
+      break;
+    }
     return true;
   } catch (const std::exception &) {
     return false;
@@ -367,7 +381,6 @@ load(const std::filesystem::path &path) {
       }
       // nameConstraints subtrees; see x509ext::NameConstraints for the
       // matching rules.
-      enum class Subtree { Dns, Email, Uri };
       auto read_subtrees = [&](std::string_view field, Subtree form,
                                std::vector<std::string> &out) {
         const bool email = form == Subtree::Email;
@@ -388,19 +401,21 @@ load(const std::filesystem::path &path) {
           std::string_view host = *name;
           if (email && host.starts_with('.'))
             host.remove_prefix(1);
-          if (form == Subtree::Uri && !uri_subtree(*name))
-            errs.push_back(std::format(
-                "[{}] {}: '{}' is not a lowercase DNS host name of at least "
-                "two labels, optionally preceded by a full stop",
-                sec, field, *name));
-          else if (email && name->find('@') != std::string::npos)
+          if (email && name->find('@') != std::string::npos)
             errs.push_back(std::format(
                 "[{}] {}: '{}' is a mailbox; a constraint is a domain, "
                 "optionally preceded by a full stop",
                 sec, field, *name));
-          else if (form != Subtree::Uri && !util::valid_hostname(host))
-            errs.push_back(std::format("[{}] {}: '{}' is not a DNS host name",
-                                       sec, field, *name));
+          else if (form == Subtree::Uri && !decodes_as_written(form, *name))
+            errs.push_back(std::format(
+                "[{}] {}: '{}' is not a lowercase DNS host name of at least "
+                "two labels, optionally preceded by a full stop",
+                sec, field, *name));
+          else if (form != Subtree::Uri && (!util::valid_hostname(host) ||
+                                            !decodes_as_written(form, *name)))
+            errs.push_back(
+                std::format("[{}] {}: '{}' is not a lowercase DNS host name",
+                            sec, field, *name));
           else
             out.push_back(*name);
         }
