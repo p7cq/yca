@@ -319,7 +319,7 @@ Certificate:
         Issuer: C=CA, O=Example 会社, CN=CA E1
         Validity
             Not Before: Dec 14 14:49:45 2026 GMT
-            Not After : Jan 16 14:49:45 202 GMT
+            Not After : Jan 16 14:49:45 2028 GMT
         Subject: CN=server.example.ca
         Subject Public Key Info:
             Public Key Algorithm: id-ecPublicKey

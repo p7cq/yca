@@ -1,10 +1,11 @@
-# openssl req config for a yca server CSR. Only the fields yca honors are
-# requested: a CN-only subject (an ASCII hostname for the server profile) and
-# supported SANs (dns, email, IP). Anything else in a CSR is ignored - the CA
-# dictates the certificate profile.
+# openssl req config for a yca server CSR
+#
+# Only the fields yca honors are requested, anything else in a CSR is ignored
+# - the CA dictates the certificate profile, and rebuilds the subject DN from
+# its own configuration.
 #
 # Usage:
-#   openssl ecparam -genkey -name prime256v1 -noout -out server.key
+#   openssl ecparam -genkey -name secp384r1 -noout -out server.key
 #   openssl req -new -key server.key -config server.cnf -out server.csr
 
 [req]
