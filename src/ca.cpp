@@ -324,11 +324,10 @@ std::vector<Botan::CRL_Entry> prune_crl_entries(store::Database &db,
 
 namespace {
 
-// A uri SAN must be an absolute, IA5-safe URI; when it uses the spiffe
-// scheme the SPIFFE-ID rules apply on top (they are strictly narrower,
-// and a malformed SPIFFE ID is a silent authorization failure in a mesh
-// rather than a visible error). Under a SpiffeId profile it has to be the
-// SPIFFE ID of a workload. Says why on the error channel.
+// A uri SAN must be an absolute, IA5-safe URI. A SPIFFE ID is one only
+// under a SpiffeId profile, where it has to be that of a workload: a
+// malformed one is a silent authorization failure in a mesh rather than a
+// visible error. Says why on the error channel.
 bool valid_uri_san(const std::string &v, const profile::Def &prof) {
   if (!uri_safe(v)) {
     log::error("uri SAN must be an absolute, printable-ASCII URI "
@@ -336,8 +335,18 @@ bool valid_uri_san(const std::string &v, const profile::Def &prof) {
                v);
     return false;
   }
-  const bool svid = prof.subject == profile::Subject::SpiffeId;
-  if ((svid || v.starts_with("spiffe:")) && !spiffe_id_safe(v)) {
+  if (prof.subject != profile::Subject::SpiffeId) {
+    // The scheme is case-insensitive (RFC 3986 3.1): a validator may read
+    // "SPIFFE:" as a SPIFFE ID, so it is one here too.
+    if (lower(v.substr(0, v.find(':'))) != "spiffe")
+      return true;
+    const auto svid = std::ranges::find(
+        profile::all(), profile::Subject::SpiffeId, &profile::Def::subject);
+    log::error("a SPIFFE ID is issued by the '{}' profile only: {}", svid->name,
+               v);
+    return false;
+  }
+  if (!spiffe_id_safe(v)) {
     log::error("invalid SPIFFE ID: {} (spiffe://<trust-domain>[/<path>], "
                "lowercase trust domain of [a-z0-9.-_] with no port, path "
                "segments of [a-zA-Z0-9.-_], no trailing slash, no query or "
@@ -345,8 +354,6 @@ bool valid_uri_san(const std::string &v, const profile::Def &prof) {
                v);
     return false;
   }
-  if (!svid)
-    return true;
   // X509-SVID 3.1: a leaf names a workload, a bare trust domain does not.
   if (v.find('/', std::string_view("spiffe://").size()) == std::string::npos) {
     log::error("the '{}' profile requires a SPIFFE ID with a path: {}",

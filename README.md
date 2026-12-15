@@ -284,7 +284,7 @@ store as defaults and the unattended secrets from `/etc/yca/yca.env`
 |---------|---------|
 | `init` | initialize the PKI: the root plus every declared `[ca.<purpose>]`. A passphrase is generated and shown once if `CA_STORE_PASSPHRASE` is unset. Fails if already initialized. |
 | `add signing-ca --purpose <p>` | create an issuing CA the config declares but the store does not hold. |
-| `create <server\|client\|svid> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`; `svid` requires `--san uri:<SPIFFE ID>`. |
+| `create <server\|client\|svid> --cn <cn> [--san type:name ...] [--valid <N><s\|m\|h\|d>]` | issue an EE cert with a locally generated key, delivered under `ee/`. `server` always includes `DNS:CN`; `client` requires at least one `--san`; `svid` requires `--san uri:<SPIFFE ID>`, which no other profile accepts. |
 | `enroll --id <id>` | enroll an identity (e.g. an email) for CSR signing |
 | `get nonce --id <id>` | issue/return the identity's single-use nonce (5 minutes, idempotent while fresh) |
 | `sign <server\|client\|email\|svid> --id <id> --nonce <n> --csr <pem\|-\|path> [--valid ...]` | issue from an external PKCS#10 CSR, gated by the `(id, nonce)` pair. Only the public key (must be of one of the CA's `csr_key_algorithms`), subject CN and supported SANs are taken from the CSR. Writes nothing under `ee/`; prints the CN so it pipes into `get`. |

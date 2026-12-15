@@ -822,7 +822,7 @@ TEST_CASE("cfg::load: permitted_uri entries are URI name constraints") {
 
   // Anything Botan would not decode back as written is refused at load: a
   // CA certificate carrying it could not be read again.
-  for (const char *bad :
+  for (const std::string bad :
        {"Example.ca", "ca", ".ca", "ex_1.ca", "example.ca.", "*.example.ca",
         "spiffe://example.ca", "10.81.12.2", ""}) {
     CAPTURE(bad);
@@ -1415,7 +1415,7 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
                            {{ca::San::Type::Ip, "10.0.0.5"}}));
   // Name types the CA does not constrain.
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "wl",
-                           {{ca::San::Type::Uri, "spiffe://unit.ca/wl"}}));
+                           {{ca::San::Type::Uri, "https://unit.ca/wl"}}));
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "user",
                            {{ca::San::Type::Email, "user@unit.ca"}}));
 
@@ -1444,10 +1444,10 @@ TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {
 
   SUBCASE("a bare entry is that host alone") {
     start("unit.ca");
-    CHECK(issue("client", "wl", {T::Uri, "spiffe://unit.ca/wl"}));
-    for (const char *outside :
-         {"spiffe://other.ca/wl", "spiffe://sub.unit.ca/wl",
-          "spiffe://badunit.ca/wl", "spiffe://unit/wl"}) {
+    CHECK(issue("client", "wl", {T::Uri, "https://unit.ca/wl"}));
+    for (const std::string outside :
+         {"https://other.ca/wl", "https://sub.unit.ca/wl",
+          "https://badunit.ca/wl", "https://unit/wl"}) {
       CAPTURE(outside);
       CHECK(issue("client", "out", {T::Uri, outside}).refusal ==
             ca::Refusal::Constraints);
@@ -1456,12 +1456,12 @@ TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {
     CHECK_FALSE(issue("client", "dn", {T::Dns, "a.unit.ca"}));
     CHECK_FALSE(issue("client", "em", {T::Email, "user@unit.ca"}));
     CHECK_FALSE(issue("client", "ip", {T::Ip, "10.0.0.5"}));
-    CHECK_FALSE(issue("server", "a.unit.ca", {T::Uri, "spiffe://unit.ca/a"}));
+    CHECK_FALSE(issue("server", "a.unit.ca", {T::Uri, "https://unit.ca/a"}));
   }
   SUBCASE("a leading full stop is the hosts below it") {
     start(".unit.ca");
-    CHECK(issue("client", "wl", {T::Uri, "spiffe://sub.unit.ca/wl"}));
-    CHECK(issue("client", "out", {T::Uri, "spiffe://unit.ca/wl"}).refusal ==
+    CHECK(issue("client", "wl", {T::Uri, "https://sub.unit.ca/wl"}));
+    CHECK(issue("client", "out", {T::Uri, "https://unit.ca/wl"}).refusal ==
           ca::Refusal::Constraints);
   }
 }
@@ -1513,6 +1513,10 @@ TEST_CASE("ca: the svid profile issues X509-SVIDs for the CA's trust domain") {
   CHECK_FALSE(svid("https", {{T::Uri, "https://unit.ca/x"}}));
   CHECK_FALSE(svid("td", {{T::Uri, "spiffe://unit.ca"}}));
   CHECK_FALSE(svid("us", {{T::Uri, "spiffe://un_it.ca/wl"}}));
+  // The SPIFFE-ID grammar: lowercase scheme and trust domain, no trailing /.
+  CHECK_FALSE(svid("scheme", {{T::Uri, "SPIFFE://unit.ca/wl"}}));
+  CHECK_FALSE(svid("upper", {{T::Uri, "spiffe://UNIT.ca/wl"}}));
+  CHECK_FALSE(svid("slash", {{T::Uri, "spiffe://unit.ca/wl/"}}));
   CHECK(svid("td", {{T::Uri, "spiffe://unit.ca"}}).refusal ==
         ca::Refusal::None);
 
@@ -1862,17 +1866,25 @@ TEST_CASE("ca: init + issuance + revocation rules") {
 
   // uri SANs: both profiles, and a lone uri satisfies the client rule.
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "client", "workload",
-                     {{ca::San::Type::Uri, "spiffe://ut.ca/ns/prod/sa/web"}}));
+                     {{ca::San::Type::Uri, "https://ut.ca/app"}}));
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "svc.ut.ca",
-                     {{ca::San::Type::Uri, "spiffe://ut.ca/svc"}}));
+                     {{ca::San::Type::Uri, "https://ut.ca/svc"}}));
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "bad-uri",
                            {{ca::San::Type::Uri, "not-absolute"}}));
-  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "bad-sid",
-                           {{ca::San::Type::Uri, "spiffe://UT.ca/wl"}}));
-  // At most one URI SAN (an X509-SVID carries exactly one).
+  // At most one URI SAN.
   CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "two-uris",
-                           {{ca::San::Type::Uri, "spiffe://ut.ca/a"},
-                            {ca::San::Type::Uri, "spiffe://ut.ca/b"}}));
+                           {{ca::San::Type::Uri, "https://ut.ca/a"},
+                            {ca::San::Type::Uri, "https://ut.ca/b"}}));
+  // A SPIFFE ID is issued by svid alone, whatever the case of the scheme:
+  // a validator may read "SPIFFE:" as one (RFC 3986 3.1).
+  for (const std::string id : {"spiffe://ut.ca/ns/prod/sa/web",
+                               "SPIFFE://ut.ca/wl", "Spiffe://UT.ca/wl"}) {
+    CAPTURE(id);
+    CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "sid",
+                             {{ca::San::Type::Uri, id}}));
+    CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "sid.ut.ca",
+                             {{ca::San::Type::Uri, id}}));
+  }
 
   // --valid override: [5m, the EE valid_days] - the policy is the ceiling,
   // shorter is always allowed (here: 90).

@@ -39,10 +39,10 @@ A `dns` SAN, and the CN of a server certificate, must be a DNS host name,
 optionally under one leading `*.`, IDN as punycode. The last label may not
 be all digits, so an IPv4 address goes in an `ip` SAN instead.
 
-A `uri` SAN must be an absolute URI; when it uses the `spiffe` scheme it
-is validated as a SPIFFE ID (lowercase trust domain, no port, no query or
-fragment, no trailing slash). At most one `uri` per certificate, because
-an X509-SVID carries exactly one.
+A `uri` SAN must be an absolute URI, at most one per certificate. A SPIFFE
+ID (the `spiffe` scheme, in any case) is issued by the `svid` profile
+alone and refused under every other one: see
+[Workload identity](#workload-identity-the-svid-profile).
 
 Server certs always get `DNS:<CN>` added to the SAN; clients need at least
 one `--san` (the CN may be a person name). One active certificate per
@@ -355,11 +355,12 @@ it: the trust domain of every SPIFFE ID has to be inside (see
 [Issuance under a constrained CA](#issuance-under-a-constrained-ca)).
 
 **The SPIFFE ID is the identity.** Exactly one `uri` SAN, of the form
-`spiffe://<trust-domain>/<path>`: a leaf needs the path, and the trust
-domain is a lowercase DNS name, so no `_`. The CN is a free-form handle
-for `get`, `revoke` and the one-active-certificate rule, and a CSR must
-carry one. Any other SAN is issued only if the CA constrains its type too
-(`permitted_dns` for DNS names).
+`spiffe://<trust-domain>/<path>`, with the scheme and the trust domain in
+lowercase and no port, query, fragment or trailing slash. A leaf needs the
+path, and the trust domain is a DNS name, so no `_`. The CN is a free-form
+handle for `get`, `revoke` and the one-active-certificate rule, and a CSR
+must carry one. Any other SAN is issued only if the CA constrains its type
+too (`permitted_dns` for DNS names).
 
 ```bash
 yca create svid --cn web --san uri:spiffe://example.ca/ns/prod/sa/web

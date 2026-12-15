@@ -154,25 +154,31 @@ w create client --cn "$(printf 'bob\nFORGED by cn')" --san=dns:t.example.ca >/de
 grep -q '^FORGED by cn' "$LOG" &&
   bad "log line forged through the CN" || ok "a newline in the CN starts no log line"
 
-# --- uri SAN (SPIFFE): both profiles, one per certificate ---
-w create client --cn workload --san=uri:spiffe://example.ca/ns/prod/sa/web \
+# --- uri SAN: both profiles, one per certificate ---
+w create client --cn workload --san=uri:https://example.ca/app \
   >/dev/null 2>&1 && ok "create client with uri SAN only" || bad "client uri SAN"
 w get client --cn workload 2>/dev/null |
   openssl x509 -noout -ext subjectAltName 2>/dev/null |
-  grep -q "URI:spiffe://example.ca/ns/prod/sa/web" &&
+  grep -q "URI:https://example.ca/app" &&
   ok "uri SAN present in the certificate" || bad "uri SAN missing"
-w create server --cn svc.example.ca --san=uri:spiffe://example.ca/svc \
+w create server --cn svc.example.ca --san=uri:https://example.ca/svc \
   >/dev/null 2>&1 && ok "create server with uri SAN" || bad "server uri SAN"
-w create client --cn badsid --san=uri:spiffe://EXAMPLE.ca/wl >/dev/null 2>&1 &&
-  bad "uppercase SPIFFE trust domain accepted" ||
-  ok "uppercase SPIFFE trust domain rejected"
-w create client --cn badsid2 --san=uri:spiffe://example.ca/wl/ >/dev/null 2>&1 &&
-  bad "SPIFFE trailing slash accepted" || ok "SPIFFE trailing slash rejected"
 w create client --cn badsid3 --san=uri:example.ca/wl >/dev/null 2>&1 &&
   bad "relative uri SAN accepted" || ok "relative uri SAN rejected"
-w create client --cn twouris --san=uri:spiffe://example.ca/a \
-  --san=uri:spiffe://example.ca/b >/dev/null 2>&1 &&
-  bad "two uri SANs accepted" || ok "two uri SANs rejected (one per SVID)"
+w create client --cn twouris --san=uri:https://example.ca/a \
+  --san=uri:https://example.ca/b >/dev/null 2>&1 &&
+  bad "two uri SANs accepted" || ok "two uri SANs rejected"
+# A SPIFFE ID is issued by the svid profile alone, whatever the case of the
+# scheme: a validator may read "SPIFFE:" as one.
+SIDERR="$(w create client --cn sid --san=uri:spiffe://example.ca/ns/prod/sa/web 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$SIDERR" | grep -q "'svid' profile" &&
+  ok "a SPIFFE ID under client is refused, naming svid" ||
+  bad "client SPIFFE ID: $SIDERR"
+w create server --cn sid.example.ca --san=uri:spiffe://example.ca/svc >/dev/null 2>&1 &&
+  bad "SPIFFE ID issued under server" || ok "a SPIFFE ID under server is refused"
+w create client --cn sid2 --san=uri:SPIFFE://Example.COM/a >/dev/null 2>&1 &&
+  bad "uppercase spiffe scheme issued under client" ||
+  ok "an uppercase spiffe scheme is still a SPIFFE ID"
 
 # --- uniqueness (cn, profile) ---
 w create server --cn foo.ca >/dev/null 2>&1 && ok "server foo.ca" || bad "server foo.ca"
@@ -753,7 +759,7 @@ printf '%s' "$SAN" | grep -q "DNS:csr.example.ca" &&
   ok "DNS:CN forced into SAN" || bad "DNS:CN missing from SAN"
 printf '%s' "$SAN" | grep -q "DNS:alt.example.ca" &&
   ok "supported CSR SAN kept" || bad "dns SAN dropped"
-# URI SANs are honored now (SPIFFE): the CA still dictates everything
+# URI SANs are honored: the CA still dictates everything
 # else, but a well-formed URI from the CSR survives.
 printf '%s' "$SAN" | grep -q "URI:https://evil.example" &&
   ok "URI SAN kept from CSR" || bad "URI SAN dropped"
@@ -804,26 +810,26 @@ w sign server --id user@example.ca --nonce "$NONCE_SV2" \
 
 # uri SANs on the CSR path: honored, validated and capped at one
 openssl req -new -key "$WORK/ee.key" -out "$WORK/uri.csr" -subj "/CN=wl.example.ca" \
-  -addext "subjectAltName=URI:spiffe://example.ca/wl" 2>/dev/null
+  -addext "subjectAltName=URI:https://example.ca/wl" 2>/dev/null
 NONCE_U="$(w get nonce --id user@example.ca 2>/dev/null)"
 w sign client --id user@example.ca --nonce "$NONCE_U" --csr "$WORK/uri.csr" \
   >/dev/null 2>&1 && ok "sign CSR with uri SAN" || bad "sign CSR uri SAN"
 w get client --cn wl.example.ca 2>/dev/null |
   openssl x509 -noout -ext subjectAltName 2>/dev/null |
-  grep -q "URI:spiffe://example.ca/wl" &&
+  grep -q "URI:https://example.ca/wl" &&
   ok "CSR uri SAN honored in the certificate" || bad "CSR uri SAN dropped"
 openssl req -new -key "$WORK/ee.key" -out "$WORK/2uri.csr" -subj "/CN=two.example.ca" \
-  -addext "subjectAltName=URI:spiffe://example.ca/a,URI:spiffe://example.ca/b" 2>/dev/null
+  -addext "subjectAltName=URI:https://example.ca/a,URI:https://example.ca/b" 2>/dev/null
 NONCE_U2="$(w get nonce --id user@example.ca 2>/dev/null)"
 w sign client --id user@example.ca --nonce "$NONCE_U2" --csr "$WORK/2uri.csr" \
   >/dev/null 2>&1 &&
   bad "CSR with two uri SANs accepted" || ok "CSR with two uri SANs rejected"
-openssl req -new -key "$WORK/ee.key" -out "$WORK/badsid.csr" -subj "/CN=bs.example.ca" \
-  -addext "subjectAltName=URI:spiffe://example.ca/wl/" 2>/dev/null
-w sign client --id user@example.ca --nonce "$NONCE_U2" --csr "$WORK/badsid.csr" \
+openssl req -new -key "$WORK/ee.key" -out "$WORK/sid.csr" -subj "/CN=sid.example.ca" \
+  -addext "subjectAltName=URI:spiffe://example.ca/wl" 2>/dev/null
+w sign client --id user@example.ca --nonce "$NONCE_U2" --csr "$WORK/sid.csr" \
   >/dev/null 2>&1 &&
-  bad "CSR with malformed SPIFFE ID accepted" ||
-  ok "CSR with malformed SPIFFE ID rejected"
+  bad "CSR with a SPIFFE ID signed under client" ||
+  ok "a SPIFFE ID in a CSR is refused under client"
 
 # CN-less (SAN-only) CSR, the certbot shape: CN derived from the dns SAN
 openssl req -new -key "$WORK/ee.key" -out "$WORK/nocn.csr" -subj "/" \
@@ -1396,7 +1402,7 @@ n create server --cn in.example.ca >/dev/null 2>&1
   bad "renewal-window refusal: wrong exit status"
 n create server --cn -bad.example.ca >/dev/null 2>&1
 [ $? -eq 1 ] && ok "any other failure exits 1" || bad "generic failure: wrong exit status"
-n create client --cn wl --san=uri:spiffe://example.ca/wl >/dev/null 2>&1 &&
+n create client --cn wl --san=uri:https://example.ca/wl >/dev/null 2>&1 &&
   bad "URI SAN under a constrained CA issued" ||
   ok "URI SAN under a constrained CA refused"
 n create client --cn user --san=email:user@example.ca >/dev/null 2>&1 &&
@@ -1424,15 +1430,15 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
 [ "$NCU" = "$(openssl x509 -in "$WORK/ncu.pem" -noout -ext nameConstraints 2>/dev/null)" ] &&
   ok "URI nameConstraints matches OpenSSL's own encoding" ||
   bad "URI nameConstraints encoding differs from OpenSSL"
-u create client --cn wl --san=uri:spiffe://example.ca/wl >/dev/null 2>&1 &&
+u create client --cn wl --san=uri:https://example.ca/app >/dev/null 2>&1 &&
   ok "a URI inside the subtree is issued" || bad "in-subtree URI refused"
 openssl verify -CAfile "$WORK/pki-uri/ca/ets-root-e1.pem" \
   -untrusted "$WORK/pki-uri/ca/ca-e1.pem" "$WORK/pki-uri/ee/wl.crt" \
   >/dev/null 2>&1 && ok "the in-subtree URI leaf verifies" || bad "in-subtree URI verify"
-u create client --cn far --san=uri:spiffe://example.com/wl >/dev/null 2>&1
+u create client --cn far --san=uri:https://example.com/app >/dev/null 2>&1
 [ $? -eq 4 ] && ok "a URI outside the subtree is refused (exit 4)" ||
   bad "URI outside the subtree: wrong exit status"
-u create client --cn sub --san=uri:spiffe://sub.example.ca/wl >/dev/null 2>&1
+u create client --cn sub --san=uri:https://sub.example.ca/app >/dev/null 2>&1
 [ $? -eq 4 ] && ok "a host below a bare entry is refused (exit 4)" ||
   bad "host below a bare entry: wrong exit status"
 u create client --cn dn --san=dns:a.example.ca >/dev/null 2>&1 &&
@@ -1535,6 +1541,11 @@ UERR="$(m create svid --cn us --san=uri:spiffe://mul_ti.ca/wl 2>&1 >/dev/null)"
 printf '%s' "$UERR" | grep -q "DNS host name" &&
   ok "a trust domain that is not a DNS name is refused with its reason" ||
   bad "underscore trust domain: $UERR"
+m create svid --cn upper --san=uri:spiffe://MULTI.ca/wl >/dev/null 2>&1 &&
+  bad "uppercase SPIFFE trust domain accepted" ||
+  ok "uppercase SPIFFE trust domain rejected"
+m create svid --cn slash --san=uri:spiffe://multi.ca/wl/ >/dev/null 2>&1 &&
+  bad "SPIFFE trailing slash accepted" || ok "SPIFFE trailing slash rejected"
 
 # The CSR path: same rules, and the subject CN is the handle.
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
@@ -1551,6 +1562,11 @@ JN2="$(m get nonce --id p@multi.ca 2>/dev/null)"
 m sign svid --id p@multi.ca --nonce "$JN2" --csr "$WORK/nouri.csr" >/dev/null 2>&1 &&
   bad "svid CSR without a SPIFFE ID signed" ||
   ok "an svid CSR needs a SPIFFE ID"
+openssl req -new -key "$WORK/job.key" -out "$WORK/badsid.csr" -subj "/CN=bs" \
+  -addext "subjectAltName=URI:spiffe://multi.ca/wl/" >/dev/null 2>&1
+m sign svid --id p@multi.ca --nonce "$JN2" --csr "$WORK/badsid.csr" >/dev/null 2>&1 &&
+  bad "CSR with malformed SPIFFE ID accepted" ||
+  ok "CSR with malformed SPIFFE ID rejected"
 m list --last --tsv 2>/dev/null | grep "^web" | grep -q "svid" &&
   ok "list shows the svid kind" || bad "list svid"
 m revoke svid --cn web --reason superseded >/dev/null 2>&1 &&
