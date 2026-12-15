@@ -31,7 +31,7 @@ struct Def {
   std::string_view name;
   // extendedKeyUsage. An issuing CA carries the union of the EKUs of the
   // profiles it lists, so it can never be broader than what it may sign.
-  std::string_view eku;
+  std::span<const std::string_view> ekus;
   // keyUsage is digitalSignature, plus keyAgreement when this is set: an
   // ECDH recipient key needs it, an ECDSA signing key must not have it.
   bool key_agreement;
@@ -69,22 +69,25 @@ struct Def {
   std::string_view ca_companion_eku;
 };
 
+// The id-kp purposes (RFC 5280 4.2.1.12) a leaf carries, one set per shape.
+inline constexpr std::string_view kServerAuth[] = {"1.3.6.1.5.5.7.3.1"};
+inline constexpr std::string_view kClientAuth[] = {"1.3.6.1.5.5.7.3.2"};
+inline constexpr std::string_view kEmailProtection[] = {"1.3.6.1.5.5.7.3.4"};
+
 inline constexpr Def kDefs[] = {
     // The TLS profiles are the only ones with no use for an organizational
     // subject: a server is named by its dNSName SANs and a client by the
     // SAN its relying party matches, so [ca.*.ee] simple_dn may reduce them.
-    {"server", "1.3.6.1.5.5.7.3.1", false, Subject::DnsCn, false, 398, false,
-     ""},
-    {"client", "1.3.6.1.5.5.7.3.2", false, Subject::RequireSan, false, 398,
-     false, ""},
+    {"server", kServerAuth, false, Subject::DnsCn, false, 398, false, ""},
+    {"client", kClientAuth, false, Subject::RequireSan, false, 398, false, ""},
     // S/MIME, as one dual-use certificate carrying both signing and ECDH key
     // agreement rather than a separate signing and encryption pair. There is
     // no key escrow and nonRepudiation is deliberately not asserted.
     // full_dn: an S/MIME subordinate CA counts as technically constrained
     // only with a directoryName subtree beside the rfc822Name one (S/MIME BR
     // 7.1.5), and a bare CN cannot sit inside any non-empty such subtree.
-    {"email", "1.3.6.1.5.5.7.3.4", true, Subject::EmailMatchingCn, true, 825,
-     true, "1.3.6.1.5.5.7.3.2"}, // + clientAuth on the CA, see ca_companion_eku
+    {"email", kEmailProtection, true, Subject::EmailMatchingCn, true, 825, true,
+     "1.3.6.1.5.5.7.3.2"}, // + clientAuth on the CA, see ca_companion_eku
 };
 
 inline std::span<const Def> all() { return kDefs; }

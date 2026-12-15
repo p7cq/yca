@@ -1161,6 +1161,19 @@ TEST_CASE("a profile needs its EKU in the CA certificate") {
   CHECK(ca::issue_ee(*eff, t.dir, kPass, "server", "s.ut.ca", {}));
 }
 
+TEST_CASE("a CA carries each EKU of its profiles once") {
+  TempPki t;
+  // clientAuth is client's own EKU and email's companion.
+  auto &tls = t.config.cas.at("tls");
+  tls.profiles = {"client", "email"};
+  tls.policies.clear();
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  const Botan::X509_Certificate cert((t.dir / "ca" / "ut-ca-e1.pem").string());
+  CHECK(cert.extended_key_usage() ==
+        std::vector<Botan::OID>{Botan::OID("1.3.6.1.5.5.7.3.2"),
+                                Botan::OID("1.3.6.1.5.5.7.3.4")});
+}
+
 TEST_CASE("ca: every indexed row carries the purpose of its CA") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));

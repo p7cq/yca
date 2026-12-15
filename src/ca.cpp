@@ -469,6 +469,14 @@ Botan::Key_Constraints ee_constraints(const profile::Def &prof) {
   return Botan::Key_Constraints(bits);
 }
 
+// The extended key usages a profile's leaf carries.
+std::vector<Botan::OID> eku_oids(const profile::Def &prof) {
+  std::vector<Botan::OID> out;
+  for (const auto eku : prof.ekus)
+    out.emplace_back(std::string(eku));
+  return out;
+}
+
 // Everything a leaf carries, for both issuance paths: `create`, which
 // generates the key, and `sign`, which takes one from a CSR. The CA
 // dictates every extension - on the CSR path nothing is copied from the
@@ -492,7 +500,7 @@ Botan::Extensions ee_extensions(const cfg::Config &config,
       std::make_unique<Botan::Cert_Extension::Key_Usage>(ee_constraints(prof)),
       true);
   ext.add_new(std::make_unique<Botan::Cert_Extension::Extended_Key_Usage>(
-      std::vector<Botan::OID>{Botan::OID(std::string(prof.eku))}));
+      eku_oids(prof)));
   ext.add_new(std::make_unique<Botan::Cert_Extension::Authority_Key_ID>(
       issuer.subject_key_id()));
   ext.add_new(std::make_unique<Botan::Cert_Extension::Subject_Key_ID>(
@@ -545,12 +553,16 @@ std::vector<std::string> not_covered(const Botan::X509_Certificate &sign_cert,
   // Nor does it intersect the EKUs along the chain, which is what stricter
   // verifiers do: the leaf's must be among the CA's.
   const auto &ca_ekus = sign_cert.extended_key_usage();
-  if (!ca_ekus.empty() &&
-      std::ranges::find(ca_ekus, Botan::OID(std::string(prof.eku))) ==
-          ca_ekus.end())
-    out.push_back(std::format("carries no extended key usage for the {} "
-                              "profile ({})",
-                              prof.name, prof.eku));
+  if (!ca_ekus.empty()) {
+    std::string missing;
+    for (const auto &oid : eku_oids(prof))
+      if (std::ranges::find(ca_ekus, oid) == ca_ekus.end())
+        missing += (missing.empty() ? "" : ", ") + oid.to_string();
+    if (!missing.empty())
+      out.push_back(std::format("carries no extended key usage for the {} "
+                                "profile ({})",
+                                prof.name, missing));
+  }
   return out;
 }
 
@@ -1047,11 +1059,16 @@ Botan::Extensions signing_ca_extensions(const cfg::Config &config,
   // along a chain refuse a leaf this CA had no business signing, and they
   // refuse it at the CA's depth even when the leaf itself looks fine.
   std::vector<Botan::OID> ekus;
+  auto add = [&](const Botan::OID &oid) {
+    if (std::ranges::find(ekus, oid) == ekus.end())
+      ekus.push_back(oid);
+  };
   for (const auto &name : ca.profiles)
     if (const profile::Def *p = profile::find(name)) {
-      ekus.emplace_back(std::string(p->eku));
+      for (const auto &oid : eku_oids(*p))
+        add(oid);
       if (!p->ca_companion_eku.empty())
-        ekus.emplace_back(std::string(p->ca_companion_eku));
+        add(Botan::OID(std::string(p->ca_companion_eku)));
     }
   ext.add_new(
       std::make_unique<Botan::Cert_Extension::Extended_Key_Usage>(ekus));
