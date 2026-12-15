@@ -292,8 +292,11 @@ revocations, applied issuance policy, query index.
 Published CA certificates (PEM and DER) and signed CRLs, named for the
 AIA/CDP URLs.
 .TP
-.B <store>/ee/<cn-slug>.{crt,key}
-Delivered end-entity credentials.
+.B <store>/ee/<profile>/<name>.{crt,key}
+Delivered end-entity credentials: the latest pair of a CN under a profile.
+\fIname\fR is the CN in lowercase with single spaces, any byte outside
+[a\-z0\-9._\-] written as %xx; one too long for a file is cut and ends in
+\fB~\fR and a hash.
 .TP
 .B yca.log
 Diagnostic log, next to the store directory (\fB\-\-log\fR overrides).

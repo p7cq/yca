@@ -22,11 +22,11 @@ environment the same way - through the wrapper the CLI runs in
 ## Issue a certificate (CA-generated key)
 
 `create` generates the key on the CA side and delivers cert + PKCS#8 key
-under `<store>/ee/`:
+under `<store>/ee/<profile>/`:
 
 ```bash
 yca create server --cn server.example.ca --san dns:example.ca
-sudo ls /var/lib/yca/store/ee/
+sudo ls /var/lib/yca/store/ee/server/
 # server.example.ca.crt  server.example.ca.key
 
 yca create client --cn "Client Name" --san email:client@example.ca
@@ -43,6 +43,13 @@ same server certificate.
 
 A CN is at most 64 characters, the bound RFC 5280 sets on it. A host name
 longer than that is issued as a `--san dns:` under a shorter CN.
+
+The pair is named after the CN as it is compared: letters in lowercase,
+one space for a run of them, and any byte outside `[a-z0-9._-]` as `%xx`.
+`--cn "Client Name"` is `ee/client/client%20name.{crt,key}`, a wildcard
+`*.example.ca` is `ee/server/%2a.example.ca.{crt,key}`. A name too long for
+a file is cut and ends in `~` and a hash. A later certificate for the same
+name replaces the pair; one under another profile does not touch it.
 
 A `uri` SAN must be an absolute URI, at most one per certificate. A SPIFFE
 ID (the `spiffe` scheme, in any case) is issued by the `svid` profile

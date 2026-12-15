@@ -69,6 +69,21 @@ void set_perms(const std::filesystem::path &path, fs::perms p) {
               ec.message());
 }
 
+// Makes `dir` exist for its owner alone and proves a file can be written
+// in it. The probe starts with '.', which no artifact name does.
+bool owner_dir(const fs::path &dir) {
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  if (ec)
+    return false;
+  set_perms(dir, fs::perms::owner_all);
+  const fs::path probe = dir / ".probe";
+  if (!std::ofstream(probe))
+    return false;
+  fs::remove(probe, ec);
+  return true;
+}
+
 // Backs detail::write_pem/write_der (see ca_detail.h for the contract).
 bool write_file(const std::filesystem::path &path, std::string_view bytes) {
   fs::path tmp = path;
@@ -2109,6 +2124,17 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   if (duplicate())
     return Refusal::RenewalWindow;
 
+  // Where the pair goes: the latest one of a subject, per profile. Made
+  // ready before anything is signed, since after the commit a failed write
+  // leaves a certificate without its key.
+  const fs::path ee_dir = store_dir / "ee" / profile;
+  const std::string stem = artifact_stem(cn_key(cn));
+  if (!owner_dir(ee_dir.parent_path()) || !owner_dir(ee_dir)) {
+    log::error("cannot write the certificate and its key under {}",
+               ee_dir.string());
+    return false;
+  }
+
   TokenSessions tokens;
   std::shared_ptr<const Botan::Private_Key> sign_key;
   try {
@@ -2149,12 +2175,8 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   index_cert(*dbh, ee_cert, profile, sign.purpose);
   commit_write(*dbh);
 
-  const fs::path ee_dir = store_dir / "ee";
-  fs::create_directories(ee_dir);
-  set_perms(ee_dir, fs::perms::owner_all);
-  const std::string name = slug(cn);
-  bool ok = write_pem(ee_dir / (name + ".crt"), ee_cert);
-  if (!write_file(ee_dir / (name + ".key"), Botan::PKCS8::PEM_encode(ee_key)))
+  bool ok = write_pem(ee_dir / (stem + ".crt"), ee_cert);
+  if (!write_file(ee_dir / (stem + ".key"), Botan::PKCS8::PEM_encode(ee_key)))
     ok = false;
   if (!ok)
     log::warn("could not write EE artifacts under {}", ee_dir.string());

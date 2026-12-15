@@ -105,13 +105,14 @@ w init >/dev/null 2>&1 && bad "re-init accepted" || ok "re-init rejected (alread
 
 # --- create server + chain ---
 w create server --cn server.ca >/dev/null 2>&1 && ok "create server" || bad "create server (bad)"
-{ [ -f "$PKI/ee/server.ca.crt" ] && [ -f "$PKI/ee/server.ca.key" ]; } &&
+{ [ -f "$PKI/ee/server/server.ca.crt" ] && [ -f "$PKI/ee/server/server.ca.key" ]; } &&
   ok "ee cert+key delivered" || bad "ee artifacts missing"
 [ "$(perm "$PKI/ee")" = "drwx------" ] && ok "ee dir is 700" || bad "ee dir perms: $(perm "$PKI/ee")"
-[ "$(perm "$PKI/ee/server.ca.key")" = "-r--------" ] && ok "ee key is 400" || bad "ee key perms: $(perm "$PKI/ee/server.ca.key")"
-[ "$(perm "$PKI/ee/server.ca.crt")" = "-r--------" ] && ok "ee crt is 400" || bad "ee crt perms: $(perm "$PKI/ee/server.ca.crt")"
+[ "$(perm "$PKI/ee/server")" = "drwx------" ] && ok "ee/server dir is 700" || bad "ee/server dir perms: $(perm "$PKI/ee/server")"
+[ "$(perm "$PKI/ee/server/server.ca.key")" = "-r--------" ] && ok "ee key is 400" || bad "ee key perms: $(perm "$PKI/ee/server/server.ca.key")"
+[ "$(perm "$PKI/ee/server/server.ca.crt")" = "-r--------" ] && ok "ee crt is 400" || bad "ee crt perms: $(perm "$PKI/ee/server/server.ca.crt")"
 openssl verify -CAfile "$PKI/ca/ets-root-e1.pem" \
-  -untrusted "$PKI/ca/ca-e1.pem" "$PKI/ee/server.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$PKI/ca/ca-e1.pem" "$PKI/ee/server/server.ca.crt" >/dev/null 2>&1 &&
   ok "EE chain verifies to root" || bad "chain verify failed"
 w get server --cn server.ca 2>/dev/null |
   openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -q "DNS:server.ca" &&
@@ -123,17 +124,17 @@ w get server --cn server.ca 2>/dev/null |
 # the name, so a CN-first DN could never sit inside a C, O subtree.
 # -nameopt oneline prints the encoding order; rfc2253 reverses it, which is
 # what makes this easy to read backwards, so both directions are asserted here.
-for f in "$PKI/ca/ets-root-e1.pem" "$PKI/ca/ca-e1.pem" "$PKI/ee/server.ca.crt"; do
+for f in "$PKI/ca/ets-root-e1.pem" "$PKI/ca/ca-e1.pem" "$PKI/ee/server/server.ca.crt"; do
   openssl x509 -in "$f" -noout -subject -nameopt oneline 2>/dev/null |
     grep -q "^subject=C = CA, O = Example, CN = " &&
     ok "subject encoded C, O, CN: $(basename "$f")" ||
     bad "subject order in $(basename "$f")"
 done
-openssl x509 -in "$PKI/ee/server.ca.crt" -noout -subject -nameopt rfc2253 2>/dev/null |
+openssl x509 -in "$PKI/ee/server/server.ca.crt" -noout -subject -nameopt rfc2253 2>/dev/null |
   grep -q "^subject=CN=server.ca,O=Example,C=CA$" &&
   ok "rfc2253 renders the same DN reversed" || bad "rfc2253 rendering"
 # The issuer field is the issuer's subject verbatim, so the orders agree.
-openssl x509 -in "$PKI/ee/server.ca.crt" -noout -issuer -nameopt oneline 2>/dev/null |
+openssl x509 -in "$PKI/ee/server/server.ca.crt" -noout -issuer -nameopt oneline 2>/dev/null |
   grep -q "^issuer=C = CA, O = Example, CN = CA E1$" &&
   ok "issuer field copies the CA's subject DN" || bad "issuer DN"
 
@@ -192,8 +193,19 @@ ENCERR="$(w create client --cn badmail --san=email:nodomain 2>&1 >/dev/null)"
 
 # --- uniqueness (cn, profile) ---
 w create server --cn foo.ca >/dev/null 2>&1 && ok "server foo.ca" || bad "server foo.ca"
+FOO_KEY="$(cksum <"$PKI/ee/server/foo.ca.key")"
 w create client --cn foo.ca --san=dns:foo.ca >/dev/null 2>&1 &&
   ok "client foo.ca (same CN, other profile)" || bad "client foo.ca"
+# Each keeps its own pair: the artifacts are per profile.
+[ "$(cksum <"$PKI/ee/server/foo.ca.key")" = "$FOO_KEY" ] &&
+  [ -f "$PKI/ee/client/foo.ca.key" ] && [ ! -e "$PKI/ee/foo.ca.key" ] &&
+  ok "the same CN under two profiles keeps a key each" ||
+  bad "a profile overwrote the key of another"
+# ...and per name: these two used to share one file.
+w create client --cn "a b" --san=dns:ab1.example.ca >/dev/null 2>&1
+w create client --cn "a-b" --san=dns:ab2.example.ca >/dev/null 2>&1
+[ -f "$PKI/ee/client/a%20b.key" ] && [ -f "$PKI/ee/client/a-b.key" ] &&
+  ok "'a b' and 'a-b' keep a key each" || bad "'a b' and 'a-b' share a file"
 w create server --cn foo.ca >/dev/null 2>&1 &&
   bad "duplicate active server foo.ca accepted" ||
   ok "duplicate active server foo.ca rejected"
@@ -452,7 +464,7 @@ s() { "$BIN" --config "$SCFG" --store "$SPKI" "$@"; }
 s init >/dev/null 2>&1 && ok "simple_dn accepted on a TLS-only CA" ||
   bad "simple_dn rejected on a TLS-only CA"
 s create server --cn simple.ca >/dev/null 2>&1
-openssl x509 -in "$SPKI/ee/simple.ca.crt" -noout -subject -nameopt oneline 2>/dev/null |
+openssl x509 -in "$SPKI/ee/server/simple.ca.crt" -noout -subject -nameopt oneline 2>/dev/null |
   grep -q "^subject=CN = simple.ca$" &&
   ok "simple_dn leaf carries the bare CN" || bad "simple_dn leaf DN"
 # It governs what the CA issues, never the CA's own certificate: a yca CA
@@ -510,7 +522,7 @@ printf '%s' "$POL_CA" | grep -q "1.3.6.1.4.1.32473.1.1" &&
   printf '%s' "$POL_CA" | grep -q "1.3.6.1.4.1.32473.1.2" &&
   ok "issuing CA carries the union of its profiles' policies" ||
   bad "issuing CA policies"
-POL_EE="$(openssl x509 -in "$PKI/ee/pol.example.ca.crt" -noout -ext certificatePolicies 2>/dev/null)"
+POL_EE="$(openssl x509 -in "$PKI/ee/server/pol.example.ca.crt" -noout -ext certificatePolicies 2>/dev/null)"
 printf '%s' "$POL_EE" | grep -q "1.3.6.1.4.1.32473.1.1" &&
   ! printf '%s' "$POL_EE" | grep -q "1.3.6.1.4.1.32473.1.2" &&
   ok "server leaf carries only the server policy" || bad "server leaf policies"
@@ -518,7 +530,7 @@ w get ca --cn root-ca >"$WORK/w-root.pem" 2>/dev/null
 w get server --cn pol.example.ca --chain >"$WORK/pol-chain.pem" 2>/dev/null
 openssl verify -policy_check -explicit_policy -policy 1.3.6.1.4.1.32473.1.1 \
   -CAfile "$WORK/w-root.pem" -untrusted "$WORK/pol-chain.pem" \
-  "$PKI/ee/pol.example.ca.crt" >/dev/null 2>&1 &&
+  "$PKI/ee/server/pol.example.ca.crt" >/dev/null 2>&1 &&
   ok "server chain valid under explicit policy .1.1" ||
   bad "server chain fails policy processing"
 sed 's/server = \["1.3.6.1.4.1.32473.1.1"\]/server = ["1.2.3.4"]/' "$CFG" >"$WORK/pol-drift.toml"
@@ -528,7 +540,7 @@ sed 's/server = \["1.3.6.1.4.1.32473.1.1"\]/server = ["1.2.3.4"]/' "$CFG" >"$WOR
   bad "policies not in the applied policy"
 "$BIN" --config "$WORK/pol-drift.toml" --store "$PKI" create server \
   --cn poldrift.example.ca >/dev/null 2>&1
-openssl x509 -in "$PKI/ee/poldrift.example.ca.crt" -noout -ext certificatePolicies 2>/dev/null |
+openssl x509 -in "$PKI/ee/server/poldrift.example.ca.crt" -noout -ext certificatePolicies 2>/dev/null |
   grep -q "1.3.6.1.4.1.32473.1.1" && ok "policies locked (edit warned and ignored)" ||
   bad "policies edit reached a certificate"
 sed 's/client = \[/email = [/' "$CFG" >"$WORK/pol-bad.toml"
@@ -590,8 +602,8 @@ OUT="$("$BIN" --config "$WORK/tune.toml" --store "$PKI" config apply 2>/dev/null
   ok "config diff: 0 after config apply" || bad "still pending after apply"
 "$BIN" --config "$WORK/tune.toml" --store "$PKI" create server \
   --cn applied.example.ca >/dev/null 2>&1
-AP_NB="$(epoch "$(openssl x509 -in "$PKI/ee/applied.example.ca.crt" -noout -startdate | cut -d= -f2)")"
-AP_NA="$(epoch "$(openssl x509 -in "$PKI/ee/applied.example.ca.crt" -noout -enddate | cut -d= -f2)")"
+AP_NB="$(epoch "$(openssl x509 -in "$PKI/ee/server/applied.example.ca.crt" -noout -startdate | cut -d= -f2)")"
+AP_NA="$(epoch "$(openssl x509 -in "$PKI/ee/server/applied.example.ca.crt" -noout -enddate | cut -d= -f2)")"
 [ "$((AP_NA - AP_NB))" -eq "$((90 * 86400))" ] &&
   ok "issuance runs on the applied lifetime" || bad "applied lifetime not used"
 # A field fixed in the store stops the whole apply, pending policy included.
@@ -804,7 +816,7 @@ printf '%s' "$SAN" | grep -q "URI:https://evil.example" &&
 openssl verify -CAfile "$PKI/ca/ets-root-e1.pem" \
   -untrusted "$PKI/ca/ca-e1.pem" "$WORK/csr-signed.pem" >/dev/null 2>&1 &&
   ok "CSR-signed chain verifies to root" || bad "CSR-signed chain verify failed"
-[ ! -e "$PKI/ee/csr.example.ca.crt" ] && [ ! -e "$PKI/ee/csr.example.ca.key" ] &&
+[ ! -e "$PKI/ee/server/csr.example.ca.crt" ] && [ ! -e "$PKI/ee/server/csr.example.ca.key" ] &&
   ok "sign leaves no ee/ artifacts (no private key at the CA)" || bad "sign wrote under ee/"
 
 # nonce lifecycle: consumed on success, rotated on demand, single-use
@@ -1048,10 +1060,10 @@ r list --cn tls-ca 2>/dev/null | grep -c "signing" | grep -q "^2$" &&
 # under a 2-tier hierarchy.
 r create server --cn new.rot.ca >/dev/null 2>&1
 openssl verify -CAfile "$ROT/ca/ets-root-e1.pem" -untrusted "$ROT/ca/ca-e2.pem" \
-  "$ROT/ee/new.rot.ca.crt" >/dev/null 2>&1 &&
+  "$ROT/ee/server/new.rot.ca.crt" >/dev/null 2>&1 &&
   ok "new leaf chains through generation 2" || bad "new leaf chain"
 openssl verify -CAfile "$ROT/ca/ets-root-e1.pem" -untrusted "$ROT/ca/ca-e1.pem" \
-  "$ROT/ee/old.rot.ca.crt" >/dev/null 2>&1 &&
+  "$ROT/ee/server/old.rot.ca.crt" >/dev/null 2>&1 &&
   ok "old leaf still chains through generation 1" || bad "old leaf chain broken"
 
 # The refresh fan-out covers every live generation, in one run.
@@ -1170,7 +1182,7 @@ ERR="$(ksign k521.example.ca 2>&1 >/dev/null)"
 printf '%s' "$ERR" | grep -q "ecdsa-p521 is not accepted (accepted: ecdsa-p256,ecdsa-p384)" &&
   ok "the refusal lists the whole accepted set" || bad "P-521 refusal: '$ERR'"
 k create server --cn made.example.ca >/dev/null 2>&1 &&
-  openssl x509 -in "$KPKI/ee/made.example.ca.crt" -noout -text | grep -q "prime256v1" &&
+  openssl x509 -in "$KPKI/ee/server/made.example.ca.crt" -noout -text | grep -q "prime256v1" &&
   ok "create still generates key_algorithm" || bad "create key algorithm"
 
 # --- renew reads the next generation's parameters from the file ---
@@ -1272,13 +1284,13 @@ printf '%s' "$OUT" | grep -q "^CA E1 " &&
 m create client --cn c.multi.ca --san=email:c@multi.ca >/dev/null 2>&1 &&
   ok "multi create client after add" || bad "multi create client"
 openssl verify -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/s.multi.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/server/s.multi.ca.crt" >/dev/null 2>&1 &&
   ok "server leaf chains through the tls CA" || bad "server leaf chain"
 openssl verify -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/mtls-e1.pem" "$MPKI/ee/c.multi.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$MPKI/ca/mtls-e1.pem" "$MPKI/ee/client/c.multi.ca.crt" >/dev/null 2>&1 &&
   ok "client leaf chains through the mtls CA" || bad "client leaf chain"
 openssl verify -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/c.multi.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/client/c.multi.ca.crt" >/dev/null 2>&1 &&
   bad "client leaf verified under the wrong CA" ||
   ok "client leaf does not chain through the tls CA"
 # Each CA's own EE valid_days applies, not one global policy.
@@ -1351,7 +1363,7 @@ NONCE="$(m get nonce --id p@multi.ca 2>/dev/null)"
 m sign email --id p@multi.ca --nonce "$NONCE" --csr "$WORK/p.csr" >/dev/null 2>&1 &&
   ok "sign email from a CSR" || bad "sign email"
 m get email --cn p@multi.ca >"$WORK/p.crt" 2>/dev/null
-[ -f "$MPKI/ee/p@multi.ca.key" ] &&
+[ -e "$MPKI/ee/email" ] &&
   bad "an email private key landed in the store" ||
   ok "no email private key under ee/"
 
@@ -1404,10 +1416,10 @@ openssl verify -purpose sslserver -CAfile "$MPKI/ca/ets-root-e1.pem" \
   ok "email leaf rejected for sslserver"
 # ...and the server leaf is the reverse.
 openssl verify -purpose sslserver -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/s.multi.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/server/s.multi.ca.crt" >/dev/null 2>&1 &&
   ok "server leaf verifies for sslserver" || bad "server sslserver verify"
 openssl verify -purpose smimesign -CAfile "$MPKI/ca/ets-root-e1.pem" \
-  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/s.multi.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$MPKI/ca/ca-e1.pem" "$MPKI/ee/server/s.multi.ca.crt" >/dev/null 2>&1 &&
   bad "server leaf verified as S/MIME" || ok "server leaf rejected for smimesign"
 
 # Each CA carries the EKUs of the profiles it lists, and nothing else. The
@@ -1464,7 +1476,7 @@ openssl x509 -in "$WORK/pki-nc/ca/ca-e1.pem" -noout -ext nameConstraints 2>/dev/
 n create server --cn in.example.ca >/dev/null 2>&1 &&
   ok "a name inside the subtree is issued" || bad "in-subtree name refused"
 openssl verify -CAfile "$WORK/pki-nc/ca/ets-root-e1.pem" \
-  -untrusted "$WORK/pki-nc/ca/ca-e1.pem" "$WORK/pki-nc/ee/in.example.ca.crt" \
+  -untrusted "$WORK/pki-nc/ca/ca-e1.pem" "$WORK/pki-nc/ee/server/in.example.ca.crt" \
   >/dev/null 2>&1 && ok "the in-subtree leaf verifies" || bad "in-subtree verify"
 n create server --cn ip.example.ca --san=ip:10.81.12.2 >/dev/null 2>&1 &&
   bad "IP SAN under a constrained CA issued" ||
@@ -1508,7 +1520,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
 u create client --cn wl --san=uri:https://example.ca/app >/dev/null 2>&1 &&
   ok "a URI inside the subtree is issued" || bad "in-subtree URI refused"
 openssl verify -CAfile "$WORK/pki-uri/ca/ets-root-e1.pem" \
-  -untrusted "$WORK/pki-uri/ca/ca-e1.pem" "$WORK/pki-uri/ee/wl.crt" \
+  -untrusted "$WORK/pki-uri/ca/ca-e1.pem" "$WORK/pki-uri/ee/client/wl.crt" \
   >/dev/null 2>&1 && ok "the in-subtree URI leaf verifies" || bad "in-subtree URI verify"
 u create client --cn far --san=uri:https://example.com/app >/dev/null 2>&1
 [ $? -eq 4 ] && ok "a URI outside the subtree is refused (exit 4)" ||
@@ -1583,7 +1595,7 @@ openssl x509 -in "$MPKI/ca/svid-e1.pem" -noout -ext nameConstraints 2>/dev/null 
 
 m create svid --cn web --san=uri:spiffe://multi.ca/ns/prod/sa/web >/dev/null 2>&1 &&
   ok "create svid" || bad "create svid"
-SVID="$MPKI/ee/web.crt"
+SVID="$MPKI/ee/svid/web.crt"
 openssl x509 -in "$SVID" -noout -ext extendedKeyUsage 2>/dev/null |
   grep "Web Server" | grep -q "Web Client" &&
   ok "svid EKU is serverAuth and clientAuth (X509-SVID 4.4)" || bad "svid EKU"

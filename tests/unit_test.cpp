@@ -22,13 +22,6 @@
 #include "util.h"
 #include "x509ext.h"
 
-TEST_CASE("slug lowercases and hyphenates") {
-  CHECK(util::slug("ETS Root E1") == "ets-root-e1");
-  CHECK(util::slug("CA E1") == "ca-e1");
-  CHECK(util::slug("already-lower") == "already-lower");
-  CHECK(util::slug("") == "");
-}
-
 TEST_CASE("cn_key: the form two CNs are compared in") {
   CHECK(util::cn_key("Bob") == "bob");
   // RFC 5280 7.1: case folded, insignificant spaces gone.
@@ -1200,7 +1193,8 @@ TEST_CASE(
   // The new generation issues, with its own key.
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "new.ut.ca", {}));
   CHECK(sig(Botan::X509_Certificate(
-            (t.dir / "ee" / "new.ut.ca.crt").string())) == "ECDSA/SHA-384");
+            (t.dir / "ee" / "server" / "new.ut.ca.crt").string())) ==
+        "ECDSA/SHA-384");
   // The retiring one still answers for what it issued, with its P-256 key.
   REQUIRE(ca::revoke(*eff, t.dir, kPass, "server", "old.ut.ca", "superseded"));
   REQUIRE(ca::refresh_crl(*eff, t.dir, kPass));
@@ -1403,9 +1397,11 @@ TEST_CASE("ca::renew_signing_ca rotates the issuer, keeping the predecessor") {
 
   // New issuance chains to the successor; the old leaf still names E1.
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "new.ut.ca", {}));
-  Botan::X509_Certificate fresh((t.dir / "ee" / "new.ut.ca.crt").string());
+  Botan::X509_Certificate fresh(
+      (t.dir / "ee" / "server" / "new.ut.ca.crt").string());
   CHECK(fresh.issuer_dn() == e2.subject_dn());
-  Botan::X509_Certificate old((t.dir / "ee" / "old.ut.ca.crt").string());
+  Botan::X509_Certificate old(
+      (t.dir / "ee" / "server" / "old.ut.ca.crt").string());
   CHECK(old.issuer_dn() == e1.subject_dn());
 
   // Revoking the old leaf must land on E1's CRL, not the active one's.
@@ -1579,6 +1575,68 @@ TEST_CASE("ca: a CN is at most 64 characters") {
   CHECK(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", repeat("n", 64)));
 }
 
+TEST_CASE("ca: an artifact pair per profile and comparison key") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  namespace fs = std::filesystem;
+  const fs::path ee = t.dir / "ee";
+  auto slurp = [](const fs::path &p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  auto client = [&](const std::string &cn) {
+    return ca::issue_ee(*eff, t.dir, kPass, "client", cn,
+                        {{ca::San::Type::Dns, "c.ut.ca"}});
+  };
+
+  // The same CN under two profiles: a key each.
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "foo.ut.ca", {}));
+  const std::string server_key = slurp(ee / "server" / "foo.ut.ca.key");
+  REQUIRE_FALSE(server_key.empty());
+  REQUIRE(client("foo.ut.ca"));
+  CHECK(slurp(ee / "server" / "foo.ut.ca.key") == server_key);
+  CHECK(fs::exists(ee / "client" / "foo.ut.ca.key"));
+  CHECK_FALSE(fs::exists(ee / "foo.ut.ca.key"));
+  CHECK(fs::status(ee / "client").permissions() == fs::perms::owner_all);
+
+  // Two names that used to share one file.
+  REQUIRE(client("a b"));
+  REQUIRE(client("a-b"));
+  REQUIRE(fs::exists(ee / "client" / "a%20b.key"));
+  CHECK(slurp(ee / "client" / "a%20b.key") != slurp(ee / "client" / "a-b.key"));
+
+  // A successor takes its predecessor's place.
+  const std::string first = slurp(ee / "client" / "a-b.key");
+  REQUIRE(ca::revoke(*eff, t.dir, kPass, "client", "a-b", "superseded"));
+  REQUIRE(client("a-b"));
+  CHECK(slurp(ee / "client" / "a-b.key") != first);
+
+  // A name too long for a file is cut, and stays the name of its subject.
+  std::string wide;
+  for (int i = 0; i < 64; ++i)
+    wide += "\xC3\xA4";
+  const std::string stem = util::artifact_stem(util::cn_key(wide));
+  REQUIRE(stem.contains('~'));
+  REQUIRE(client(wide));
+  CHECK(fs::exists(ee / "client" / (stem + ".key")));
+  CHECK(fs::exists(ee / "client" / (stem + ".crt")));
+
+  // Nothing is signed for a pair that could not be delivered.
+  auto issued = [&] {
+    store::Database db((t.dir / "ca-store.db").string());
+    auto q = db.stmt("SELECT COUNT(*) FROM cert_index WHERE kind='server'");
+    REQUIRE(q->step());
+    return q->get_size_t(0);
+  };
+  const auto before = issued();
+  fs::remove_all(ee / "server");
+  std::ofstream(ee / "server") << "not a directory";
+  CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "blocked.ut.ca", {}));
+  CHECK(issued() == before);
+}
+
 TEST_CASE("ca: a server CN is a DNS name, issued and matched in lowercase") {
   TempPki t;
   REQUIRE(ca::init(t.config, t.dir, kPass));
@@ -1601,7 +1659,8 @@ TEST_CASE("ca: a server CN is a DNS name, issued and matched in lowercase") {
 
   // The subject CN is the dNSName Botan put in the SAN, letter for letter.
   REQUIRE(server("Up.UT.ca"));
-  const Botan::X509_Certificate leaf((t.dir / "ee" / "up.ut.ca.crt").string());
+  const Botan::X509_Certificate leaf(
+      (t.dir / "ee" / "server" / "up.ut.ca.crt").string());
   CHECK(leaf.subject_dn().get_attribute("X520.CommonName") == V{"up.ut.ca"});
   CHECK(leaf.subject_alt_name().dns_names().begin()->to_string() == "up.ut.ca");
   CHECK(indexed("server") == V{"up.ut.ca"});
@@ -1684,7 +1743,8 @@ TEST_CASE("ca: the svid profile issues X509-SVIDs for the CA's trust domain") {
   };
 
   REQUIRE(svid("web", {{T::Uri, "spiffe://unit.ca/ns/prod/sa/web"}}));
-  const Botan::X509_Certificate leaf((t.dir / "ee" / "web.crt").string());
+  const Botan::X509_Certificate leaf(
+      (t.dir / "ee" / "svid" / "web.crt").string());
   // X509-SVID 4.4: both purposes when the extension is present.
   CHECK(leaf.extended_key_usage() ==
         std::vector<Botan::OID>{Botan::OID("1.3.6.1.5.5.7.3.1"),
@@ -1773,7 +1833,8 @@ TEST_CASE("ca::detail::release_ee refuses what its chain does not validate") {
   REQUIRE(sign.has_value());
 
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "ok.unit.ca", {}));
-  const Botan::X509_Certificate ok((t.dir / "ee" / "ok.unit.ca.crt").string());
+  const Botan::X509_Certificate ok(
+      (t.dir / "ee" / "server" / "ok.unit.ca.crt").string());
   CHECK(ca::detail::release_ee(ok, *sign, *root));
 
   // Leaves signed here directly, past the pre-sign check: the safety net
@@ -1949,7 +2010,7 @@ TEST_CASE("ca: CertificatePolicies follow [ca.<purpose>] policies") {
     REQUIRE(eff.has_value());
     CHECK(eff->cas.at("tls").policies == t.config.cas.at("tls").policies);
     REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "pol.ut.ca", {}));
-    CHECK(policies_of(t.dir / "ee" / "pol.ut.ca.crt") ==
+    CHECK(policies_of(t.dir / "ee" / "server" / "pol.ut.ca.crt") ==
           std::vector<std::string>{"1.3.6.1.4.1.32473.1.1"});
     // The root is the trust anchor: no policies of its own.
     CHECK(policies_of(t.dir / "ca" / "ut-root-e1.pem").empty());
@@ -1966,7 +2027,7 @@ TEST_CASE("ca: CertificatePolicies follow [ca.<purpose>] policies") {
     REQUIRE(eff.has_value());
     CHECK(eff->cas.at("tls").policies == t.config.cas.at("tls").policies);
     REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "two.ut.ca", {}));
-    CHECK(policies_of(t.dir / "ee" / "two.ut.ca.crt") ==
+    CHECK(policies_of(t.dir / "ee" / "server" / "two.ut.ca.crt") ==
           std::vector<std::string>{"1.2.3.4", "2.23.140.1.2.1"});
   }
   {
@@ -1978,7 +2039,7 @@ TEST_CASE("ca: CertificatePolicies follow [ca.<purpose>] policies") {
     auto eff = ca::load_config(t.dir);
     REQUIRE(eff.has_value());
     REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "none.ut.ca", {}));
-    CHECK(policies_of(t.dir / "ee" / "none.ut.ca.crt").empty());
+    CHECK(policies_of(t.dir / "ee" / "server" / "none.ut.ca.crt").empty());
   }
 }
 
@@ -1996,7 +2057,8 @@ TEST_CASE("ca: revocation is CRL-only - no OCSP pointers anywhere") {
   CHECK_FALSE(sign.crl_distribution_point_uris().empty());
 
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "aia.ut.ca", {}));
-  Botan::X509_Certificate ee((t.dir / "ee" / "aia.ut.ca.crt").string());
+  Botan::X509_Certificate ee(
+      (t.dir / "ee" / "server" / "aia.ut.ca.crt").string());
   CHECK(ee.ocsp_responder_uris().empty());
   CHECK(ee.ca_issuer_uris().size() == 1);
   CHECK_FALSE(ee.crl_distribution_point_uris().empty());
@@ -2229,7 +2291,8 @@ TEST_CASE("ca::config_apply moves the file's policy into the store") {
 
   // Issuance runs on it at once.
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "server", "ap.ut.ca", {}));
-  const Botan::X509_Certificate leaf((t.dir / "ee" / "ap.ut.ca.crt").string());
+  const Botan::X509_Certificate leaf(
+      (t.dir / "ee" / "server" / "ap.ut.ca.crt").string());
   CHECK(leaf.not_after().time_since_epoch() -
             leaf.not_before().time_since_epoch() ==
         120ULL * 24 * 60 * 60);
@@ -2418,7 +2481,8 @@ TEST_CASE("the signature digest follows the signing key") {
           c.root_sig);
     // Signed by the issuing CA key.
     CHECK(sig(Botan::X509_Certificate(
-              (t.dir / "ee" / "md.ut.ca.crt").string())) == c.ca_sig);
+              (t.dir / "ee" / "server" / "md.ut.ca.crt").string())) ==
+          c.ca_sig);
     CHECK(sig(Botan::X509_CRL((ca_dir / "ut-ca-e1.crl").string())) == c.ca_sig);
   }
 }
@@ -2440,7 +2504,7 @@ TEST_CASE("subjectKeyIdentifier is one fixed hash, whatever signs") {
       (t.dir / "ca" / "ut-root-e1.pem").string());
   const Botan::X509_Certificate sign((t.dir / "ca" / "ut-ca-e1.pem").string());
   const Botan::X509_Certificate leaf(
-      (t.dir / "ee" / "skid.ut.ca.crt").string());
+      (t.dir / "ee" / "server" / "skid.ut.ca.crt").string());
   for (const auto *c : {&root, &sign, &leaf}) {
     auto id = Botan::HashFunction::create_or_throw(app::skid_hash)
                   ->process<std::vector<uint8_t>>(c->subject_public_key_info());

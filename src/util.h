@@ -13,9 +13,6 @@
 
 namespace util {
 
-// "ETS Root E1" -> "ets-root-e1": lowercase, spaces turned into hyphens.
-std::string slug(const std::string &name);
-
 // The form two CNs are compared in: ASCII letters in lowercase, no leading
 // or trailing space, one space for a run of them - what RFC 5280 7.1 asks
 // of a name comparison, for ASCII. Other bytes are kept as they are.

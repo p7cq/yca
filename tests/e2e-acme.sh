@@ -93,7 +93,7 @@ w create server --cn acme-daemon --san dns:localhost >/dev/null 2>&1 &&
   ok "TLS cert for the daemon (bootstrap ceremony)" || bad "create acme-daemon"
 w get ca --cn root-ca >"$WORK/root.pem" 2>/dev/null &&
   ok "root exported" || bad "get ca root-ca"
-cat "$PKI/ee/acme-daemon.crt" "$PKI/ca/ca-e1.pem" >"$WORK/tls-chain.pem"
+cat "$PKI/ee/server/acme-daemon.crt" "$PKI/ca/ca-e1.pem" >"$WORK/tls-chain.pem"
 
 # --- start the daemon (TLS) and the http-01 webroot ---
 PORT=$((20000 + RANDOM % 20000))
@@ -104,7 +104,7 @@ DIR_URL="https://localhost:$PORT/acme/directory"
 "$WORK/yca-acme" --state "$WORK/acme.db" --listen "127.0.0.1:$PORT" \
   --url "https://localhost:$PORT" --yca "$BIN" --config "$CFG" \
   --store "$PKI" --id acme --http01-port "$VAPORT" --valid 90d \
-  --tls-cert "$WORK/tls-chain.pem" --tls-key "$PKI/ee/acme-daemon.key" \
+  --tls-cert "$WORK/tls-chain.pem" --tls-key "$PKI/ee/server/acme-daemon.key" \
   >"$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!
 mkdir -p "$WORK/webroot"
@@ -308,7 +308,7 @@ DIR2_URL="https://localhost:$PORT2/acme/directory"
 "$WORK/yca-acme" --state "$WORK/acme-nc.db" --listen "127.0.0.1:$PORT2" \
   --url "https://localhost:$PORT2" --yca "$BIN" --config "$NCFG" \
   --store "$NPKI" --id acme --http01-port "$VAPORT" \
-  --tls-cert "$WORK/tls-chain.pem" --tls-key "$PKI/ee/acme-daemon.key" \
+  --tls-cert "$WORK/tls-chain.pem" --tls-key "$PKI/ee/server/acme-daemon.key" \
   >"$WORK/daemon-nc.log" 2>&1 &
 DAEMON2_PID=$!
 up=""

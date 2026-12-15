@@ -364,7 +364,7 @@ See `man yca` (including its OPERATOR WRAPPER section) and
   ```bash
   yca create server --cn host.example.ca
   yca get server --cn host.example.ca --chain > host.pem
-  sudo install -m 600 -o <owner> /var/lib/yca/store/ee/host.example.ca.key \
+  sudo install -m 600 -o <owner> /var/lib/yca/store/ee/server/host.example.ca.key \
       /path/to/host.key
   ```
 

@@ -126,7 +126,7 @@ yca create server --cn $(hostname) --valid 15m
 
 yca get server --cn $(hostname) --chain | \
   sudo tee /etc/yca/acme/fullchain.pem > /dev/null
-sudo install -m 600 /var/lib/yca/store/ee/$(hostname).key /etc/yca/acme/key.pem
+sudo install -m 600 /var/lib/yca/store/ee/server/$(hostname).key /etc/yca/acme/key.pem
 sudo chmod 600 /etc/yca/acme/fullchain.pem
 
 sudo systemctl restart nginx.service

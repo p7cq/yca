@@ -153,7 +153,7 @@ spki_uncompressed "$PKI/ca/ca-e1.pem" &&
 # --- issuance + chain (signature made by the token) ---
 w create server --cn server.ca >/dev/null 2>&1 && ok "create server" || bad "create server"
 openssl verify -CAfile "$PKI/ca/ets-root-e1.pem" \
-  -untrusted "$PKI/ca/ca-e1.pem" "$PKI/ee/server.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$PKI/ca/ca-e1.pem" "$PKI/ee/server/server.ca.crt" >/dev/null 2>&1 &&
   ok "EE chain verifies to root" || bad "chain verify failed"
 
 # --- the module path is an applied setting, moved with config apply ---
@@ -265,7 +265,7 @@ grep -q "using existing token keypair 'sr-root-e1'" "$LOG" &&
 ) &&
   ok "create with only the signing token" || bad "create touched the root token"
 openssl verify -CAfile "$SPKI/ca/sr-root-e1.pem" \
-  -untrusted "$SPKI/ca/sr-ca-e1.pem" "$SPKI/ee/split.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$SPKI/ca/sr-ca-e1.pem" "$SPKI/ee/server/split.ca.crt" >/dev/null 2>&1 &&
   ok "split EE chain verifies" || bad "split chain verify failed"
 (
   export CA_HSM_ROOT_PIN=9999
@@ -321,7 +321,7 @@ if command -v pkcs11-tool >/dev/null 2>&1; then
 fi
 w2n create server --cn gen3.split.ca >/dev/null 2>&1 &&
   openssl verify -CAfile "$SPKI/ca/sr-root-e1.pem" \
-    -untrusted "$SPKI/ca/sr-ca-e3.pem" "$SPKI/ee/gen3.split.ca.crt" \
+    -untrusted "$SPKI/ca/sr-ca-e3.pem" "$SPKI/ee/server/gen3.split.ca.crt" \
     >/dev/null 2>&1 &&
   ok "issuance with the key on the new token" || bad "issuance after the move"
 w2n revoke server --cn gen2.split.ca >/dev/null 2>&1 &&
@@ -384,7 +384,7 @@ fi
 ) &&
   ok "create with no token PIN" || bad "create wanted a PIN"
 openssl verify -CAfile "$HPKI/ca/hy-root-e1.pem" \
-  -untrusted "$HPKI/ca/hy-ca-e1.pem" "$HPKI/ee/hy.ca.crt" >/dev/null 2>&1 &&
+  -untrusted "$HPKI/ca/hy-ca-e1.pem" "$HPKI/ee/server/hy.ca.crt" >/dev/null 2>&1 &&
   ok "hybrid EE chain verifies" || bad "hybrid chain verify failed"
 (
   export CA_STORE_PASSPHRASE=wrong

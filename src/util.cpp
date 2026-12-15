@@ -3,7 +3,6 @@
 
 #include "util.h"
 
-#include <cctype>
 #include <string_view>
 
 #include <botan/botan_all.h>
@@ -11,16 +10,6 @@
 #include "app.h"
 
 namespace util {
-
-std::string slug(const std::string &name) {
-  std::string s;
-  s.reserve(name.size());
-  for (char c : name)
-    s.push_back(c == ' ' ? '-'
-                         : static_cast<char>(
-                               std::tolower(static_cast<unsigned char>(c))));
-  return s;
-}
 
 std::string cn_key(std::string_view cn) {
   std::string key;
