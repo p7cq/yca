@@ -125,6 +125,14 @@ bool has_control(std::string_view s) {
   return false;
 }
 
+std::size_t utf8_chars(std::string_view s) {
+  std::size_t n = 0;
+  for (char c : s)
+    if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
+      ++n;
+  return n;
+}
+
 bool ascii_graphic(const std::string &s) {
   if (s.empty())
     return false;

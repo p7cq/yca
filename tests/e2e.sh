@@ -209,6 +209,22 @@ w create server --cn case.example.ca >/dev/null 2>&1
   bad "a second active certificate through another spelling"
 w get server --cn CASE.EXAMPLE.CA >/dev/null 2>&1 &&
   ok "get finds it under any spelling" || bad "get by another spelling"
+# A CN is at most 64 characters (RFC 5280 ub-common-name).
+C64="$(printf '%064d' 0)"
+w create client --cn "$C64" --san=dns:c64.example.ca >/dev/null 2>&1 &&
+  ok "a 64-character CN is issued" || bad "64-character CN refused"
+CNERR="$(w create client --cn "${C64}0" --san=dns:c65.example.ca 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$CNERR" | grep -q "64 characters" &&
+  ok "a 65-character CN is refused with its reason" || bad "65-character CN: $CNERR"
+LONGHOST="$(printf '%055d' 0).example.ca"
+w create server --cn "$LONGHOST" >/dev/null 2>&1 &&
+  bad "a host name over 64 characters issued as CN" ||
+  ok "a host name over 64 characters is not a CN"
+w create server --cn long.example.ca --san=dns:"$LONGHOST" >/dev/null 2>&1 &&
+  w get server --cn long.example.ca 2>/dev/null |
+  openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -q "DNS:$LONGHOST" &&
+  ok "the longer host name is issued as a SAN under a shorter CN" ||
+  bad "long host name as a SAN"
 
 # --- get disambiguation ---
 w get server --cn foo.ca 2>/dev/null |
@@ -882,6 +898,15 @@ NONCE_CC="$(w get nonce --id user@example.ca 2>/dev/null)"
 [ "$(w sign server --id user@example.ca --nonce "$NONCE_CC" --csr "$WORK/case.csr" 2>/dev/null)" \
   = "csrcase.example.ca" ] &&
   ok "sign prints a server CN in lowercase" || bad "CSR server CN case"
+# The CN bound holds on the CSR path too, where it is a bad CSR: here the
+# CN is taken from the only dns SAN, which is too long to be one.
+openssl req -new -key "$WORK/ee.key" -out "$WORK/long.csr" -subj "/" \
+  -addext "subjectAltName=DNS:$LONGHOST" 2>/dev/null
+NONCE_L="$(w get nonce --id user@example.ca 2>/dev/null)"
+LERR="$(w sign server --id user@example.ca --nonce "$NONCE_L" --csr "$WORK/long.csr" 2>&1 >/dev/null)"
+[ $? -eq 6 ] && printf '%s' "$LERR" | grep -q "64 characters" &&
+  ok "a CSR whose CN would exceed 64 characters is refused (exit 6)" ||
+  bad "CSR with an over-long CN: $LERR"
 
 # policing: wrong key type, missing SAN (client), tampered CSR, wrong id
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \
@@ -992,6 +1017,12 @@ CA_STORE_PASSPHRASE=rotpass
 r create server --cn old.rot.ca >/dev/null 2>&1 &&
   ok "leaf under generation 1" || bad "leaf under generation 1"
 
+# A CA's CN is bounded like any other (RFC 5280 ub-common-name).
+r renew signing-ca --new-cn "$(printf '%065d' 0)" >/dev/null 2>&1 &&
+  bad "renew accepted a CA CN over 64 characters" ||
+  ok "renew refuses a CA CN over 64 characters"
+[ ! -e "$ROT/ca/ca-e2.pem" ] && ok "and creates no generation" ||
+  bad "a generation was created for the refused CN"
 NEWCN="$(r renew signing-ca --new-cn "CA E2" 2>/dev/null)"
 [ "$NEWCN" = "CA E2" ] &&
   ok "renew signing-ca prints the new CN" || bad "renew signing-ca: '$NEWCN'"

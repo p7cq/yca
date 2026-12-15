@@ -96,7 +96,9 @@ always get DNS:\fIcn\fR added, clients require at least one SAN. A
 [A\-Za\-z0\-9\-], 1..63 characters, no leading or trailing hyphen,
 optionally under one leading \fB*.\fR, IDN as punycode, and not an IPv4
 address (use \fBip\fR). Both are issued in lowercase, so another spelling
-of a server \fIcn\fR is the same certificate. A
+of a server \fIcn\fR is the same certificate. A \fIcn\fR is at most 64
+characters (RFC 5280); a longer host name can be a \fBdns\fR SAN under a
+shorter one. A
 \fBuri\fR SAN must be an absolute, printable-ASCII URI, at most one per
 certificate. One using the \fBspiffe\fR scheme, in any case, is a SPIFFE
 ID and is issued by \fIsvid\fR alone. An
@@ -132,7 +134,9 @@ rebuilt from the CA's own configuration, so a requested
 \fBorganizationName\fR or \fBcountryName\fR is replaced rather than kept.
 The \fBuri\fR rules of \fBcreate\fR apply, so a CSR carrying more than
 one URI SAN is refused. So is one whose subjectAltName holds a malformed
-name: none of its names is issued without the others.
+name: none of its names is issued without the others. So is one whose CN,
+taken from its first dns SAN when the subject has none, is longer than 64
+characters.
 \fB\-\-valid\fR behaves exactly as in \fBcreate\fR. Prints the CN on
 standard output for piping into \fBget\fR \fB\-\-cn \-\fR; writes nothing
 under \fBee/\fR (the private key stays with the requester).
@@ -173,7 +177,8 @@ Create the next generation of one issuing CA: a fresh key and the
 certificate \fB[ca.\fIp\fB]\fR describes in \fByca.toml\fR as it stands
 (key algorithm, lifetime, slug prefix, key backend and token, name
 constraints),
-under the new display name \fIcn\fR, signed by the active root, so this
+under the new display name \fIcn\fR (at most 64 characters, as any CN),
+signed by the active root, so this
 brings the root key online like a root CRL refresh. The file must be
 valid. The slug is derived (the CA's \fBslug_prefix\fR plus the
 generation) and with \fBpkcs11\fR the keypair is generated on the token

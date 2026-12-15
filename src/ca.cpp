@@ -1591,6 +1591,11 @@ bool renew_signing_ca(const cfg::Config &config, const fs::path &store_dir,
     log::error("--new-cn is required (the new generation's common name)");
     return false;
   }
+  if (utf8_chars(new_cn) > app::max_cn_chars) {
+    log::error("--new-cn must be at most {} characters (RFC 5280): '{}'",
+               app::max_cn_chars, new_cn);
+    return false;
+  }
 
   Botan::AutoSeeded_RNG rng;
   auto dbh = open_store(db);
@@ -1954,6 +1959,11 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
   // The CN names the files under ee/, so a '/' would write outside it.
   if (has_control(cn) || cn.contains('/')) {
     log::error("--cn must not contain control characters or '/': '{}'", cn);
+    return false;
+  }
+  if (utf8_chars(cn) > app::max_cn_chars) {
+    log::error("--cn must be at most {} characters (RFC 5280): '{}'",
+               app::max_cn_chars, cn);
     return false;
   }
   // The profile picks the issuer, and with it the EE policy: curve and
@@ -2348,6 +2358,12 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
   if (has_control(cn)) {
     log::error("CSR CN must not contain control characters: '{}'", cn);
     return false;
+  }
+  if (utf8_chars(cn) > app::max_cn_chars) {
+    log::error("CSR CN{} must be at most {} characters (RFC 5280): '{}'",
+               cns.empty() ? ", taken from its first dns SAN," : "",
+               app::max_cn_chars, cn);
+    return Refusal::BadCsr;
   }
   if (req->subject_dn().count() > 1)
     log::warn("ignoring the CSR's subject attributes other than the CN; the "

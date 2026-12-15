@@ -548,6 +548,8 @@ REQUESTS_CA_BUNDLE=root.pem certbot revoke \
 certbot sends CN-less (SAN-only) CSRs; the CA derives the leaf CN from the
 first dns SAN (`CSR has no subject CN; using dns SAN ... as the CN` in
 yca.log). Registration, HTTP-01 issuance and revocation are all verified.
+A CN is at most 64 characters: an order whose CN, given or derived, is a
+longer name is refused at finalize with `badCSR`.
 
 ### Wildcards
 

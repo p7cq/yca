@@ -41,6 +41,9 @@ be all digits, so an IPv4 address goes in an `ip` SAN instead. Both are
 issued in lowercase, so `Host.Example.CA` and `host.example.ca` name the
 same server certificate.
 
+A CN is at most 64 characters, the bound RFC 5280 sets on it. A host name
+longer than that is issued as a `--san dns:` under a shorter CN.
+
 A `uri` SAN must be an absolute URI, at most one per certificate. A SPIFFE
 ID (the `spiffe` scheme, in any case) is issued by the `svid` profile
 alone and refused under every other one: see
@@ -70,7 +73,8 @@ from the CSR - every other requested extension (basicConstraints, keyUsage,
 EKU, ...) is ignored - the CA dictates the profile. A CSR is refused as a
 whole when one name in its subjectAltName is malformed (a DNS name or a
 URI host with `_`, for instance): the other names are not issued without
-it.
+it. So is one whose CN is longer than 64 characters; a CSR with no CN
+takes it from its first dns SAN.
 
 **Requester side** - generate the key and CSR with openssl. The key must be
 of one of the algorithms the issuing CA accepts: `csr_key_algorithms` in

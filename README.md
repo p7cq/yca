@@ -103,7 +103,8 @@ Constraints:
 - Key algorithms come from the set in [Limitations](#limitations);
   `csr_key_algorithms`, when present, includes `key_algorithm`.
 - Slug prefixes are lowercase `[a-z0-9.-]`; slug prefixes and CNs are
-  unique across all CAs, and no two prefixes differ only by digits.
+  unique across all CAs, and no two prefixes differ only by digits. A `cn`
+  is at most 64 characters.
 - Every `valid_days` is positive; the EE one is below its CA's and at
   most the strictest ceiling of the CA's profiles; every CA's is below
   the root's.

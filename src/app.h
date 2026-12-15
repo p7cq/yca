@@ -61,6 +61,9 @@ inline constexpr int default_list_limit = 50;
 // root validity the TLS BR allow (7.1.2.1.1).
 inline constexpr int max_ca_valid_days = 9132;
 
+// ub-common-name (RFC 5280 Appendix A): characters, not bytes.
+inline constexpr std::size_t max_cn_chars = 64;
+
 // The --valid floor: below 5 minutes clock skew makes a certificate dead
 // on arrival. The ceiling is the applied [ca.*.ee] valid_days (the
 // industry model: the CA sets a maximum, a request may always be shorter).

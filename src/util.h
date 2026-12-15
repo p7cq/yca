@@ -37,6 +37,10 @@ bool dns_safe(const std::string &s);
 // True if `s` holds an ASCII control character (below 0x20, or 0x7F).
 bool has_control(std::string_view s);
 
+// The number of characters in UTF-8 `s`: every byte that is not a
+// continuation byte starts one.
+std::size_t utf8_chars(std::string_view s);
+
 // True if `s` is non-empty, all printable ASCII (0x21..0x7E) - IA5-safe.
 bool ascii_graphic(const std::string &s);
 

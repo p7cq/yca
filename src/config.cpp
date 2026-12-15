@@ -270,7 +270,12 @@ load(const std::filesystem::path &path) {
   // specific to its kind.
   auto read_ca = [&](const toml::table &t, const std::string &sec,
                      CaFields &ca) {
-    get_str(t, sec, "cn", ca.cn); // DN-only: any UTF-8 is fine
+    // DN-only: any UTF-8 is fine.
+    if (get_str(t, sec, "cn", ca.cn) &&
+        util::utf8_chars(ca.cn) > app::max_cn_chars)
+      errs.push_back(std::format("[{}] cn: must be at most {} characters "
+                                 "(RFC 5280)",
+                                 sec, app::max_cn_chars));
     if (get_str(t, sec, "key_algorithm", ca.key_algorithm))
       check_key_algorithm(sec, "key_algorithm", ca.key_algorithm);
     if (get_int(t, sec, "valid_days", ca.valid_days) &&

@@ -637,6 +637,25 @@ TEST_CASE("cfg::load: a CA listing svid declares its trust domains") {
                      "cannot exceed 30, the ceiling of the 'svid' profile"));
 }
 
+TEST_CASE("cfg::load: a CA cn is at most 64 characters") {
+  auto ca_cn = [](const std::string &cn) {
+    return with("cn = \"CA E1\"", "cn = \"" + cn + "\"");
+  };
+  CHECK(loads(ca_cn(std::string(64, 'a'))));
+  CHECK(rejected_for(ca_cn(std::string(65, 'a')),
+                     "[ca.tls] cn: must be at most 64 characters"));
+  CHECK(rejected_for(
+      with("cn = \"ETS Root E1\"", "cn = \"" + std::string(65, 'a') + "\""),
+      "[root] cn: must be at most 64 characters"));
+  // Characters, not bytes: 64 two-byte characters are 128 bytes.
+  std::string wide;
+  for (int i = 0; i < 64; ++i)
+    wide += "\xC3\xA4";
+  CHECK(loads(ca_cn(wide)));
+  CHECK(rejected_for(ca_cn(wide + "\xC3\xA4"),
+                     "[ca.tls] cn: must be at most 64 characters"));
+}
+
 TEST_CASE("cfg::load: names are free-form UTF-8, slugs are strict ASCII") {
   // cn fields are DN-only (UTF8String): any script is legal.
   CHECK(loads(with("org_name = \"Example\"", "org_name = \"Компания 株\"")));
@@ -1447,6 +1466,52 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
                    "('server','client')");
   REQUIRE(q->step());
   CHECK(q->get_size_t(0) == 1);
+}
+
+TEST_CASE("ca: a CN is at most 64 characters") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  using T = ca::San::Type;
+  auto client = [&](const std::string &cn) {
+    return ca::issue_ee(*eff, t.dir, kPass, "client", cn,
+                        {{T::Dns, "c.ut.ca"}});
+  };
+  auto server = [&](const std::string &cn, const std::vector<ca::San> &sans) {
+    return ca::issue_ee(*eff, t.dir, kPass, "server", cn, sans);
+  };
+  auto repeat = [](std::string_view unit, int n) {
+    std::string s;
+    while (n-- > 0)
+      s += unit;
+    return s;
+  };
+
+  // RFC 5280 ub-common-name.
+  CHECK(client(repeat("a", 64)));
+  CHECK_FALSE(client(repeat("a", 65)));
+  // Characters, not bytes: 64 two-byte characters are 128 bytes.
+  CHECK(client(repeat("\xC3\xA4", 64)));
+  CHECK_FALSE(client(repeat("\xC3\xA4", 65)));
+  // A host name is no exception; a longer one is still issued as a SAN.
+  const std::string h64 = repeat("h", 58) + ".ut.ca";
+  const std::string h65 = repeat("h", 59) + ".ut.ca";
+  CHECK(server(h64, {}));
+  CHECK_FALSE(server(h65, {}));
+  CHECK(server("short.ut.ca", {{T::Dns, h65}}));
+
+  // A refusal signs nothing.
+  store::Database db((t.dir / "ca-store.db").string());
+  auto q = db.stmt("SELECT COUNT(*) FROM cert_index WHERE kind IN "
+                   "('server','client')");
+  REQUIRE(q->step());
+  CHECK(q->get_size_t(0) == 4);
+
+  // The CN of a CA generation is bounded the same way.
+  CHECK_FALSE(
+      ca::renew_signing_ca(t.config, t.dir, kPass, "tls", repeat("n", 65)));
+  CHECK(ca::renew_signing_ca(t.config, t.dir, kPass, "tls", repeat("n", 64)));
 }
 
 TEST_CASE("ca: a server CN is a DNS name, issued and matched in lowercase") {
