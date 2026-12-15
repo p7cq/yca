@@ -1449,6 +1449,51 @@ TEST_CASE("ca: a constrained CA issues only inside its name constraints") {
   CHECK(q->get_size_t(0) == 1);
 }
 
+TEST_CASE("ca: a server CN is a DNS name, issued and matched in lowercase") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  auto server = [&](const std::string &cn) {
+    return ca::issue_ee(*eff, t.dir, kPass, "server", cn, {});
+  };
+  store::Database db((t.dir / "ca-store.db").string());
+  auto indexed = [&](const std::string &kind) {
+    auto q = db.stmt("SELECT cn FROM cert_index WHERE kind=?1 AND "
+                     "status='active' ORDER BY cn");
+    q->bind(1, kind);
+    std::vector<std::string> cns;
+    while (q->step())
+      cns.push_back(q->get_str(0));
+    return cns;
+  };
+  using V = std::vector<std::string>;
+
+  // The subject CN is the dNSName Botan put in the SAN, letter for letter.
+  REQUIRE(server("Up.UT.ca"));
+  const Botan::X509_Certificate leaf((t.dir / "ee" / "up.ut.ca.crt").string());
+  CHECK(leaf.subject_dn().get_attribute("X520.CommonName") == V{"up.ut.ca"});
+  CHECK(leaf.subject_alt_name().dns_names().begin()->to_string() == "up.ut.ca");
+  CHECK(indexed("server") == V{"up.ut.ca"});
+
+  // Another spelling is the same name: one active certificate, one key.
+  CHECK(server("up.ut.ca").refusal == ca::Refusal::RenewalWindow);
+  CHECK(server("UP.UT.CA").refusal == ca::Refusal::RenewalWindow);
+  CHECK(indexed("server") == V{"up.ut.ca"});
+  CHECK(ca::revoke(*eff, t.dir, kPass, "server", "UP.ut.ca", "superseded"));
+  CHECK(indexed("server").empty());
+
+  // A row written before CNs were folded is still reached by its spelling.
+  REQUIRE(server("old.ut.ca"));
+  db.stmt("UPDATE cert_index SET cn='Old.UT.ca' WHERE cn='old.ut.ca'")->spin();
+  CHECK(ca::revoke(*eff, t.dir, kPass, "server", "Old.UT.ca", "superseded"));
+
+  // A free-form CN keeps its case.
+  REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "client", "Bob",
+                       {{ca::San::Type::Dns, "b.ut.ca"}}));
+  CHECK(indexed("client") == V{"Bob"});
+}
+
 TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {
   TempPki t;
   std::optional<cfg::Config> eff;

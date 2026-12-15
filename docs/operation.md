@@ -37,7 +37,9 @@ yca create svid --cn web --san uri:spiffe://example.ca/ns/prod/sa/web
 
 A `dns` SAN, and the CN of a server certificate, must be a DNS host name,
 optionally under one leading `*.`, IDN as punycode. The last label may not
-be all digits, so an IPv4 address goes in an `ip` SAN instead.
+be all digits, so an IPv4 address goes in an `ip` SAN instead. Both are
+issued in lowercase, so `Host.Example.CA` and `host.example.ca` name the
+same server certificate.
 
 A `uri` SAN must be an absolute URI, at most one per certificate. A SPIFFE
 ID (the `spiffe` scheme, in any case) is issued by the `svid` profile

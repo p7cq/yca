@@ -53,6 +53,14 @@ std::string lower(const std::string &s) {
   return r;
 }
 
+// The form a CN is issued and indexed in. A DNS name is case-insensitive
+// and Botan lowercases it in the dNSName SAN, so a profile whose CN is one
+// folds it too; any other CN is kept as given.
+std::string canonical_cn(const std::string &kind, const std::string &cn) {
+  const profile::Def *p = profile::find(kind);
+  return p && p->subject == profile::Subject::DnsCn ? lower(cn) : cn;
+}
+
 void set_perms(const std::filesystem::path &path, fs::perms p) {
   std::error_code ec;
   fs::permissions(path, p, ec);
@@ -689,14 +697,21 @@ std::string fmt_epoch(std::size_t e) {
 // (revoke again to clear the older one of an overlap).
 std::optional<std::string> active_fp(store::Database &db, const std::string &cn,
                                      const std::string &kind) {
-  auto q = db.stmt(
-      "SELECT fingerprint FROM cert_index WHERE cn=?1 AND kind=?2 AND "
-      "status='active' AND not_after>?3 ORDER BY not_before DESC LIMIT 1");
-  q->bind(1, cn);
-  q->bind(2, kind);
-  q->bind(3, now_epoch());
-  if (q->step())
-    return q->get_str(0);
+  // A row written before DNS-name CNs were folded keeps the spelling it was
+  // issued with, so that one is tried after the canonical form.
+  std::vector<std::string> keys{canonical_cn(kind, cn)};
+  if (keys.front() != cn)
+    keys.push_back(cn);
+  for (const auto &key : keys) {
+    auto q = db.stmt(
+        "SELECT fingerprint FROM cert_index WHERE cn=?1 AND kind=?2 AND "
+        "status='active' AND not_after>?3 ORDER BY not_before DESC LIMIT 1");
+    q->bind(1, key);
+    q->bind(2, kind);
+    q->bind(3, now_epoch());
+    if (q->step())
+      return q->get_str(0);
+  }
   return std::nullopt;
 }
 
@@ -1923,11 +1938,13 @@ bool check_valid_override(const cfg::SigningCa &ca, std::chrono::seconds v) {
 
 Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
                   const Secrets &secrets, const std::string &profile,
-                  const std::string &cn, const std::vector<San> &extra_sans,
+                  const std::string &requested_cn,
+                  const std::vector<San> &extra_sans,
                   std::optional<std::chrono::seconds> valid_override) {
   const profile::Def *prof = profile_def(profile);
   if (!prof)
     return false;
+  const std::string cn = canonical_cn(profile, requested_cn);
   // A profile whose key must never reach the CA is CSR-only: `create`
   // would generate it here and leave it on disk.
   if (prof->csr_only) {
@@ -2327,6 +2344,7 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     log::error("CSR has neither a subject CN nor a dns SAN");
     return false;
   }
+  cn = canonical_cn(profile, cn);
   if (has_control(cn)) {
     log::error("CSR CN must not contain control characters: '{}'", cn);
     return false;

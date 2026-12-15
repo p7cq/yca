@@ -197,6 +197,18 @@ w create client --cn foo.ca --san=dns:foo.ca >/dev/null 2>&1 &&
 w create server --cn foo.ca >/dev/null 2>&1 &&
   bad "duplicate active server foo.ca accepted" ||
   ok "duplicate active server foo.ca rejected"
+# A server CN is a DNS name: one spelling in the certificate and the index,
+# whatever the request's.
+w create server --cn Case.Example.CA >/dev/null 2>&1 &&
+  ok "server CN with uppercase letters" || bad "server Case.Example.CA"
+w get server --cn case.example.ca 2>/dev/null |
+  openssl x509 -noout -subject 2>/dev/null | grep -q "CN=case.example.ca$" &&
+  ok "the CN is issued in lowercase, as its dNSName" || bad "server CN case"
+w create server --cn case.example.ca >/dev/null 2>&1
+[ $? -eq 3 ] && ok "another spelling is the same name (exit 3)" ||
+  bad "a second active certificate through another spelling"
+w get server --cn CASE.EXAMPLE.CA >/dev/null 2>&1 &&
+  ok "get finds it under any spelling" || bad "get by another spelling"
 
 # --- get disambiguation ---
 w get server --cn foo.ca 2>/dev/null |
@@ -863,6 +875,13 @@ NONCE_NC="$(w get nonce --id user@example.ca 2>/dev/null)"
 [ "$(w sign server --id user@example.ca --nonce "$NONCE_NC" --csr "$WORK/nocn.csr" 2>/dev/null)" \
   = "nocn.example.ca" ] &&
   ok "CN-less CSR: CN derived from dns SAN" || bad "CN-less CSR"
+# A server CN from a CSR is folded like one given to create.
+openssl req -new -key "$WORK/ee.key" -out "$WORK/case.csr" \
+  -subj "/CN=CsrCase.Example.CA" 2>/dev/null
+NONCE_CC="$(w get nonce --id user@example.ca 2>/dev/null)"
+[ "$(w sign server --id user@example.ca --nonce "$NONCE_CC" --csr "$WORK/case.csr" 2>/dev/null)" \
+  = "csrcase.example.ca" ] &&
+  ok "sign prints a server CN in lowercase" || bad "CSR server CN case"
 
 # policing: wrong key type, missing SAN (client), tampered CSR, wrong id
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \

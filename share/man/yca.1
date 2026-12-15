@@ -95,7 +95,8 @@ always get DNS:\fIcn\fR added, clients require at least one SAN. A
 \fBdns\fR SAN, and a server \fIcn\fR, must be a DNS host name: labels of
 [A\-Za\-z0\-9\-], 1..63 characters, no leading or trailing hyphen,
 optionally under one leading \fB*.\fR, IDN as punycode, and not an IPv4
-address (use \fBip\fR). A
+address (use \fBip\fR). Both are issued in lowercase, so another spelling
+of a server \fIcn\fR is the same certificate. A
 \fBuri\fR SAN must be an absolute, printable-ASCII URI, at most one per
 certificate. One using the \fBspiffe\fR scheme, in any case, is a SPIFFE
 ID and is issued by \fIsvid\fR alone. An
