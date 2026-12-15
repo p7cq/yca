@@ -6,6 +6,8 @@
 #include <cctype>
 #include <string_view>
 
+#include <botan/botan_all.h>
+
 #include "app.h"
 
 namespace util {
@@ -18,6 +20,53 @@ std::string slug(const std::string &name) {
                          : static_cast<char>(
                                std::tolower(static_cast<unsigned char>(c))));
   return s;
+}
+
+std::string cn_key(std::string_view cn) {
+  std::string key;
+  key.reserve(cn.size());
+  for (char c : cn) {
+    if (c == ' ') {
+      if (!key.empty() && key.back() != ' ')
+        key.push_back(' ');
+    } else {
+      key.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a')
+                                         : c);
+    }
+  }
+  if (!key.empty() && key.back() == ' ')
+    key.pop_back();
+  return key;
+}
+
+std::string artifact_stem(std::string_view key) {
+  static constexpr std::string_view kHex = "0123456789abcdef";
+  std::string stem;
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    const auto u = static_cast<unsigned char>(key[i]);
+    const bool plain = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') ||
+                       u == '_' || ((u == '.' || u == '-') && i > 0);
+    if (plain) {
+      stem.push_back(static_cast<char>(u));
+    } else {
+      stem.push_back('%');
+      stem.push_back(kHex[u >> 4]);
+      stem.push_back(kHex[u & 0x0F]);
+    }
+  }
+  if (stem.size() <= app::artifact_stem_max)
+    return stem;
+
+  // '~' and 16 hex digits take the last 17 bytes; the cut backs off so
+  // that it does not split a %xx.
+  std::size_t cut = app::artifact_stem_max - 17;
+  if (stem[cut - 1] == '%')
+    cut -= 1;
+  else if (stem[cut - 2] == '%')
+    cut -= 2;
+  const auto digest =
+      Botan::HashFunction::create_or_throw("SHA-256")->process(key);
+  return stem.substr(0, cut) + '~' + Botan::hex_encode(digest.data(), 8, false);
 }
 
 std::optional<uint32_t> parse_ipv4(const std::string &s) {

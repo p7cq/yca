@@ -16,6 +16,17 @@ namespace util {
 // "ETS Root E1" -> "ets-root-e1": lowercase, spaces turned into hyphens.
 std::string slug(const std::string &name);
 
+// The form two CNs are compared in: ASCII letters in lowercase, no leading
+// or trailing space, one space for a run of them - what RFC 5280 7.1 asks
+// of a name comparison, for ASCII. Other bytes are kept as they are.
+std::string cn_key(std::string_view cn);
+
+// A file name stem for a comparison key, the same on every filesystem:
+// bytes in [a-z0-9._-] as they are, any other as %xx, a leading '.' or '-'
+// too. Over app::artifact_stem_max it is cut and ends in '~' and 16 hex
+// digits of the SHA-256 of the key; '~' appears in no other stem.
+std::string artifact_stem(std::string_view key);
+
 // Parses a dotted IPv4 string into a host-order uint32; nullopt if malformed.
 std::optional<uint32_t> parse_ipv4(const std::string &s);
 

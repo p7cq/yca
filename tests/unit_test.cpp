@@ -29,6 +29,71 @@ TEST_CASE("slug lowercases and hyphenates") {
   CHECK(util::slug("") == "");
 }
 
+TEST_CASE("cn_key: the form two CNs are compared in") {
+  CHECK(util::cn_key("Bob") == "bob");
+  // RFC 5280 7.1: case folded, insignificant spaces gone.
+  CHECK(util::cn_key("Bob  Smith") == "bob smith");
+  CHECK(util::cn_key("  Bob   Smith ") == "bob smith");
+  CHECK(util::cn_key("host.example.ca") == "host.example.ca");
+  CHECK(util::cn_key("") == "");
+  CHECK(util::cn_key("   ") == "");
+  // Two names, not one.
+  CHECK(util::cn_key("a b") != util::cn_key("a-b"));
+  CHECK(util::cn_key("a b") != util::cn_key("ab"));
+  // ASCII only: the bytes of any other character stay as they are.
+  CHECK(util::cn_key("\xC3\x84RZTE") == "\xC3\x84rzte");
+  for (const std::string cn : {"Bob  Smith", " a  B ", "\xC3\x84 X", "x"}) {
+    CAPTURE(cn);
+    CHECK(util::cn_key(util::cn_key(cn)) == util::cn_key(cn));
+  }
+}
+
+TEST_CASE("artifact_stem: a file name for every comparison key") {
+  CHECK(util::artifact_stem("host.example.ca") == "host.example.ca");
+  CHECK(util::artifact_stem("bob smith") == "bob%20smith");
+  CHECK(util::artifact_stem("*.example.ca") == "%2a.example.ca");
+  CHECK(util::artifact_stem(".hidden") == "%2ehidden");
+  CHECK(util::artifact_stem("-rf") == "%2drf");
+  CHECK(util::artifact_stem("100%") == "100%25");
+  CHECK(util::artifact_stem("a/b") == "a%2fb");
+  CHECK(util::artifact_stem("\xC3\xA4") == "%c3%a4");
+
+  // Injective, and nothing a path or a shell trips on.
+  std::vector<std::string> stems;
+  for (const std::string key :
+       {"a b", "a-b", "a%20b", "a_b", "a.b", "ab", "a~b", "a  b", "a/b", "A",
+        "a", ".a", "-a", "%2ea", "\xC3\xA4", "%c3%a4"}) {
+    CAPTURE(key);
+    const std::string stem = util::artifact_stem(key);
+    CHECK(std::ranges::find(stems, stem) == stems.end());
+    CHECK(stem.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-%") ==
+          std::string::npos);
+    CHECK(stem.front() != '.');
+    CHECK(stem.front() != '-');
+    stems.push_back(stem);
+  }
+
+  // Over the budget a name is cut and told apart by a hash of the whole
+  // key: the same key lands on the same name, another one does not.
+  const std::size_t max = app::artifact_stem_max;
+  CHECK(util::artifact_stem(std::string(max, 'a')) == std::string(max, 'a'));
+  const std::string cut = util::artifact_stem(std::string(max + 1, 'a'));
+  CHECK(cut.size() == max);
+  CHECK(cut.find('~') == max - 17);
+  CHECK(cut == util::artifact_stem(std::string(max + 1, 'a')));
+  CHECK(cut != util::artifact_stem(std::string(max + 2, 'a')));
+  std::string wide; // 64 characters of four bytes: 768 bytes once encoded
+  for (int i = 0; i < 64; ++i)
+    wide += "\xF0\x9F\x98\x80";
+  CHECK(util::artifact_stem(wide).size() <= max);
+  CHECK(util::artifact_stem(wide) != util::artifact_stem(wide + "a"));
+  // An escape is never split: the cut backs off to before its '%'.
+  const std::string split =
+      std::string(max - 18, 'a') + " " + std::string(40, 'a');
+  CHECK(util::artifact_stem(split).substr(0, max - 17) ==
+        std::string(max - 18, 'a') + "~");
+}
+
 TEST_CASE("parse_ipv4 accepts valid addresses") {
   CHECK(util::parse_ipv4("0.0.0.0") == 0u);
   CHECK(util::parse_ipv4("10.0.0.5") == 0x0A000005u);
