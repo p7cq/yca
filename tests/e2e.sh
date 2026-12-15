@@ -221,6 +221,19 @@ w create server --cn case.example.ca >/dev/null 2>&1
   bad "a second active certificate through another spelling"
 w get server --cn CASE.EXAMPLE.CA >/dev/null 2>&1 &&
   ok "get finds it under any spelling" || bad "get by another spelling"
+# One active certificate per name as RFC 5280 compares it, without case or
+# insignificant spaces. The certificate keeps the CN as requested.
+w create client --cn "Bob Smith" --san=dns:bob.example.ca >/dev/null 2>&1 &&
+  ok "client 'Bob Smith'" || bad "client 'Bob Smith'"
+w create client --cn "bob  smith" --san=dns:bob.example.ca >/dev/null 2>&1
+[ $? -eq 3 ] && ok "another spelling of a free-form CN is the same subject (exit 3)" ||
+  bad "a second active certificate through another spelling of a client CN"
+w get client --cn "BOB SMITH" 2>/dev/null |
+  openssl x509 -noout -subject 2>/dev/null | grep -q "CN=Bob Smith$" &&
+  ok "get finds it under any spelling, with the CN as issued" ||
+  bad "get client by another spelling"
+w list --cn "bob smith" 2>/dev/null | grep -q "Bob Smith" &&
+  ok "list --cn finds it under any spelling" || bad "list --cn by another spelling"
 # A CN is at most 64 characters (RFC 5280 ub-common-name).
 C64="$(printf '%064d' 0)"
 w create client --cn "$C64" --san=dns:c64.example.ca >/dev/null 2>&1 &&
@@ -989,17 +1002,20 @@ if command -v sqlite3 >/dev/null 2>&1; then
   sqlite3 "$PKIV/ca-store.db" 'PRAGMA user_version = 0' # as 0.7.x left it
   ERR="$(v create server --cn old.example.ca 2>&1 >/dev/null)" &&
     bad "older store accepted" || ok "older store refused"
-  printf '%s' "$ERR" | grep -q "ca-store.db is incompatible with this version of yca (schema version 0, expected 1)" &&
+  printf '%s' "$ERR" | grep -q "ca-store.db is incompatible with this version of yca (schema version 0, expected 2)" &&
     ok "older store refusal names the versions" || bad "older store error: '$ERR'"
   ERR="$(v init 2>&1 >/dev/null)" &&
     bad "init over an older store accepted" || ok "init over an older store refused"
   printf '%s' "$ERR" | grep -q "incompatible with this version of yca" &&
     ok "init does not call an older store uninitialized" ||
     bad "init over an older store: '$ERR'"
+  sqlite3 "$PKIV/ca-store.db" 'PRAGMA user_version = 1' # as 0.8.x left it
+  v list --last 1 >/dev/null 2>&1 &&
+    bad "schema 1 store accepted" || ok "schema 1 store refused"
   sqlite3 "$PKIV/ca-store.db" 'PRAGMA user_version = 99'
   ERR="$(v list --last 1 2>&1 >/dev/null)" &&
     bad "newer store accepted" || ok "newer store refused"
-  printf '%s' "$ERR" | grep -q "incompatible with this version of yca (schema version 99, expected 1)" &&
+  printf '%s' "$ERR" | grep -q "incompatible with this version of yca (schema version 99, expected 2)" &&
     ok "newer store refusal names the versions" || bad "newer store error: '$ERR'"
 else
   echo "  skip: schema version (sqlite3 CLI not installed)"

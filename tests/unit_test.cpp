@@ -1125,6 +1125,10 @@ TEST_CASE("a store of another schema version is refused, not initialized") {
   CHECK_THROWS_AS(ca::init(t.config, t.dir, kPass), ca::StoreVersionError);
   CHECK_THROWS_AS(ca::load_config(t.dir), ca::StoreVersionError);
 
+  // A 0.8 store, from before cert_index had cn_key.
+  set_version(1);
+  CHECK_THROWS_AS(ca::is_initialized(t.dir), ca::StoreVersionError);
+
   // Written by a newer yca.
   set_version(static_cast<int>(app::schema_version) + 1);
   CHECK_THROWS_AS(ca::is_initialized(t.dir), ca::StoreVersionError);
@@ -1672,15 +1676,51 @@ TEST_CASE("ca: a server CN is a DNS name, issued and matched in lowercase") {
   CHECK(ca::revoke(*eff, t.dir, kPass, "server", "UP.ut.ca", "superseded"));
   CHECK(indexed("server").empty());
 
-  // A row written before CNs were folded is still reached by its spelling.
-  REQUIRE(server("old.ut.ca"));
-  db.stmt("UPDATE cert_index SET cn='Old.UT.ca' WHERE cn='old.ut.ca'")->spin();
-  CHECK(ca::revoke(*eff, t.dir, kPass, "server", "Old.UT.ca", "superseded"));
-
   // A free-form CN keeps its case.
   REQUIRE(ca::issue_ee(*eff, t.dir, kPass, "client", "Bob",
                        {{ca::San::Type::Dns, "b.ut.ca"}}));
   CHECK(indexed("client") == V{"Bob"});
+}
+
+TEST_CASE("ca: one active certificate per comparison key") {
+  TempPki t;
+  REQUIRE(ca::init(t.config, t.dir, kPass));
+  auto eff = ca::load_config(t.dir);
+  REQUIRE(eff.has_value());
+  auto client = [&](const std::string &cn) {
+    return ca::issue_ee(*eff, t.dir, kPass, "client", cn,
+                        {{ca::San::Type::Dns, "c.ut.ca"}});
+  };
+  store::Database db((t.dir / "ca-store.db").string());
+  auto active = [&] {
+    auto q = db.stmt("SELECT cn FROM cert_index WHERE kind='client' AND "
+                     "status='active' ORDER BY cn");
+    std::vector<std::string> cns;
+    while (q->step())
+      cns.push_back(q->get_str(0));
+    return cns;
+  };
+  using V = std::vector<std::string>;
+
+  // RFC 5280 7.1 compares names without case or insignificant spaces: by
+  // that rule these are one subject, which has its active certificate.
+  REQUIRE(client("Bob Smith"));
+  for (const std::string same :
+       {"bob smith", "BOB SMITH", "Bob  Smith", " Bob Smith "}) {
+    CAPTURE(same);
+    CHECK(client(same).refusal == ca::Refusal::RenewalWindow);
+  }
+  // The certificate and the index keep the CN as it was requested.
+  CHECK(active() == V{"Bob Smith"});
+  const Botan::X509_Certificate leaf(
+      (t.dir / "ee" / "client" / "bob%20smith.crt").string());
+  CHECK(leaf.subject_dn().get_attribute("X520.CommonName") == V{"Bob Smith"});
+  // Another name is another subject.
+  CHECK(client("Bob-Smith"));
+  CHECK(client("BobSmith"));
+  // Any spelling finds it.
+  CHECK(ca::revoke(*eff, t.dir, kPass, "client", "bob  SMITH", "superseded"));
+  CHECK(active() == V{"Bob-Smith", "BobSmith"});
 }
 
 TEST_CASE("ca: a CA constrained on URI names issues only for its hosts") {

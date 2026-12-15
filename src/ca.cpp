@@ -227,10 +227,11 @@ void index_cert(store::Database &db, const Botan::X509_Certificate &c,
   auto s = db.stmt(
       "INSERT OR REPLACE INTO cert_index "
       "(fingerprint,cn,kind,serial,not_before,not_after,status,revoked_at,"
-      "ski,aki,purpose) "
-      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+      "ski,aki,purpose,cn_key) "
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)");
+  const std::string cn = c.subject_dn().get_first_attribute("X520.CommonName");
   s->bind(1, c.fingerprint("SHA-256"));
-  s->bind(2, c.subject_dn().get_first_attribute("X520.CommonName"));
+  s->bind(2, cn);
   s->bind(3, kind);
   s->bind(4, Botan::hex_encode(c.serial_number()));
   s->bind(5, static_cast<std::size_t>(c.not_before().time_since_epoch()));
@@ -240,6 +241,7 @@ void index_cert(store::Database &db, const Botan::X509_Certificate &c,
   s->bind(9, Botan::hex_encode(c.subject_key_id()));
   s->bind(10, Botan::hex_encode(c.authority_key_id()));
   s->bind(11, purpose);
+  s->bind(12, cn_key(cn));
   s->spin();
 }
 
@@ -709,24 +711,18 @@ std::string fmt_epoch(std::size_t e) {
 }
 
 // Fingerprint of the NEWEST active cert for (cn, kind), via cert_index
-// (revoke again to clear the older one of an overlap).
+// (revoke again to clear the older one of an overlap). The CN is matched
+// by its comparison key, so any spelling finds it.
 std::optional<std::string> active_fp(store::Database &db, const std::string &cn,
                                      const std::string &kind) {
-  // A row written before DNS-name CNs were folded keeps the spelling it was
-  // issued with, so that one is tried after the canonical form.
-  std::vector<std::string> keys{canonical_cn(kind, cn)};
-  if (keys.front() != cn)
-    keys.push_back(cn);
-  for (const auto &key : keys) {
-    auto q = db.stmt(
-        "SELECT fingerprint FROM cert_index WHERE cn=?1 AND kind=?2 AND "
-        "status='active' AND not_after>?3 ORDER BY not_before DESC LIMIT 1");
-    q->bind(1, key);
-    q->bind(2, kind);
-    q->bind(3, now_epoch());
-    if (q->step())
-      return q->get_str(0);
-  }
+  auto q = db.stmt(
+      "SELECT fingerprint FROM cert_index WHERE cn_key=?1 AND kind=?2 AND "
+      "status='active' AND not_after>?3 ORDER BY not_before DESC LIMIT 1");
+  q->bind(1, cn_key(cn));
+  q->bind(2, kind);
+  q->bind(3, now_epoch());
+  if (q->step())
+    return q->get_str(0);
   return std::nullopt;
 }
 
@@ -764,17 +760,17 @@ std::string normalize_serial(const std::string &s) {
   return out.substr(nz);
 }
 
-// True (and logged) when an active cert for (cn, kind) exists that is not
-// yet inside the renewal window (see app::renew_window_pct). The
-// superseded cert is never auto-revoked: it may still be serving during
-// the rollout.
+// True (and logged) when an active cert for (cn, kind) exists, the CN taken
+// by its comparison key, that is not yet inside the renewal window (see
+// app::renew_window_pct). The superseded cert is never auto-revoked: it may
+// still be serving during the rollout.
 bool blocking_duplicate(store::Database &db, const std::string &cn,
                         const std::string &kind) {
   auto q =
-      db.stmt("SELECT COUNT(*) FROM cert_index WHERE cn=?1 AND kind=?2 AND "
+      db.stmt("SELECT COUNT(*) FROM cert_index WHERE cn_key=?1 AND kind=?2 AND "
               "status='active' AND not_after>?3 AND "
               "(not_after - ?3) * 100 > (not_after - not_before) * ?4");
-  q->bind(1, cn);
+  q->bind(1, cn_key(cn));
   q->bind(2, kind);
   q->bind(3, now_epoch());
   q->bind(4, static_cast<std::size_t>(app::renew_window_pct));
@@ -964,7 +960,9 @@ void create_schema(store::Database &db) {
                               app::purpose_table));
   db.create_table(
       "CREATE TABLE cert_index ("
-      "fingerprint TEXT PRIMARY KEY, cn TEXT NOT NULL, kind TEXT NOT NULL, "
+      "fingerprint TEXT PRIMARY KEY, cn TEXT NOT NULL, "
+      // What two CNs are compared by (util::cn_key); cn is the CN as issued.
+      "cn_key TEXT NOT NULL, kind TEXT NOT NULL, "
       "serial TEXT NOT NULL, not_before INTEGER NOT NULL, "
       "not_after INTEGER NOT NULL, status TEXT NOT NULL, "
       "revoked_at INTEGER NOT NULL DEFAULT 0, "
@@ -994,6 +992,7 @@ void create_schema(store::Database &db) {
         "CREATE INDEX ci_nb ON cert_index(not_before)",
         "CREATE INDEX ci_st ON cert_index(status, revoked_at)",
         "CREATE INDEX ci_cn ON cert_index(cn)",
+        "CREATE INDEX ci_cnk ON cert_index(cn_key, kind)",
         "CREATE INDEX ci_sn ON cert_index(serial)",
         // list: expiring/expired ride (status, not_after) instead of sorting
         // every active row; the CA aliases ride (kind, not_before) instead of
@@ -3110,8 +3109,8 @@ bool list_certs(const fs::path &store_dir, const std::string &filter, int days,
                     lim);
       q->bind(1, purpose);
     } else {
-      q = dbh->stmt(cols + "WHERE cn=?1 ORDER BY not_before DESC" + lim);
-      q->bind(1, cn);
+      q = dbh->stmt(cols + "WHERE cn_key=?1 ORDER BY not_before DESC" + lim);
+      q->bind(1, cn_key(cn));
     }
   }
 

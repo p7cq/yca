@@ -37,7 +37,8 @@ inline constexpr std::string_view store_dir = "store";
 inline constexpr std::string_view store_file = "ca-store.db";
 
 // PRAGMA user_version of the stores this binary reads; init writes it.
-inline constexpr std::size_t schema_version = 1;
+// 2 added cert_index.cn_key.
+inline constexpr std::size_t schema_version = 2;
 
 // Configuration table names: the once-per-store sections and one row per
 // issuing CA.

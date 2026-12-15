@@ -109,7 +109,9 @@ SPIFFE ID with a path, whose trust domain is a DNS name inside the
 requests a shorter validity for this one issuance, range [5m, the CA's EE
 \fBvalid_days\fR]: the applied policy is both the default and the
 ceiling, a request below it is always allowed; nothing is persisted. One
-active certificate per (CN, profile); once the active one has
+active certificate per (CN, profile), the CN compared without regard to
+case or repeated spaces, so any spelling of it names the same certificate
+to \fBget\fR, \fBrevoke\fR and \fBlist \-\-cn\fR; once the active one has
 less than 33% of its lifetime left, an overlapping successor may be issued
 (renewal window) and the old certificate simply expires.
 .IP

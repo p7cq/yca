@@ -58,7 +58,10 @@ alone and refused under every other one: see
 
 Server certs always get `DNS:<CN>` added to the SAN; clients need at least
 one `--san` (the CN may be a person name). One active certificate per
-(CN, profile) - a second `create server --cn server.example.ca` is rejected
+(CN, profile), the CN compared as RFC 5280 compares names, without regard
+to case or repeated spaces: `Bob Smith` and `bob  smith` are one subject,
+and `get`, `revoke` and `list --cn` find it under either spelling. A
+second `create server --cn server.example.ca` is rejected
 until the first is revoked, expires, or enters the renewal window (less
 than 33% of its lifetime left): then an overlapping successor is issued -
 what automated rotation needs - and the old cert just expires. With two

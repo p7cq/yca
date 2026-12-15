@@ -377,10 +377,8 @@ See `man yca` (including its OPERATOR WRAPPER section) and
   store - and, with `pkcs11`, re-issues certificates over the same token
   keys.
 - A store is tied to its schema version; any other is refused by every
-  command ("is incompatible with this version of yca"). Schema version 0
-  is a store created by yca 0.7.x: there is no conversion, move it away
-  and re-initialize. A higher one was written by a newer yca and needs
-  that version. A store changed outside yca is restored from backup.
+  command ("is incompatible with this version of yca"). A store changed
+  outside yca is restored from backup.
 
 `umask` in your own shell does not matter for the store: the CLI always
 runs with umask 077 as `yca`. Keep the admin's umask at 022 (or 027):
