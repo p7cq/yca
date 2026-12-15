@@ -2016,24 +2016,30 @@ Issuance issue_ee(const cfg::Config &config, const fs::path &store_dir,
 
   Botan::AlternativeName an;
   for (const auto &s : sans) {
-    switch (s.type) {
-    case San::Type::Dns:
-      an.add_dns(s.value);
-      break;
-    case San::Type::Email:
-      an.add_email(s.value);
-      break;
-    case San::Type::Ip:
-      if (auto v = parse_ipv4(s.value)) {
-        an.add_ipv4_address(Botan::IPv4Address(*v));
-      } else {
-        log::error("invalid IPv4 in --san: {}", s.value);
-        return false;
+    try {
+      switch (s.type) {
+      case San::Type::Dns:
+        an.add_dns(s.value);
+        break;
+      case San::Type::Email:
+        an.add_email(s.value);
+        break;
+      case San::Type::Ip:
+        if (auto v = parse_ipv4(s.value)) {
+          an.add_ipv4_address(Botan::IPv4Address(*v));
+        } else {
+          log::error("invalid IPv4 in --san: {}", s.value);
+          return false;
+        }
+        break;
+      case San::Type::Uri:
+        an.add_uri(s.value);
+        break;
       }
-      break;
-    case San::Type::Uri:
-      an.add_uri(s.value);
-      break;
+    } catch (const Botan::Exception &e) {
+      // Botan parses a name again to encode it, more strictly than above.
+      log::error("--san value '{}' cannot be encoded: {}", s.value, e.what());
+      return false;
     }
   }
 
@@ -2289,6 +2295,17 @@ Issuance sign_csr(const cfg::Config &config, const fs::path &store_dir,
     log::error("CSR key algorithm {} is not accepted (accepted: {})",
                csr_alg ? std::string(csr_alg->id) : pub->algo_name(),
                listed(accepted));
+    return Refusal::BadCsr;
+  }
+
+  // Botan keeps a subjectAltName it cannot decode as an opaque extension
+  // and reports no names: every SAN of the request would be dropped.
+  using Botan::Cert_Extension::Subject_Alternative_Name;
+  if (const auto &exts = req->extensions();
+      exts.extension_set(Subject_Alternative_Name::static_oid()) &&
+      !exts.get_extension_object_as<Subject_Alternative_Name>()) {
+    log::error("CSR subjectAltName does not decode: one of its names is "
+               "malformed");
     return Refusal::BadCsr;
   }
 

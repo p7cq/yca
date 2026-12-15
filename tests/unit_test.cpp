@@ -1907,6 +1907,14 @@ TEST_CASE("ca: init + issuance + revocation rules") {
     CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "server", "sid.ut.ca",
                              {{ca::San::Type::Uri, id}}));
   }
+  // A name Botan cannot encode is a request error, not an exception.
+  using T = ca::San::Type;
+  for (const ca::San &bad :
+       {ca::San{T::Uri, "https://ut_x.ca/app"},
+        ca::San{T::Uri, "https://ut.ca/a|b"}, ca::San{T::Email, "nodomain"}}) {
+    CAPTURE(bad.value);
+    CHECK_FALSE(ca::issue_ee(*eff, t.dir, kPass, "client", "bad-san", {bad}));
+  }
 
   // --valid override: [5m, the EE valid_days] - the policy is the ceiling,
   // shorter is always allowed (here: 90).

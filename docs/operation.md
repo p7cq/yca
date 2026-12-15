@@ -65,7 +65,10 @@ PKCS#10 request, an operator-enrolled identity plus a short-lived nonce gate
 the signing, and the certificate is delivered via `get`. The policy: only
 the public key, the CN and the supported SANs (dns, email, IPv4, URI) are taken
 from the CSR - every other requested extension (basicConstraints, keyUsage,
-EKU, ...) is ignored - the CA dictates the profile.
+EKU, ...) is ignored - the CA dictates the profile. A CSR is refused as a
+whole when one name in its subjectAltName is malformed (a DNS name or a
+URI host with `_`, for instance): the other names are not issued without
+it.
 
 **Requester side** - generate the key and CSR with openssl. The key must be
 of one of the algorithms the issuing CA accepts: `csr_key_algorithms` in

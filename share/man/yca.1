@@ -130,7 +130,8 @@ extension is ignored and the CA dictates the profile. The subject DN is
 rebuilt from the CA's own configuration, so a requested
 \fBorganizationName\fR or \fBcountryName\fR is replaced rather than kept.
 The \fBuri\fR rules of \fBcreate\fR apply, so a CSR carrying more than
-one URI SAN is refused.
+one URI SAN is refused. So is one whose subjectAltName holds a malformed
+name: none of its names is issued without the others.
 \fB\-\-valid\fR behaves exactly as in \fBcreate\fR. Prints the CN on
 standard output for piping into \fBget\fR \fB\-\-cn \-\fR; writes nothing
 under \fBee/\fR (the private key stays with the requester).

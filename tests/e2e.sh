@@ -179,6 +179,16 @@ w create server --cn sid.example.ca --san=uri:spiffe://example.ca/svc >/dev/null
 w create client --cn sid2 --san=uri:SPIFFE://Example.COM/a >/dev/null 2>&1 &&
   bad "uppercase spiffe scheme issued under client" ||
   ok "an uppercase spiffe scheme is still a SPIFFE ID"
+# A name the CA cannot encode is refused with its reason.
+ENCERR="$(w create client --cn badhost --san=uri:https://ex_ample.ca/app 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$ENCERR" | grep "https://ex_ample.ca/app" |
+  grep -q "cannot be encoded" &&
+  ok "a uri SAN that cannot be encoded is refused with its reason" ||
+  bad "unencodable uri SAN: $ENCERR"
+ENCERR="$(w create client --cn badmail --san=email:nodomain 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$ENCERR" | grep -q "cannot be encoded" &&
+  ok "an email SAN that cannot be encoded is refused with its reason" ||
+  bad "unencodable email SAN: $ENCERR"
 
 # --- uniqueness (cn, profile) ---
 w create server --cn foo.ca >/dev/null 2>&1 && ok "server foo.ca" || bad "server foo.ca"
@@ -830,6 +840,21 @@ w sign client --id user@example.ca --nonce "$NONCE_U2" --csr "$WORK/sid.csr" \
   >/dev/null 2>&1 &&
   bad "CSR with a SPIFFE ID signed under client" ||
   ok "a SPIFFE ID in a CSR is refused under client"
+# One name that does not decode takes the whole subjectAltName with it:
+# that is a bad CSR, not a request without names.
+for bad in "URI:https://ex_ample.ca/app" "DNS:bad_name.example.ca"; do
+  openssl req -new -key "$WORK/ee.key" -out "$WORK/badsan.csr" \
+    -subj "/CN=badsan.example.ca" \
+    -addext "subjectAltName=DNS:alt.example.ca,$bad" 2>/dev/null
+  BSERR="$(w sign server --id user@example.ca --nonce "$NONCE_U2" \
+    --csr "$WORK/badsan.csr" 2>&1 >/dev/null)"
+  [ $? -eq 6 ] && printf '%s' "$BSERR" | grep -q "subjectAltName" &&
+    ok "a CSR whose SAN does not decode is refused (exit 6): $bad" ||
+    bad "undecodable SAN $bad: $BSERR"
+done
+w get server --cn badsan.example.ca >/dev/null 2>&1 &&
+  bad "a certificate was issued without the names its CSR asked for" ||
+  ok "nothing is issued for a CSR whose SAN does not decode"
 
 # CN-less (SAN-only) CSR, the certbot shape: CN derived from the dns SAN
 openssl req -new -key "$WORK/ee.key" -out "$WORK/nocn.csr" -subj "/" \
