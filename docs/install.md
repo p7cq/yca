@@ -488,7 +488,3 @@ dns_nsupdate". Link it once, so it follows pkg upgrades:
 sudo ln -s /var/db/acme/.acme.sh/dnsapi /usr/local/etc/yca/acme/dnsapi
 ```
 
-## macOS
-
-yca will compile on macOS 26 but its surrounding infrastructure is not
-available on this target.
