@@ -197,6 +197,11 @@ WERR="$(w create server --cn '*.ca' 2>&1 >/dev/null)"
 WERR="$(w create server --cn wtld.example.ca --san='dns:*.ca' 2>&1 >/dev/null)"
 [ $? -eq 1 ] && printf '%s' "$WERR" | grep -q "must be an ASCII hostname" &&
   ok "a wildcard SAN over a TLD is refused" || bad "wildcard SAN over a TLD: $WERR"
+# A wildcard names a server: no other profile carries one.
+WERR="$(w create client --cn wcl --san='dns:*.in.example.ca' 2>&1 >/dev/null)"
+[ $? -eq 4 ] && printf '%s' "$WERR" | grep -q "carries no wildcard" &&
+  ok "a wildcard under client is refused (exit 4)" ||
+  bad "wildcard under client: $WERR"
 
 # --- uniqueness (cn, profile) ---
 w create server --cn foo.ca >/dev/null 2>&1 && ok "server foo.ca" || bad "server foo.ca"
@@ -945,6 +950,12 @@ WERR="$(w sign server --id user@example.ca --nonce "$NONCE_L" --csr "$WORK/wtld.
 [ $? -eq 1 ] && printf '%s' "$WERR" | grep -q "must be a DNS host name" &&
   ok "a CSR whose CN is a wildcard over a TLD is refused" ||
   bad "CSR with a wildcard CN over a TLD: $WERR"
+openssl req -new -key "$WORK/ee.key" -out "$WORK/wcl.csr" -subj "/CN=wcl2" \
+  -addext "subjectAltName=DNS:*.in.example.ca" 2>/dev/null
+WERR="$(w sign client --id user@example.ca --nonce "$NONCE_L" --csr "$WORK/wcl.csr" 2>&1 >/dev/null)"
+[ $? -eq 4 ] && printf '%s' "$WERR" | grep -q "carries no wildcard" &&
+  ok "a client CSR with a wildcard is refused (exit 4)" ||
+  bad "client CSR with a wildcard: $WERR"
 
 # policing: wrong key type, missing SAN (client), tampered CSR, wrong id
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \
@@ -1589,6 +1600,12 @@ QN="$(m get nonce --id q@multi.ca 2>/dev/null)"
 m sign email --id q@multi.ca --nonce "$QN" --csr "$WORK/q.csr" >/dev/null 2>&1 &&
   bad "email CSR with a mismatched SAN accepted" ||
   ok "email requires an rfc822Name equal to the CN"
+openssl req -new -key "$WORK/q.key" -out "$WORK/wq.csr" -subj "/CN=q@multi.ca" \
+  -addext "subjectAltName=email:q@multi.ca,DNS:*.in.multi.ca" >/dev/null 2>&1
+WERR="$(m sign email --id q@multi.ca --nonce "$QN" --csr "$WORK/wq.csr" 2>&1 >/dev/null)"
+[ $? -eq 4 ] && printf '%s' "$WERR" | grep -q "carries no wildcard" &&
+  ok "an email CSR with a wildcard is refused (exit 4)" ||
+  bad "email CSR with a wildcard: $WERR"
 
 # =========================================================================
 # The svid profile: X509-SVIDs under a CA bound to its trust domains.
@@ -1651,6 +1668,10 @@ m create svid --cn td --san=uri:spiffe://multi.ca >/dev/null 2>&1 &&
   ok "a leaf SVID needs a path (X509-SVID 3.1)"
 m create svid --cn plain --san=dns:a.multi.ca >/dev/null 2>&1 &&
   bad "svid issued without a SPIFFE ID" || ok "svid requires a SPIFFE ID"
+WERR="$(m create svid --cn wsv --san=uri:spiffe://multi.ca/wsv \
+  --san='dns:*.in.multi.ca' 2>&1 >/dev/null)"
+[ $? -eq 4 ] && printf '%s' "$WERR" | grep -q "carries no wildcard" &&
+  ok "a wildcard under svid is refused (exit 4)" || bad "wildcard under svid: $WERR"
 m create svid --cn web2 --san=uri:https://multi.ca/app >/dev/null 2>&1 &&
   bad "svid issued for an https URI" || ok "svid refuses another scheme"
 UERR="$(m create svid --cn us --san=uri:spiffe://mul_ti.ca/wl 2>&1 >/dev/null)"

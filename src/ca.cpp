@@ -629,6 +629,14 @@ bool precheck_ee(const Botan::X509_Certificate &sign_cert,
                  const Botan::AlternativeName &an, const cfg::SigningCa &ca,
                  const profile::Def &prof) {
   bool ok = true;
+  // A wildcard names a server.
+  if (prof.subject != profile::Subject::DnsCn)
+    for (const auto &d : an.dns_names())
+      if (d.to_string().starts_with("*.")) {
+        log::error("refused: the '{}' profile carries no wildcard: dns:{}",
+                   prof.name, d.to_string());
+        ok = false;
+      }
   const auto &nc = sign_cert.name_constraints();
   const auto &permitted = nc.permitted();
   const auto &excluded = nc.excluded();

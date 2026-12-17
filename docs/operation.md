@@ -37,7 +37,8 @@ yca create svid --cn web --san uri:spiffe://example.ca/ns/prod/sa/web
 
 A `dns` SAN, and the CN of a server certificate, must be a DNS host name,
 optionally under one leading `*.`, IDN as punycode. A wildcard stands over
-two labels or more, so `*.ca` is refused. The last label may not
+two labels or more, so `*.ca` is refused, and only a server certificate
+carries one (exit 4 under any other profile). The last label may not
 be all digits, so an IPv4 address goes in an `ip` SAN instead. Both are
 issued in lowercase, so `Host.Example.CA` and `host.example.ca` name the
 same server certificate.
