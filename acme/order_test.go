@@ -253,6 +253,12 @@ func TestNewOrderRejectsNonHostnames(t *testing.T) {
 			t.Errorf("%q: got %d %q, want malformed", name, code, typ)
 		}
 	}
+	// A wildcard over a TLD, which the CA refuses too.
+	for _, name := range []string{"*.ca", "*.localhost"} {
+		if code, typ := newOrder(open, name); typ != "malformed" {
+			t.Errorf("%q: got %d %q, want malformed", name, code, typ)
+		}
+	}
 	// Single-label and ordinary names stay acceptable.
 	for _, name := range []string{"localhost", "host.lan", "a1.test.ca"} {
 		if code, typ := newOrder(open, name); code != http.StatusCreated {

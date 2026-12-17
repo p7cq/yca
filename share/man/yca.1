@@ -334,8 +334,9 @@ inline.
 refusals of \fBcreate\fR and \fBsign\fR have a status of their own: 3 when
 an active certificate for the CN is not yet within its renewal window, 4
 when a name is outside the name constraints of the signing CA certificate,
-a policy OID is not asserted by it, or it carries no extended key usage
-for the profile. \fBsign\fR exits 6 when the CSR does not parse or
+a policy OID is not asserted by it, it carries no extended key usage
+for the profile, or a wildcard is asked of a profile other than
+\fIserver\fR. \fBsign\fR exits 6 when the CSR does not parse or
 verify, or its key algorithm is not among the CA's
 \fBcsr_key_algorithms\fR. \fBconfig diff\fR exits 5 when the file holds a
 pending or contradicted setting.

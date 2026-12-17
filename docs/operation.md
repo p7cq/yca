@@ -43,15 +43,21 @@ be all digits, so an IPv4 address goes in an `ip` SAN instead. Both are
 issued in lowercase, so `Host.Example.CA` and `host.example.ca` name the
 same server certificate.
 
+A wildcard has one holder: a second request for the same one is refused
+until the renewal window, like any other CN. It covers every host one
+label below its base, whether or not that host has a certificate of its
+own.
+
 A CN is at most 64 characters, the bound RFC 5280 sets on it. A host name
 longer than that is issued as a `--san dns:` under a shorter CN.
 
 The pair is named after the CN as it is compared: letters in lowercase,
 one space for a run of them, and any byte outside `[a-z0-9._-]` as `%xx`.
 `--cn "Client Name"` is `ee/client/client%20name.{crt,key}`, a wildcard
-`*.example.ca` is `ee/server/%2a.example.ca.{crt,key}`. A name too long for
-a file is cut and ends in `~` and a hash. A later certificate for the same
-name replaces the pair; one under another profile does not touch it.
+`*.in.example.ca` is `ee/server/%2a.in.example.ca.{crt,key}`. A name too
+long for a file is cut and ends in `~` and a hash. A later certificate for
+the same name replaces the pair; one under another profile does not touch
+it.
 
 A `uri` SAN must be an absolute URI, at most one per certificate. A SPIFFE
 ID (the `spiffe` scheme, in any case) is issued by the `svid` profile
@@ -262,7 +268,7 @@ given to a CA afterwards needs a generation that carries its EKU.
 | 0           | success                                                                                  |
 | 1           | any other error                                                                          |
 | 3           | refused: an active certificate is not yet in its renewal window                          |
-| 4           | refused: name constraints, policy OIDs or EKUs of the signing CA certificate             |
+| 4           | refused: name constraints, policy OIDs or EKUs of the signing CA certificate, or a wildcard under a profile other than `server` |
 | 6           | refused (`sign`): the CSR does not parse or verify, or its key algorithm is not accepted |
 
 ## S/MIME certificates (the `email` profile)

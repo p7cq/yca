@@ -618,6 +618,11 @@ commonly the repository host itself during its own TLS bootstrap/renewal
 (see [TLS bootstrap](#tls-bootstrap-chicken-and-egg-resolved-by-ceremony)),
 or any identifier behind a firewall that only DNS automation can reach.
 
+A wildcard stands over two labels or more: an order for `*.ca` is refused
+as `malformed`. One certificate per wildcard is active at a time, so a
+second client ordering the same one is refused with `rejectedIdentifier`
+until the renewal window.
+
 The daemon validates by querying `_acme-challenge.<name>` for a TXT
 record equal to `base64url(SHA-256(key authorization))`, RFC 8555 8.4.
 That query goes out from the daemon's own resolver - `--dns host[:53]`

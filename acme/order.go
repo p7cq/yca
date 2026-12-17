@@ -75,7 +75,9 @@ func (s *server) handleNewOrder(w http.ResponseWriter, r *http.Request) {
 			s.writeProblem(w, problem(http.StatusBadRequest,
 				"unsupportedIdentifier", "only dns identifiers are supported"))
 			return
-		case base == "" || !hostSafe(base) || strings.Contains(base, "*"):
+		// A wildcard stands over two labels or more, as the CA requires.
+		case base == "" || !hostSafe(base) || strings.Contains(base, "*") ||
+			wildcard && !strings.Contains(base, "."):
 			s.writeProblem(w, problem(http.StatusBadRequest, "malformed",
 				"invalid dns identifier: "+id.Value))
 			return

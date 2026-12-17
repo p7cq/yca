@@ -1,4 +1,4 @@
-.TH YCA-ACME 1 "July 2026" "yca" "User Commands"
+.TH YCA-ACME 1 "December 2026" "yca" "User Commands"
 .SH NAME
 yca\-acme \- ACME (RFC 8555) issuance frontend for a yca certificate authority
 .SH SYNOPSIS
@@ -31,7 +31,8 @@ would otherwise try to bind the listen address a second time).
 exposes RFC 8555 (ACME) issuance for the server profile of a
 .BR yca (1)
 CA: standard clients (acme.sh, certbot, Caddy, ...) enroll, validate
-control of their names via http\-01 or dns\-01 (wildcards included), and
+control of their names via http\-01 or dns\-01 (wildcards included, over
+two labels or more), and
 receive certificates. The daemon owns only protocol state, kept in its own
 database; every issuance and revocation execs the \fByca\fR CLI, the
 single owner of the CA store, so policy, locking and the audit log apply
