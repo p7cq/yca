@@ -140,6 +140,9 @@ TEST_CASE("dns_safe / ascii_graphic") {
   CHECK_FALSE(util::dns_safe("**.ca"));    // leftmost label
   CHECK_FALSE(util::dns_safe("*"));
   CHECK_FALSE(util::dns_safe("*."));
+  CHECK_FALSE(util::dns_safe("*.ca")); // a wildcard over a TLD
+  CHECK_FALSE(util::dns_safe("*.localhost"));
+  CHECK(util::dns_safe("*.in.wild.ca"));
   CHECK(util::ascii_graphic("p@example.ca"));
   CHECK_FALSE(util::ascii_graphic("p @example.ca")); // space
   CHECK_FALSE(util::ascii_graphic("пример@example.ca"));

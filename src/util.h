@@ -37,7 +37,8 @@ std::optional<std::chrono::seconds> parse_duration(const std::string &s);
 bool valid_hostname(std::string_view s);
 
 // True if `s` may be a dNSName SAN: a valid_hostname, optionally under one
-// leading "*." wildcard label, whose last label is not all digits (RFC 3696
+// leading "*." wildcard label over two labels or more (so not over a TLD),
+// whose last label is not all digits (RFC 3696
 // 2 - which also keeps IPv4 literals out; they belong in an IP SAN).
 // dNSName SANs are IA5String (ASCII); IDN hosts must be given in punycode.
 bool dns_safe(const std::string &s);

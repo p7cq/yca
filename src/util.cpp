@@ -145,8 +145,12 @@ bool valid_hostname(std::string_view s) {
 
 bool dns_safe(const std::string &s) {
   std::string_view host = s;
-  if (host.starts_with("*."))
+  if (host.starts_with("*.")) {
     host.remove_prefix(2);
+    // Not over a TLD: the base is two labels or more.
+    if (host.find('.') == std::string_view::npos)
+      return false;
+  }
   if (!valid_hostname(host))
     return false;
   const auto dot = host.rfind('.');

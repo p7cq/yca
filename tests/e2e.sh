@@ -190,6 +190,13 @@ ENCERR="$(w create client --cn badmail --san=email:nodomain 2>&1 >/dev/null)"
 [ $? -eq 1 ] && printf '%s' "$ENCERR" | grep -q "cannot be encoded" &&
   ok "an email SAN that cannot be encoded is refused with its reason" ||
   bad "unencodable email SAN: $ENCERR"
+# A wildcard over a TLD is refused by the rule for a dns name.
+WERR="$(w create server --cn '*.ca' 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$WERR" | grep -q "must be a DNS host name" &&
+  ok "a wildcard CN over a TLD is refused" || bad "wildcard CN over a TLD: $WERR"
+WERR="$(w create server --cn wtld.example.ca --san='dns:*.ca' 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$WERR" | grep -q "must be an ASCII hostname" &&
+  ok "a wildcard SAN over a TLD is refused" || bad "wildcard SAN over a TLD: $WERR"
 
 # --- uniqueness (cn, profile) ---
 w create server --cn foo.ca >/dev/null 2>&1 && ok "server foo.ca" || bad "server foo.ca"
@@ -932,6 +939,12 @@ LERR="$(w sign server --id user@example.ca --nonce "$NONCE_L" --csr "$WORK/long.
 [ $? -eq 6 ] && printf '%s' "$LERR" | grep -q "64 characters" &&
   ok "a CSR whose CN would exceed 64 characters is refused (exit 6)" ||
   bad "CSR with an over-long CN: $LERR"
+# A wildcard over a TLD as the CN of a CSR.
+openssl req -new -key "$WORK/ee.key" -out "$WORK/wtld.csr" -subj "/CN=*.ca" 2>/dev/null
+WERR="$(w sign server --id user@example.ca --nonce "$NONCE_L" --csr "$WORK/wtld.csr" 2>&1 >/dev/null)"
+[ $? -eq 1 ] && printf '%s' "$WERR" | grep -q "must be a DNS host name" &&
+  ok "a CSR whose CN is a wildcard over a TLD is refused" ||
+  bad "CSR with a wildcard CN over a TLD: $WERR"
 
 # policing: wrong key type, missing SAN (client), tampered CSR, wrong id
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/rsa.key" \
